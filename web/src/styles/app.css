@@ -702,9 +702,13 @@ input[type="search"]:hover {
   min-width: 0;
 }
 
-.pr-sidebar-reopen {
+.pr-sidebar-toggle {
   margin-bottom: 4px;
   color: var(--text-secondary);
+}
+
+.pr-sidebar-toggle.active {
+  color: var(--text);
 }
 
 .pr-tabs {
@@ -857,21 +861,7 @@ input[type="search"]:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 7px 10px 6px;
-}
-
-.panel-header-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.panel-header .sidebar-toggle {
-  padding: 3px;
-  margin-left: -3px;
-  color: var(--text-secondary);
+  padding: 9px 10px 6px;
 }
 
 .panel-header h2 {
@@ -1262,8 +1252,7 @@ input[type="search"]:hover {
 
 .file-card-path .name-part {
   color: var(--text);
-  font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .file-card-path .rename-arrow {

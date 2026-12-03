@@ -2,7 +2,6 @@ import type { HTMLAttributes, RefObject } from 'react';
 import type { Change, CommitDetail, CommitEntry, GitRef, ReviewMode } from '../api';
 import { shortSha } from '../lib/diff';
 import { FileTree } from './FileTree';
-import { SidebarIcon } from './Icons';
 
 interface SidebarProps {
   sidebarRef: RefObject<HTMLElement | null>;
@@ -21,7 +20,6 @@ interface SidebarProps {
   viewedFiles: Set<string>;
   openCommentCounts: Record<string, number>;
   fileFilter: string;
-  onToggleSidebar: () => void;
   onHistoryRefChange: (ref: string) => void;
   onSelectCommit: (revision: string) => void;
   onLoadMoreHistory: () => void;
@@ -46,7 +44,6 @@ export function Sidebar({
   viewedFiles,
   openCommentCounts,
   fileFilter,
-  onToggleSidebar,
   onHistoryRefChange,
   onSelectCommit,
   onLoadMoreHistory,
@@ -147,19 +144,7 @@ export function Sidebar({
 
       <section className="files panel">
         <div className="panel-header">
-          <div className="panel-header-title">
-            <button
-              type="button"
-              className="icon-btn sidebar-toggle"
-              title="左サイドバーを閉じる (⌘B)"
-              aria-label="左サイドバーを閉じる (⌘B)"
-              aria-expanded={true}
-              onClick={onToggleSidebar}
-            >
-              <SidebarIcon />
-            </button>
-            <h2>変更ファイル</h2>
-          </div>
+          <h2>変更ファイル</h2>
           <span className="count-pill">{files.length}</span>
         </div>
         <div className="file-filter-wrap">

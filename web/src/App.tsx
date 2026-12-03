@@ -906,7 +906,6 @@ export function App() {
               viewedFiles={viewedFiles}
               openCommentCounts={openCommentCounts}
               fileFilter={fileFilter}
-              onToggleSidebar={handleToggleSidebar}
               onHistoryRefChange={nextRef => {
                 if (repo) void changeHistory(repo, nextRef);
               }}

@@ -196,18 +196,16 @@ export function PrHeader({
 
       <div className="pr-sub-row">
         <div className="pr-tabs-group">
-          {!sidebarOpen && (
-            <button
-              type="button"
-              className="icon-btn sidebar-toggle pr-sidebar-reopen"
-              title="左サイドバーを開く (⌘B)"
-              aria-label="左サイドバーを開く (⌘B)"
-              aria-expanded={false}
-              onClick={onToggleSidebar}
-            >
-              <SidebarIcon />
-            </button>
-          )}
+          <button
+            type="button"
+            className={`icon-btn sidebar-toggle pr-sidebar-toggle${sidebarOpen ? ' active' : ''}`}
+            title={sidebarOpen ? '左サイドバーを閉じる (⌘B)' : '左サイドバーを開く (⌘B)'}
+            aria-label={sidebarOpen ? '左サイドバーを閉じる (⌘B)' : '左サイドバーを開く (⌘B)'}
+            aria-expanded={sidebarOpen}
+            onClick={onToggleSidebar}
+          >
+            <SidebarIcon />
+          </button>
           {mode === 'pr' && (
             <div className="pr-tabs" role="tablist">
               <button
