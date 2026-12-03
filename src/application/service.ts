@@ -92,6 +92,7 @@ export interface DefinitionPort {
   warm?(root: string, revisions: string[]): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
+  touch?(): void;
 }
 
 export function review(repository: RepositoryPort, definitions: DefinitionPort) {
@@ -405,6 +406,9 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     analysisStatus,
     cancelWarm(root?: string) {
       definitions.cancelWarm?.(root);
+    },
+    touch() {
+      definitions.touch?.();
     },
     async diff(root: string, commitId: string, index: number) {
       const commit = await repository.commit(root, requireRevision(commitId));

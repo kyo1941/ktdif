@@ -181,8 +181,8 @@ export const api = {
   listRefs(repoId: string) {
     return request<GitRef[]>('refs', repoId);
   },
-  getRepoState(repoId: string) {
-    return request<{ fingerprint: string }>('state', repoId);
+  getRepoState(repoId: string, active = false) {
+    return request<{ fingerprint: string }>('state', repoId, { active: active ? '1' : undefined });
   },
   listCommits(repoId: string, offset: number, ref?: string) {
     return request<{ entries: CommitEntry[]; more: boolean }>('commits', repoId, { offset, ref });

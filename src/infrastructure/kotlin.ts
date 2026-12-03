@@ -261,15 +261,81 @@ export function parseHoverContents(contents: unknown): HoverInfo | null {
   return docs ? { signature, docs } : { signature };
 }
 
+const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+export function parseIdleTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.KTDIF_LSP_IDLE_MINUTES;
+  if (raw === undefined || raw === '') return DEFAULT_IDLE_TIMEOUT_MS;
+  const minutes = Number(raw);
+  if (!Number.isFinite(minutes) || minutes < 0) return DEFAULT_IDLE_TIMEOUT_MS;
+  return Math.round(minutes * 60 * 1000);
+}
+
 export class KotlinDefinitions implements DefinitionPort {
   private entries = new Map<string, Entry>();
   private shutdown = new AbortController();
   private retired = new Set<Promise<void>>();
   private preparation = Promise.resolve();
   private startSession: SessionFactory;
+  private idleTimeoutMs: number;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastActivityAt = Date.now();
 
-  constructor(startSession: SessionFactory = createSession) {
+  constructor(startSession: SessionFactory = createSession, options: { idleTimeoutMs?: number } = {}) {
     this.startSession = startSession;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs();
+  }
+
+  touch() {
+    this.lastActivityAt = Date.now();
+    this.scheduleIdleCheck();
+  }
+
+  private clearIdleTimer() {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleCheck() {
+    this.clearIdleTimer();
+    if (this.shutdown.signal.aborted || this.idleTimeoutMs <= 0 || this.entries.size === 0) return;
+    const elapsed = Date.now() - this.lastActivityAt;
+    const waitMs = Math.max(10, this.idleTimeoutMs - elapsed);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.releaseIdleSessions();
+    }, waitMs);
+    this.idleTimer.unref();
+  }
+
+  private releaseIdleSessions() {
+    if (this.shutdown.signal.aborted || this.idleTimeoutMs <= 0 || this.entries.size === 0) return;
+    const elapsed = Date.now() - this.lastActivityAt;
+    if (elapsed < this.idleTimeoutMs) {
+      this.scheduleIdleCheck();
+      return;
+    }
+    let released = 0;
+    let remaining = 0;
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.users > 0) {
+        remaining++;
+        continue;
+      }
+      this.entries.delete(key);
+      entry.controller.abort();
+      this.retire(entry);
+      released++;
+    }
+    if (released > 0 && this.idleTimeoutMs >= 60_000) {
+      const mins = Math.round(this.idleTimeoutMs / 60_000);
+      console.log(`ktdif · ${mins}分間操作がなかったため Kotlin LSP (${released}セッション) を自動解放しました`);
+    }
+    if (remaining > 0) {
+      this.scheduleIdleCheck();
+    }
   }
 
   private key(repo: string, revision: string) {
@@ -369,6 +435,7 @@ export class KotlinDefinitions implements DefinitionPort {
       const entry = this.createEntry(repo, revision, true);
       this.entries.set(key, entry);
     }
+    this.touch();
   }
 
   cancelWarm(repo?: string) {
@@ -415,6 +482,7 @@ export class KotlinDefinitions implements DefinitionPort {
     }
     this.entries.delete(key);
     this.entries.set(key, entry);
+    this.touch();
     entry.users++;
     let session: Session | undefined;
     try {
@@ -520,6 +588,7 @@ export class KotlinDefinitions implements DefinitionPort {
     const entry = this.entries.get(key);
     // Only answer hover when the revision's LSP session is already warm & ready.
     if (!entry || entry.status !== 'ready') return null;
+    this.touch();
 
     entry.users++;
     let session: Session | undefined;
@@ -551,6 +620,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   async close() {
+    this.clearIdleTimer();
     this.shutdown.abort(new ReviewError('Kotlin analysis is shutting down.', 503));
     for (const entry of this.entries.values()) {
       entry.controller.abort();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { KotlinDefinitions, parseHoverContents } from '../src/infrastructure/kotlin.ts';
+import { KotlinDefinitions, parseHoverContents, parseIdleTimeoutMs } from '../src/infrastructure/kotlin.ts';
 import type { Session, SessionFactory } from '../src/infrastructure/kotlin.ts';
 
 const revA = 'a'.repeat(40);
@@ -297,6 +297,58 @@ test('hover returns null when revision is not ready and queries textDocument/hov
     await new Promise(resolve => setTimeout(resolve, 20));
     const warm = await defs.hover('/repo', { revision: revA, path: 'src/A.kt' }, { line: 0, character: 4 }, 'val count = 1');
     assert.deepEqual(warm, { signature: 'val count: Int' });
+  } finally {
+    await defs.close();
+  }
+});
+
+test('parseIdleTimeoutMs defaults to 30 minutes, honors custom minutes and 0 disables', () => {
+  assert.equal(parseIdleTimeoutMs({}), 30 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '' }), 30 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '5' }), 5 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '0' }), 0);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: 'abc' }), 30 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '-1' }), 30 * 60_000);
+});
+
+test('idle sessions are released after the idle timeout and touch postpones release', async () => {
+  let disposed = 0;
+  const factory: SessionFactory = async (_repo, commit, signal) =>
+    fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal, () => { disposed++; });
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+  const defs = new KotlinDefinitions(factory, { idleTimeoutMs: 120 });
+  try {
+    defs.warm('/repo', [revA]);
+    await wait(20);
+    assert.equal(defs.status('/repo', [revA])[0].status, 'ready');
+
+    // Keep touching for longer than the timeout: the session must survive.
+    for (let i = 0; i < 4; i++) {
+      await wait(60);
+      defs.touch();
+    }
+    assert.equal(defs.status('/repo', [revA])[0].status, 'ready');
+    assert.equal(disposed, 0);
+
+    await wait(250);
+    assert.equal(defs.status('/repo', [revA])[0].status, 'idle');
+    assert.equal(disposed, 1);
+  } finally {
+    await defs.close();
+  }
+});
+
+test('idle release is disabled when the timeout is 0', async () => {
+  let disposed = 0;
+  const factory: SessionFactory = async (_repo, commit, signal) =>
+    fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal, () => { disposed++; });
+  const defs = new KotlinDefinitions(factory, { idleTimeoutMs: 0 });
+  try {
+    defs.warm('/repo', [revA]);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(defs.status('/repo', [revA])[0].status, 'ready');
+    assert.equal(disposed, 0);
   } finally {
     await defs.close();
   }

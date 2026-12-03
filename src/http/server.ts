@@ -121,6 +121,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       if (request.method === 'POST' && url.pathname === '/api/open') {
         const input = await body(request);
         const root = await service.open(string(input.path, 'repository path'));
+        service.touch();
         const id = [...repositories].find(([, path]) => path === root)?.[0] ?? randomUUID();
         repositories.set(id, root);
         const defaults = await service.defaults(root);
@@ -129,6 +130,11 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       }
       const root = repositories.get(query.get('repo') ?? '');
       if (!root) throw new ReviewError('Open a local Git repository first.', 404);
+      // Background polls (analysis status, passive state checks) must not keep idle LSP sessions alive.
+      const background = url.pathname === '/api/analysis'
+        || url.pathname === '/api/warm/cancel'
+        || (url.pathname === '/api/state' && query.get('active') !== '1');
+      if (!background) service.touch();
 
       let result: unknown;
       if (request.method === 'GET' && url.pathname === '/api/refs') {

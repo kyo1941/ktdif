@@ -146,6 +146,44 @@ export function useAnalysis(
     };
   }, [autoWarm, clearTimers, handleApiError, mergeStates, poll, repoId, revisionKey]);
 
+  // The server releases Kotlin LSP sessions after a long idle period. When the user comes back,
+  // refresh the status right away (and re-warm if auto-warm is on) so the pill is never stale.
+  useEffect(() => {
+    if (!repoId || !revisionKey) return;
+    const revisions = revisionKey.split(',');
+    let lastAt = 0;
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAt < 1_000) return;
+      lastAt = now;
+      const gen = generationRef.current;
+      void api.analysisStatus(repoId, revisions).then(result => {
+        if (gen !== generationRef.current) return;
+        mergeStates(result.states);
+        const inFlight = result.states.some(item => item.status === 'queued' || item.status === 'preparing');
+        if (!inFlight && autoWarm && result.states.some(item => item.status === 'idle')) {
+          return api.warmAnalysis(repoId, revisions).then(res => {
+            if (gen !== generationRef.current) return;
+            mergeStates(res.states);
+            if (pollTimerRef.current === null && res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+              pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
+            }
+          });
+        }
+        if (inFlight && pollTimerRef.current === null) {
+          pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
+        }
+      }).catch(() => {});
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [autoWarm, mergeStates, poll, repoId, revisionKey]);
+
   const toggleAutoWarm = useCallback(async () => {
     const next = !autoWarm;
     saveAutoWarm(next);
