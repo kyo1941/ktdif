@@ -1,0 +1,145 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { ReviewError } from '../application/review.ts';
+
+type Message = { id?: number | string; method?: string; params?: any; result?: any; error?: { message: string } };
+type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+
+export class RpcClient {
+  private child;
+  private buffer = Buffer.alloc(0);
+  private pending = new Map<number, Pending>();
+  private nextId = 1;
+  private failure: Error | undefined;
+  private stderr = '';
+  private exited: Promise<unknown>;
+  private closing = false;
+
+  constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv,
+    private receive: (method: string, params: any) => unknown) {
+    this.child = spawn(command, args, { cwd, env, stdio: 'pipe' });
+    this.exited = new Promise(resolve => this.child.once('close', resolve));
+    this.child.stdout.on('data', (data: Buffer) => {
+      try {
+        this.read(data);
+      } catch (error) {
+        this.fail(error as Error);
+        this.child.kill();
+      }
+    });
+    this.child.stderr.on('data', (chunk: Buffer) => {
+      const text = chunk.toString();
+      this.stderr = (this.stderr + text).slice(-4_000);
+      if (process.env.KTDIF_LSP_TRACE) process.stderr.write(text);
+    });
+    this.child.stdin.on('error', error => this.fail(this.exitError(error.message)));
+    this.child.on('error', error => {
+      const message = (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'Kotlin LSP not found. Set KTDIF_KOTLIN_LSP to its executable.'
+        : error.message;
+      this.fail(this.exitError(message));
+    });
+    this.child.on('close', code => this.fail(this.exitError('Kotlin LSP exited (' + code + ').')));
+  }
+
+  get alive() {
+    return !this.failure && !this.closing;
+  }
+
+  private exitError(message: string) {
+    return new ReviewError([message, this.stderr.trim().split('\n').slice(-4).join('\n')].filter(Boolean).join('\n'), 503);
+  }
+
+  private fail(error: Error) {
+    this.failure ??= error;
+    for (const { reject, timer } of this.pending.values()) {
+      clearTimeout(timer);
+      reject(this.failure);
+    }
+    this.pending.clear();
+  }
+
+  private write(message: Message) {
+    if (this.failure) throw this.failure;
+    const content = JSON.stringify({ jsonrpc: '2.0', ...message });
+    this.child.stdin.write('Content-Length: ' + Buffer.byteLength(content) + '\r\n\r\n' + content);
+  }
+
+  request(method: string, params?: unknown, timeout = 30_000): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new ReviewError('Kotlin LSP timed out during ' + method + '.', 504));
+        if (this.alive) this.notify('$/cancelRequest', { id });
+      }, timeout);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.write({ id, method, params });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
+    });
+  }
+
+  notify(method: string, params?: unknown) {
+    this.write({ method, params });
+  }
+
+  private read(chunk: Buffer) {
+    this.buffer = Buffer.concat([this.buffer, chunk]);
+    while (this.buffer.length) {
+      const separator = this.buffer.indexOf('\r\n\r\n');
+      if (separator < 0 && this.buffer.length <= 8_192) return;
+      const header = this.buffer.subarray(0, separator).toString('ascii');
+      const length = Number(/^Content-Length: (\d+)$/im.exec(header)?.[1]);
+      if (!Number.isSafeInteger(length) || length > 32 * 1024 * 1024) {
+        throw new ReviewError('Invalid Kotlin LSP response framing.', 502);
+      }
+      const end = separator + 4 + length;
+      if (this.buffer.length < end) return;
+      const message: Message = JSON.parse(this.buffer.subarray(separator + 4, end).toString());
+      this.buffer = this.buffer.subarray(end);
+      this.dispatch(message);
+    }
+  }
+
+  private dispatch(message: Message) {
+    if (message.method) {
+      const result = this.receive(message.method, message.params);
+      if (message.id !== undefined) this.write({ id: message.id, result: result ?? null });
+      return;
+    }
+    const id = Number(message.id);
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(id);
+    if (message.error) pending.reject(new ReviewError('Kotlin LSP: ' + message.error.message, 502));
+    else pending.resolve(message.result);
+  }
+
+  async close() {
+    if (this.closing) {
+      await this.exited;
+      return;
+    }
+    this.closing = true;
+    if (!this.failure) {
+      try {
+        await this.request('shutdown', undefined, 1_000);
+        this.notify('exit');
+      } catch {
+        // The process is terminated below if it does not shut down.
+      }
+    }
+    this.child.stdin.end();
+    const terminate = setTimeout(() => this.child.kill('SIGTERM'), 1_000);
+    const kill = setTimeout(() => this.child.kill('SIGKILL'), 3_000);
+    await this.exited;
+    clearTimeout(terminate);
+    clearTimeout(kill);
+  }
+}
