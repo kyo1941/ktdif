@@ -670,7 +670,7 @@ input[type="search"]:hover {
 }
 
 .workspace.has-repo.sidebar-open {
-  grid-template-columns: var(--sidebar-width, 264px) 5px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, 212px) 5px minmax(0, 1fr);
 }
 
 .workspace.has-repo.inspector-open {
@@ -678,7 +678,7 @@ input[type="search"]:hover {
 }
 
 .workspace.has-repo.sidebar-open.inspector-open {
-  grid-template-columns: var(--sidebar-width, 264px) 5px minmax(0, 1fr) 5px var(--inspector-width, 420px);
+  grid-template-columns: var(--sidebar-width, 212px) 5px minmax(0, 1fr) 5px var(--inspector-width, 420px);
 }
 
 .sidebar {
@@ -705,7 +705,7 @@ input[type="search"]:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px 6px;
+  padding: 9px 10px 6px;
 }
 
 .panel-header h2 {
@@ -718,7 +718,7 @@ input[type="search"]:hover {
 
 .ref-filter,
 .file-filter-wrap {
-  padding: 0 10px 8px;
+  padding: 0 8px 7px;
 }
 
 .ref-filter select,
@@ -807,7 +807,7 @@ input[type="search"]:hover {
 
 /* ─── File Tree (GitHub PR style) ─── */
 .file-tree {
-  padding: 2px 6px 12px;
+  padding: 2px 4px 12px;
 }
 
 .tree-dir-row {
