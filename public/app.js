@@ -9,6 +9,7 @@ const state = { repo: null, history: [], commit: null, fileIndex: null, view: nu
 let repositoryRequest = 0;
 let selectionRequest = 0;
 let navigationRequest = 0;
+let loadingHistoryFor = null;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -214,7 +215,10 @@ async function openRepository(path) {
     renderChanges();
     renderView();
     await loadHistory();
-    if (request === repositoryRequest && !state.commit) await selectCommit('HEAD');
+    if (request === repositoryRequest && !state.commit) {
+      if (state.history.length) await selectCommit('HEAD');
+      else if (dom.status.textContent === 'リポジトリを読み込み中…') status('このリポジトリにはコミットがありません。');
+    }
   } catch (error) {
     if (request === repositoryRequest) status(error.message, true);
   }
@@ -222,7 +226,8 @@ async function openRepository(path) {
 
 async function loadHistory() {
   const repo = state.repo;
-  if (!repo || dom['load-more'].disabled) return;
+  if (!repo || loadingHistoryFor === repo) return;
+  loadingHistoryFor = repo;
   dom['load-more'].disabled = true;
   try {
     const { entries, more } = await api('commits', { offset: state.history.length });
@@ -233,7 +238,10 @@ async function loadHistory() {
   } catch (error) {
     if (repo === state.repo) status(error.message, true);
   } finally {
-    dom['load-more'].disabled = false;
+    if (loadingHistoryFor === repo) {
+      loadingHistoryFor = null;
+      dom['load-more'].disabled = false;
+    }
   }
 }
 

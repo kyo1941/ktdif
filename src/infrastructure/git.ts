@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { requirePath, requireRevision, ReviewError } from '../application/review.ts';
 
+import type { Change, CommitEntry } from '../application/service.ts';
+
 const exec = promisify(execFile);
 
 export async function git(cwd: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
@@ -27,7 +29,7 @@ export async function openRepository(path: string): Promise<string> {
     throw new ReviewError('Choose a directory in a local Git repository.');
   }
   try {
-    return (await gitText(resolve(path), 'rev-parse', '--show-toplevel')).trimEnd();
+    return (await gitText(resolve(path), 'rev-parse', '--show-toplevel')).replace(/\n$/, '');
   } catch {
     throw new ReviewError('This directory is outside a Git working tree.');
   }
@@ -35,7 +37,7 @@ export async function openRepository(path: string): Promise<string> {
 
 const logFormat = '%H%x00%P%x00%aN%x00%aI%x00%s';
 
-function parseLog(text: string) {
+function parseLog(text: string): CommitEntry[] {
   const fields = text.split('\0');
   const commits = [];
   for (let index = 0; index + 4 < fields.length; index += 5) {
@@ -69,8 +71,6 @@ export async function getCommit(root: string, ref: string) {
     : await gitText(root, 'diff-tree', ...args, '--root', '--no-commit-id', '-r', revision, '--');
   return { ...entry, parent: parent ?? null, files: parseChanges(output) };
 }
-
-export type Change = { status: string; before: string | null; after: string | null };
 
 function parseChanges(output: string): Change[] {
   const fields = output.split('\0');

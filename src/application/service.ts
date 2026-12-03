@@ -2,20 +2,20 @@ import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
 import { requirePath, requirePosition, requireRevision, ReviewError } from './review.ts';
 import type { Position, Revision, Target } from './review.ts';
 
-type Change = { status: string; before: string | null; after: string | null };
-type Commit = {
+export type Change = { status: string; before: string | null; after: string | null };
+export type CommitEntry = {
   revision: string;
   parents: string[];
-  parent: string | null;
   author: string;
   date: string;
   subject: string;
-  files: Change[];
 };
+
+export type Commit = CommitEntry & { parent: string | null; files: Change[] };
 
 export interface RepositoryPort {
   open(root: string): Promise<string>;
-  commits(root: string, offset: number): Promise<unknown>;
+  commits(root: string, offset: number): Promise<{ entries: CommitEntry[]; more: boolean }>;
   commit(root: string, ref: string): Promise<Commit>;
   blob(root: string, revision: string, path: string): Promise<Buffer>;
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
