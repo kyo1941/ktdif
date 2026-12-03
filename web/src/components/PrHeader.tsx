@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Change, CommitDetail, CommitTab, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
+import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
 import type { ReviewDecision } from '../lib/comments';
 import { computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
@@ -14,9 +14,6 @@ interface PrHeaderProps {
   comparison: Comparison | null;
   prCommit: CommitDetail | null;
   prTab: PrTab;
-  commitTab: CommitTab;
-  historyCount: number;
-  moreHistory: boolean;
   commit: CommitDetail | null;
   files: Change[];
   viewedFiles: Set<string>;
@@ -30,7 +27,6 @@ interface PrHeaderProps {
   onHeadChange: (ref: string) => void;
   onSwapRefs: () => void;
   onPrTabChange: (tab: PrTab) => void;
-  onCommitTabChange: (tab: CommitTab) => void;
   onResetPrCommit: () => void;
   onLayoutChange: (layout: DiffLayout) => void;
   onToggleCollapseAll: () => void;
@@ -73,9 +69,6 @@ export function PrHeader({
   comparison,
   prCommit,
   prTab,
-  commitTab,
-  historyCount,
-  moreHistory,
   commit,
   files,
   viewedFiles,
@@ -89,7 +82,6 @@ export function PrHeader({
   onHeadChange,
   onSwapRefs,
   onPrTabChange,
-  onCommitTabChange,
   onResetPrCommit,
   onLayoutChange,
   onToggleCollapseAll,
@@ -125,7 +117,7 @@ export function PrHeader({
 
   const totals = computeTotals(files);
   const viewedCount = files.filter(f => viewedFiles.has(f.after ?? f.before ?? '')).length;
-  const showDiffControls = (mode === 'commit' && commitTab === 'files') || (mode === 'pr' && prTab === 'files');
+  const showDiffControls = mode === 'commit' || prTab === 'files';
 
   const handleSubmit = async () => {
     const ok = await onSubmitReview(decision, summary);
@@ -214,7 +206,7 @@ export function PrHeader({
           >
             <SidebarIcon />
           </button>
-          {mode === 'pr' ? (
+          {mode === 'pr' && (
             <div className="pr-tabs" role="tablist">
               <button
                 type="button"
@@ -233,27 +225,6 @@ export function PrHeader({
                 onClick={() => onPrTabChange('commits')}
               >
                 Commits <span className="count-pill">{comparison?.commits.length ?? 0}</span>
-              </button>
-            </div>
-          ) : (
-            <div className="pr-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={commitTab === 'files'}
-                className={`pr-tab${commitTab === 'files' ? ' active' : ''}`}
-                onClick={() => onCommitTabChange('files')}
-              >
-                変更差分 <span className="count-pill">{commit?.files.length ?? 0}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={commitTab === 'graph'}
-                className={`pr-tab${commitTab === 'graph' ? ' active' : ''}`}
-                onClick={() => onCommitTabChange('graph')}
-              >
-                Git グラフ <span className="count-pill">{historyCount}{moreHistory ? '+' : ''}</span>
               </button>
             </div>
           )}

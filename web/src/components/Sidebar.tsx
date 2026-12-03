@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import type { HTMLAttributes, RefObject } from 'react';
 import type { Change, CommitDetail, CommitEntry, GitRef, ReviewMode } from '../api';
 import { shortSha } from '../lib/diff';
 import { FileTree } from './FileTree';
+import { GitGraphView } from './GitGraphView';
 
 interface SidebarProps {
   sidebarRef: RefObject<HTMLElement | null>;
@@ -50,6 +52,8 @@ export function Sidebar({
   onFileFilterChange,
   onSelectFile,
 }: SidebarProps) {
+  const [historyTab, setHistoryTab] = useState<'list' | 'graph'>('list');
+
   const entries = selectedCommit && !history.some(entry => entry.revision === selectedCommit.revision)
     ? [selectedCommit, ...history]
     : history;
@@ -70,8 +74,28 @@ export function Sidebar({
       {mode === 'commit' && (
         <>
           <section className="history panel">
-            <div className="panel-header">
-              <h2>コミット履歴</h2>
+            <div className="panel-header history-panel-header">
+              <div className="segmented small sidebar-history-tabs" role="tablist" aria-label="コミット表示切替">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyTab === 'list'}
+                  className={`segmented-btn${historyTab === 'list' ? ' active' : ''}`}
+                  onClick={() => setHistoryTab('list')}
+                >
+                  履歴
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyTab === 'graph'}
+                  className={`segmented-btn${historyTab === 'graph' ? ' active' : ''}`}
+                  onClick={() => setHistoryTab('graph')}
+                >
+                  グラフ
+                </button>
+              </div>
+              <span className="count-pill">{entries.length}{moreHistory ? '+' : ''}</span>
             </div>
             <div className="ref-filter">
               <label className="sr-only" htmlFor="ref-filter">ブランチ・タグで絞り込む</label>
@@ -98,23 +122,31 @@ export function Sidebar({
               </select>
             </div>
             <div className="scroll-list">
-              {entries.map(entry => (
-                <button
-                  key={entry.revision}
-                  type="button"
-                  className="list-button"
-                  title={entry.subject}
-                  aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
-                  onClick={() => onSelectCommit(entry.revision)}
-                >
-                  <span className="entry-subject">{entry.subject || '件名なし'}</span>
-                  <span className="entry-meta">
-                    <code>{shortSha(entry.revision)}</code>
-                    <span>{entry.date.slice(0, 10)}</span>
-                    <span>{entry.author}</span>
-                  </span>
-                </button>
-              ))}
+              {historyTab === 'list' ? (
+                entries.map(entry => (
+                  <button
+                    key={entry.revision}
+                    type="button"
+                    className="list-button"
+                    title={entry.subject}
+                    aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
+                    onClick={() => onSelectCommit(entry.revision)}
+                  >
+                    <span className="entry-subject">{entry.subject || '件名なし'}</span>
+                    <span className="entry-meta">
+                      <code>{shortSha(entry.revision)}</code>
+                      <span>{entry.date.slice(0, 10)}</span>
+                      <span>{entry.author}</span>
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <GitGraphView
+                  commits={entries}
+                  selectedRevision={selectedCommit?.revision ?? null}
+                  onSelectCommit={onSelectCommit}
+                />
+              )}
             </div>
             {moreHistory && (
               <button

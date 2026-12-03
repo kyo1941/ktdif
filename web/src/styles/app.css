@@ -2815,62 +2815,21 @@ dialog::backdrop {
   color: var(--text-muted);
 }
 
-/* ─── Git Commit Graph View ─── */
-.git-graph-view {
-  padding: 14px 18px 40px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
+/* ─── Sidebar Git Commit Graph ─── */
+.history-panel-header {
+  padding: 7px 8px 6px;
 }
 
-.git-graph-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+.sidebar-history-tabs {
+  display: inline-flex;
 }
 
-.git-graph-toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
+.sidebar-history-tabs .segmented-btn {
+  padding: 2px 8px;
+  font-size: 11px;
 }
 
-.git-graph-ref-select {
-  max-width: 240px;
-  min-width: 150px;
-}
-
-.git-graph-search {
-  flex: 1;
-  min-width: 180px;
-  max-width: 340px;
-}
-
-.git-graph-match-count {
-  font: 600 11.5px var(--mono);
-  color: var(--accent);
-  white-space: nowrap;
-}
-
-.git-graph-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.git-graph-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-
-.git-graph-list {
+.sidebar-git-graph {
   display: flex;
   flex-direction: column;
 }
@@ -2878,18 +2837,17 @@ dialog::backdrop {
 .graph-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding-right: 12px;
-  border-bottom: 1px solid var(--border);
-  cursor: pointer;
-  user-select: none;
+  gap: 6px;
+  width: 100%;
+  height: 44px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  border-radius: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  text-align: left;
   min-width: 0;
-  transition: background 90ms ease, opacity 120ms ease;
-}
-
-.graph-row:last-child {
-  border-bottom: 0;
+  transition: background 90ms ease;
 }
 
 .graph-row:hover {
@@ -2898,25 +2856,12 @@ dialog::backdrop {
 
 .graph-row.selected {
   background: var(--accent-subtle);
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.graph-row.dimmed {
-  opacity: 0.35;
-}
-
-.graph-row.matched:not(.selected) {
-  background: var(--target-bg);
-}
-
-.graph-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  border-left-color: var(--accent);
 }
 
 .graph-lanes {
   flex: none;
-  height: 34px;
+  height: 44px;
   display: flex;
   align-items: center;
 }
@@ -2925,39 +2870,60 @@ dialog::backdrop {
   display: block;
 }
 
-.graph-main {
+.graph-body {
   flex: 1;
   min-width: 0;
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.graph-subject {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-row.selected .graph-subject {
+  font-weight: 600;
+}
+
+.graph-sub {
+  display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
+  min-width: 0;
   overflow: hidden;
 }
 
 .graph-refs {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex: none;
-  max-width: 45%;
+  gap: 3px;
+  min-width: 0;
   overflow: hidden;
+  flex: 0 1 auto;
 }
 
 .graph-ref-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
+  gap: 3px;
+  padding: 0 5px;
   border-radius: 999px;
-  font: 600 11px var(--mono);
-  line-height: 1.45;
+  font: 600 10px/1.5 var(--mono);
   white-space: nowrap;
-  max-width: 170px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   border: 1px solid var(--border-strong);
   background: var(--surface-raised);
   color: var(--text-secondary);
+  flex: none;
 }
 
 .graph-ref-badge.kind-local {
@@ -2986,78 +2952,29 @@ dialog::backdrop {
 }
 
 .graph-head-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--accent);
   flex: none;
 }
 
-.graph-subject {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.graph-row.selected .graph-subject {
-  font-weight: 600;
-}
-
-.graph-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
+.graph-sha {
+  font: 10.5px var(--mono);
+  color: var(--text-muted);
   flex: none;
 }
 
-.graph-author {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  max-width: 112px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.graph-row.selected .graph-sha {
+  color: var(--accent);
 }
 
 .graph-date {
-  font: 11px var(--mono);
+  font: 10.5px var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   white-space: nowrap;
-}
-
-.graph-sha {
-  font: 11.5px var(--mono);
-  color: var(--accent);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1px 6px;
-}
-
-.graph-diff-btn {
-  padding: 2px 7px;
-  font-size: 11px;
-  opacity: 0;
-  transition: opacity 90ms ease;
-}
-
-.graph-row:hover .graph-diff-btn,
-.graph-row.selected .graph-diff-btn,
-.graph-row:focus-within .graph-diff-btn {
-  opacity: 1;
-}
-
-.git-graph-footer {
-  padding: 10px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-subtle);
-  display: flex;
-  justify-content: center;
+  flex: none;
 }
 
 /* ─── Responsive ─── */
