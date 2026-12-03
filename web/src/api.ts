@@ -169,6 +169,9 @@ async function request<T>(
 }
 
 export const api = {
+  getConfig() {
+    return request<{ defaultRepoPath: string | null }>('config');
+  },
   browseDirectories(path?: string) {
     return request<DirectoryListing>('directories', undefined, { path });
   },

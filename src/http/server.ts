@@ -85,8 +85,13 @@ function string(value: unknown, label: string) {
   return value;
 }
 
-export function createReviewServer(service: ReturnType<typeof review>) {
+export interface ServerOptions {
+  defaultRepoPath?: string | null;
+}
+
+export function createReviewServer(service: ReturnType<typeof review>, options: ServerOptions = {}) {
   const repositories = new Map<string, string>();
+  const defaultRepoPath = options.defaultRepoPath ?? null;
   return createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
@@ -102,6 +107,10 @@ export function createReviewServer(service: ReturnType<typeof review>) {
       const url = new URL(request.url, 'http://' + hostname);
       const query = url.searchParams;
       if (request.method === 'GET' && await serveStatic(url.pathname, response)) {
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/config') {
+        json(response, 200, { defaultRepoPath });
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/directories') {

@@ -502,25 +502,44 @@ export function App() {
   }, [analysis, changeHistory, clearInspectorTimer, loadComparison]);
 
   useEffect(() => {
-    const previous = loadLastReview() ?? {};
-    const fromUrl = parseRouteUrl(window.location.search);
-    const merged: SavedReviewState = {
-      ...previous,
-      ...(fromUrl.mode ? { mode: fromUrl.mode } : {}),
-      ...(fromUrl.baseRef ? { baseRef: fromUrl.baseRef } : {}),
-      ...(fromUrl.headRef ? { headRef: fromUrl.headRef } : {}),
-      ...(fromUrl.historyRef ? { historyRef: fromUrl.historyRef } : {}),
-      ...(fromUrl.commitRev ? { commit: fromUrl.commitRev } : {}),
+    let cancelled = false;
+    void (async () => {
+      const previous = loadLastReview() ?? {};
+      const fromUrl = parseRouteUrl(window.location.search);
+      const serverConfig = await api.getConfig().catch(() => ({ defaultRepoPath: null }));
+      if (cancelled) return;
+
+      const hasExplicitUrl = Object.keys(fromUrl).length > 0;
+      const defaultPath = serverConfig.defaultRepoPath;
+      const initialPath = (!hasExplicitUrl && defaultPath)
+        ? defaultPath
+        : (typeof previous.path === 'string' ? previous.path : (defaultPath ?? recentRepositories()[0]));
+
+      if (!initialPath) return;
+
+      const reusePrevious = previous.path === initialPath;
+      const merged: SavedReviewState = {
+        ...(reusePrevious ? previous : {}),
+        path: initialPath,
+        ...(fromUrl.mode ? { mode: fromUrl.mode } : {}),
+        ...(fromUrl.baseRef ? { baseRef: fromUrl.baseRef } : {}),
+        ...(fromUrl.headRef ? { headRef: fromUrl.headRef } : {}),
+        ...(fromUrl.historyRef ? { historyRef: fromUrl.historyRef } : {}),
+        ...(fromUrl.commitRev ? { commit: fromUrl.commitRev } : {}),
+      };
+
+      try {
+        await openRepository(initialPath, merged, {
+          prTab: fromUrl.prTab,
+          prCommitRev: fromUrl.prCommitRev ?? null,
+        });
+      } catch (error) {
+        if (!cancelled) showStatus(error instanceof Error ? error.message : String(error), true);
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
-    const initialPath = typeof merged.path === 'string' ? merged.path : recentRepositories()[0];
-    if (initialPath) {
-      void openRepository(initialPath, merged, {
-        prTab: fromUrl.prTab,
-        prCommitRev: fromUrl.prCommitRev ?? null,
-      }).catch(error => {
-        showStatus(error instanceof Error ? error.message : String(error), true);
-      });
-    }
     // Run only once on initial mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
