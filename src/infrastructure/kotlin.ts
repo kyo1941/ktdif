@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { AnalysisState, DefinitionPort } from '../application/service.ts';
+import type { AnalysisState, DefinitionPort, HoverInfo } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
 import { git } from './git.ts';
@@ -125,6 +125,7 @@ async function createSession(
           typeDefinition: { linkSupport: true },
           references: {},
           typeHierarchy: {},
+          hover: { contentFormat: ['markdown', 'plaintext'] },
         },
       },
       initializationOptions: { indexDir: join(directory, 'index') },
@@ -195,6 +196,66 @@ function targetFromHierarchyItem(root: string, revision: string, item: TypeHiera
     uri: item.uri,
     range: item.selectionRange ?? item.range,
   });
+}
+
+function cleanHoverDocs(text: string): string {
+  return text
+    .replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function parseHoverContents(contents: unknown): HoverInfo | null {
+  if (!contents) return null;
+  const segments: Array<{ code: boolean; text: string }> = [];
+
+  const pushItem = (item: unknown) => {
+    if (typeof item === 'string') {
+      if (item.trim()) segments.push({ code: false, text: item });
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.value !== 'string' || !obj.value.trim()) return;
+    if (typeof obj.language === 'string') {
+      segments.push({ code: true, text: obj.value.trim() });
+    } else {
+      segments.push({ code: false, text: obj.value });
+    }
+  };
+
+  if (Array.isArray(contents)) {
+    for (const item of contents) pushItem(item);
+  } else {
+    pushItem(contents);
+  }
+
+  if (!segments.length) return null;
+
+  // Prefer explicit code-typed MarkedString if present
+  const explicitCode = segments.find(s => s.code);
+  if (explicitCode) {
+    const docs = cleanHoverDocs(segments.filter(s => s !== explicitCode).map(s => s.text).join('\n\n'));
+    return docs ? { signature: explicitCode.text, docs } : { signature: explicitCode.text };
+  }
+
+  const combined = segments.map(s => s.text).join('\n\n').trim();
+  const fenceRegex = /```(?:kotlin|kt|java)?\s*\n([\s\S]*?)```/;
+  const match = fenceRegex.exec(combined);
+  if (match) {
+    const signature = match[1].trim();
+    const rest = (combined.slice(0, match.index) + '\n' + combined.slice(match.index + match[0].length));
+    const docs = cleanHoverDocs(rest);
+    if (signature) {
+      return docs ? { signature, docs } : { signature };
+    }
+  }
+
+  const paragraphs = combined.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+  if (!paragraphs.length) return null;
+  const signature = paragraphs[0];
+  const docs = cleanHoverDocs(paragraphs.slice(1).join('\n\n'));
+  return docs ? { signature, docs } : { signature };
 }
 
 export class KotlinDefinitions implements DefinitionPort {
@@ -448,6 +509,34 @@ export class KotlinDefinitions implements DefinitionPort {
       textDocument,
       position,
     }));
+  }
+
+  async hover(repo: string, source: Revision, position: Position, text: string): Promise<HoverInfo | null> {
+    if (this.shutdown.signal.aborted) return null;
+    const key = this.key(repo, source.revision);
+    const entry = this.entries.get(key);
+    // Only answer hover when the revision's LSP session is already warm & ready.
+    if (!entry || entry.status !== 'ready') return null;
+
+    entry.users++;
+    let session: Session | undefined;
+    try {
+      session = await entry.session;
+      const uri = pathToFileURL(join(session.root, source.path)).href;
+      const textDocument = { uri };
+      if (!session.opened.has(uri)) {
+        session.client.notify('textDocument/didOpen', {
+          textDocument: { uri, text, version: 1, languageId: 'kotlin' },
+        });
+        session.opened.add(uri);
+      }
+      const result = await session.client.request('textDocument/hover', { textDocument, position }, 5_000);
+      return parseHoverContents(result?.contents);
+    } catch {
+      return null;
+    } finally {
+      entry.users--;
+    }
   }
 
   private retire(entry: Entry) {

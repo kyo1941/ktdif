@@ -77,12 +77,18 @@ export type NavigationResult = {
   targets: ResolvedTarget[];
 };
 
+export type HoverInfo = {
+  signature: string;
+  docs?: string;
+};
+
 export interface DefinitionPort {
   find(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   references?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   implementations?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   supertypes?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   typeDefinition?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
+  hover?(root: string, source: Revision, position: Position, text: string): Promise<HoverInfo | null>;
   warm?(root: string, revisions: string[]): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
@@ -372,6 +378,12 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return { kind: 'definition', targets: defs };
   }
 
+  async function hover(root: string, source: Revision, input: unknown): Promise<HoverInfo | null> {
+    if (!definitions.hover) return null;
+    const { position, text } = await validateKotlinSource(root, source, input);
+    return definitions.hover(root, source, position, text);
+  }
+
   return {
     open: repository.open,
     defaults: repository.defaults,
@@ -406,5 +418,6 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     definition,
     references,
     navigate,
+    hover,
   };
 }

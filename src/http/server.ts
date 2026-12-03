@@ -165,6 +165,14 @@ export function createReviewServer(service: ReturnType<typeof review>) {
           revision: string(input.revision, 'commit'),
           path: string(input.path, 'file path'),
         }, input.position, mode as 'auto' | 'hierarchy' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition');
+      } else if (request.method === 'POST' && url.pathname === '/api/hover') {
+        const input = await body(request);
+        result = {
+          hover: await service.hover(root, {
+            revision: string(input.revision, 'commit'),
+            path: string(input.path, 'file path'),
+          }, input.position),
+        };
       } else if (request.method === 'POST' && url.pathname === '/api/warm') {
         const input = await body(request);
         if (!Array.isArray(input.revisions)) throw new ReviewError('Expected an array of revisions.');

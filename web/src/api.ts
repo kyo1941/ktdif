@@ -88,6 +88,11 @@ export interface NavigationResult {
   targets: ResolvedTarget[];
 }
 
+export interface HoverInfo {
+  signature: string;
+  docs?: string;
+}
+
 export interface DiffLine {
   number: number;
   text: string;
@@ -201,6 +206,9 @@ export const api = {
   },
   navigate(repoId: string, source: SourceRevision, position: SourcePosition, mode: NavigateMode = 'auto') {
     return request<NavigationResult>('navigate', repoId, {}, { ...source, position, mode });
+  },
+  hover(repoId: string, source: SourceRevision, position: SourcePosition) {
+    return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position });
   },
   warmAnalysis(repoId: string, revisions: string[]) {
     return request<{ states: AnalysisState[] }>('warm', repoId, {}, { revisions });

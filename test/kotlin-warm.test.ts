@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { KotlinDefinitions } from '../src/infrastructure/kotlin.ts';
+import { KotlinDefinitions, parseHoverContents } from '../src/infrastructure/kotlin.ts';
 import type { Session, SessionFactory } from '../src/infrastructure/kotlin.ts';
 
 const revA = 'a'.repeat(40);
@@ -225,6 +225,68 @@ test('implementations falls back to typeHierarchy/subtypes and supertypes querie
       'textDocument/prepareTypeHierarchy',
       'typeHierarchy/supertypes',
     ]);
+  } finally {
+    await defs.close();
+  }
+});
+
+test('parseHoverContents extracts Kotlin signature and optional docs from LSP hover formats', () => {
+  assert.deepEqual(
+    parseHoverContents({
+      kind: 'markdown',
+      value: '```kotlin\nval items: List<Recipe>\n```\n---\nLoaded recipes in session.',
+    }),
+    {
+      signature: 'val items: List<Recipe>',
+      docs: 'Loaded recipes in session.',
+    },
+  );
+  assert.deepEqual(
+    parseHoverContents([{ language: 'kotlin', value: 'fun greet(name: String): Unit' }, 'Prints greeting']),
+    {
+      signature: 'fun greet(name: String): Unit',
+      docs: 'Prints greeting',
+    },
+  );
+  assert.equal(parseHoverContents(null), null);
+  assert.equal(parseHoverContents({ kind: 'markdown', value: '   ' }), null);
+});
+
+test('hover returns null when revision is not ready and queries textDocument/hover once warm', async () => {
+  let startCount = 0;
+  const root = '/tmp/fake-hover';
+  const factory: SessionFactory = async (_repo, _commit, signal) => {
+    startCount++;
+    return {
+      root,
+      client: {
+        get alive() { return !signal.aborted; },
+        notify() {},
+        async request(method: string) {
+          if (method === 'textDocument/hover') {
+            return { contents: { kind: 'markdown', value: '```kotlin\nval count: Int\n```' } };
+          }
+          return null;
+        },
+      },
+      opened: new Set(),
+      async ready() {},
+      async dispose() {},
+    };
+  };
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    // Cold revision: hover must NOT trigger session start
+    const cold = await defs.hover('/repo', { revision: revA, path: 'src/A.kt' }, { line: 0, character: 4 }, 'val count = 1');
+    assert.equal(cold, null);
+    assert.equal(startCount, 0);
+
+    // Warm revision: once ready, hover returns parsed type signature
+    defs.warm('/repo', [revA]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const warm = await defs.hover('/repo', { revision: revA, path: 'src/A.kt' }, { line: 0, character: 4 }, 'val count = 1');
+    assert.deepEqual(warm, { signature: 'val count: Int' });
   } finally {
     await defs.close();
   }
