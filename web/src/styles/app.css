@@ -1574,6 +1574,47 @@ input[type="search"]:hover {
   text-decoration-color: var(--accent);
 }
 
+/* ─── Kotlin Symbol Hover Tooltip (Android Studio style) ─── */
+.symbol-hover-card {
+  position: fixed;
+  z-index: 60;
+  max-width: min(560px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.symbol-hover-code {
+  margin: 0;
+  padding: 8px 11px;
+  font: 12px/1.55 var(--mono);
+  color: var(--text);
+  background: var(--surface-raised);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.symbol-hover-code-line {
+  min-height: 1.55em;
+}
+
+.symbol-hover-docs {
+  padding: 8px 11px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
 /* ─── PR Commits Tab View ─── */
 .pr-commits {
   padding: 12px 8px 64px;

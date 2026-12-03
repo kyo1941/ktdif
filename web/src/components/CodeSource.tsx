@@ -2,6 +2,7 @@ import { memo } from 'react';
 import type { ReactNode } from 'react';
 import type { NavigateMode, SourcePosition, SourceRevision } from '../api';
 import { kotlinPath, tokenizeKotlinLine } from '../lib/diff';
+import { useSymbolHover } from './SymbolHoverProvider';
 
 export interface SymbolMeta {
   side: 'before' | 'after' | '';
@@ -55,6 +56,7 @@ export const CodeSource = memo(function CodeSource({
   side = '',
   onSymbolClick,
 }: CodeSourceProps) {
+  const { onSymbolEnter, onSymbolLeave, dismissHover } = useSymbolHover();
   const isKotlin = kotlinPath(source?.path);
   const tokens = tokenizeKotlinLine(text, isKotlin);
 
@@ -77,9 +79,13 @@ export const CodeSource = memo(function CodeSource({
             className={token.kind === 'type' ? 'symbol tok-type' : 'symbol'}
             role="link"
             tabIndex={0}
-            title={`クリック: 定義 / 参照 · 右クリック: 抽象 / 具体 (${token.text})`}
+            onMouseEnter={event => {
+              if (source) onSymbolEnter(event.currentTarget, source, position);
+            }}
+            onMouseLeave={onSymbolLeave}
             onClick={event => {
               event.stopPropagation();
+              dismissHover();
               if (!window.getSelection()?.toString() && source && onSymbolClick) {
                 onSymbolClick(source, position, meta, 'auto');
               }
@@ -88,11 +94,13 @@ export const CodeSource = memo(function CodeSource({
               if (!source || !onSymbolClick || window.getSelection()?.toString()) return;
               event.preventDefault();
               event.stopPropagation();
+              dismissHover();
               onSymbolClick(source, position, meta, 'hierarchy');
             }}
             onKeyDown={event => {
               if (event.key === 'Enter' && source && onSymbolClick) {
                 event.preventDefault();
+                dismissHover();
                 onSymbolClick(source, position, meta, event.shiftKey ? 'hierarchy' : 'auto');
               }
             }}

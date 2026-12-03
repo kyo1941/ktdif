@@ -23,6 +23,7 @@ import { PrCommitsView } from './components/PrCommitsView';
 import { PrHeader } from './components/PrHeader';
 import { RepositoryPicker } from './components/RepositoryPicker';
 import { Sidebar } from './components/Sidebar';
+import { SymbolHoverProvider } from './components/SymbolHoverProvider';
 import { Topbar } from './components/Topbar';
 import { useAnalysis } from './hooks/useAnalysis';
 import { usePaneSizes } from './hooks/usePaneSizes';
@@ -314,6 +315,7 @@ export function App() {
       if (req !== reviewReqRef.current) return;
       setPrCommit(detail);
       setPrTab('files');
+      setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
       resetScope(repo.root, `commit:${detail.revision}`, detail.files);
       showStatus('');
     } catch (error) {
@@ -511,7 +513,10 @@ export function App() {
   }, []);
 
   const jumpToFile = useCallback((index: number) => {
-    if (mode === 'pr' && prTab !== 'files') setPrTab('files');
+    if (mode === 'pr' && prTab !== 'files') {
+      if (prTab === 'commits') setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
+      setPrTab('files');
+    }
     setCollapsedFiles(prev => {
       if (!prev.has(index)) return prev;
       const next = new Set(prev);
@@ -561,7 +566,10 @@ export function App() {
   }, [diffCache, scrollToThreadElement]);
 
   const jumpToThread = useCallback((thread: ReviewThread) => {
-    if (mode === 'pr' && prTab !== 'files') setPrTab('files');
+    if (mode === 'pr' && prTab !== 'files') {
+      if (prTab === 'commits') setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
+      setPrTab('files');
+    }
     const idx = activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === thread.path);
     if (idx < 0) return;
     setCollapsedFiles(prev => {
@@ -638,6 +646,9 @@ export function App() {
 
   const handleModeChange = useCallback(async (nextMode: ReviewMode) => {
     if (!repo || mode === nextMode) return;
+    if (mode === 'pr' && prTab === 'commits') {
+      setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
+    }
     setMode(nextMode);
     setFileFilter('');
     if (nextMode === 'pr') {
@@ -649,7 +660,7 @@ export function App() {
     } else {
       await changeHistory(repo, historyRef, commit?.revision);
     }
-  }, [baseRef, changeHistory, commit?.revision, headRef, historyRef, loadComparison, mode, repo, resetScope]);
+  }, [baseRef, changeHistory, commit?.revision, headRef, historyRef, loadComparison, mode, prTab, repo, resetScope]);
 
   const handleSubmitReview = useCallback(async (decision: ReviewDecision, summary: string): Promise<boolean> => {
     const submittedCount = countPendingMessages(threads);
@@ -992,7 +1003,7 @@ export function App() {
   ].filter(Boolean).join(' ');
 
   return (
-    <>
+    <SymbolHoverProvider repoId={repo?.id ?? null} analysisStates={analysis.states}>
       <Topbar
         repo={repo}
         mode={mode}
@@ -1040,7 +1051,12 @@ export function App() {
           onSwapRefs={() => {
             if (baseRef && headRef) void loadComparison(repo, headRef, baseRef);
           }}
-          onPrTabChange={setPrTab}
+          onPrTabChange={nextTab => {
+            if (prTab === 'commits' && nextTab !== 'commits') {
+              setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
+            }
+            setPrTab(nextTab);
+          }}
           onResetPrCommit={handleResetPrCommit}
           onLayoutChange={handleLayoutChange}
           onToggleCollapseAll={handleToggleCollapseAll}
@@ -1193,6 +1209,6 @@ export function App() {
         onClose={() => setPickerOpen(false)}
         onSelectRepository={path => openRepository(path)}
       />
-    </>
+    </SymbolHoverProvider>
   );
 }
