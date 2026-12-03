@@ -70,8 +70,8 @@ select {
 .primary { color: #141a2b; background: var(--accent); border-color: var(--accent); font-weight: 650; }
 .primary:hover { background: #c1ccff; }
 .workspace { display: grid; grid-template-columns: var(--sidebar-width, 304px) 8px minmax(0, 1fr); min-height: 0; }
-.sidebar { min-height: 0; min-width: 0; background: var(--panel); display: grid; grid-template-rows: var(--history-height, 55%) 8px minmax(0, 1fr); }
-.panel { min-height: 0; display: flex; flex-direction: column; }
+.sidebar { min-height: 0; min-width: 0; background: var(--panel); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--history-height, 55%) 8px minmax(0, 1fr); }
+.panel { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .panel h2, .section-title { padding: 12px 15px 8px; }
 .section-title { display: flex; align-items: center; gap: 9px; }
 .section-title h2 { padding: 0; }
