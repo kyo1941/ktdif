@@ -4,10 +4,12 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ReviewError } from '../application/review.ts';
 import type { review } from '../application/service.ts';
+import { browseDirectories } from '../infrastructure/directories.ts';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/repository-picker.js', ['repository-picker.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -73,6 +75,11 @@ export function createReviewServer(service: ReturnType<typeof review>) {
         const contents = await readFile(new URL('../../public/' + file, import.meta.url));
         response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
         response.end(contents);
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/directories') {
+        const path = query.get('path');
+        json(response, 200, await browseDirectories(path === null ? undefined : string(path, 'folder path')));
         return;
       }
       if (request.method === 'POST' && url.pathname === '/api/open') {
