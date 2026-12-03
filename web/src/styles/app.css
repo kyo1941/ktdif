@@ -2373,6 +2373,13 @@ dialog::backdrop {
   height: 16px;
   padding: 0 5px;
   font-size: 10.5px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.comment-bulk-btn:disabled .comment-bulk-count {
+  background: var(--surface-raised);
+  color: var(--text-muted);
 }
 
 .comment-bulk-btn.danger {
