@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
 import type { CommitDecoration, CommitEntry } from '../api';
-import { shortSha } from '../lib/diff';
+import { findNewCommitBoundary, shortSha } from '../lib/diff';
 import { buildGitGraph } from '../lib/gitGraph';
 import type { GitGraphRow, GraphSegment } from '../lib/gitGraph';
 
 interface GitGraphViewProps {
   commits: CommitEntry[];
   selectedRevision: string | null;
+  newRevisions?: ReadonlySet<string>;
   onSelectCommit: (revision: string) => void;
 }
 
@@ -83,13 +84,19 @@ function buildRowTooltip(commit: CommitEntry): string {
   return lines.join('\n');
 }
 
-export function GitGraphView({ commits, selectedRevision, onSelectCommit }: GitGraphViewProps) {
+export function GitGraphView({ commits, selectedRevision, newRevisions, onSelectCommit }: GitGraphViewProps) {
   const graph = useMemo(() => buildGitGraph(commits), [commits]);
   const svgWidth = Math.max(22, PAD_LEFT + Math.max(1, graph.laneCount) * LANE_WIDTH + 4);
+  const newBoundary = useMemo(
+    () => (newRevisions ? findNewCommitBoundary(commits, newRevisions) : -1),
+    [commits, newRevisions],
+  );
 
-  const renderRow = (row: GitGraphRow) => {
+  const renderRow = (row: GitGraphRow, rowIdx: number) => {
     const { commit } = row;
     const selected = commit.revision === selectedRevision;
+    const isNew = Boolean(newRevisions?.has(commit.revision));
+    const isAfterBoundary = rowIdx === newBoundary;
     const cx = laneX(row.lane);
     const dotColor = laneColor(row.colorIndex);
 
@@ -97,11 +104,14 @@ export function GitGraphView({ commits, selectedRevision, onSelectCommit }: GitG
       <button
         key={commit.revision}
         type="button"
-        className={`graph-row${selected ? ' selected' : ''}`}
+        className={`graph-row${selected ? ' selected' : ''}${isNew ? ' is-new' : ''}${isAfterBoundary ? ' after-new-boundary' : ''}`}
         aria-current={selected ? 'true' : 'false'}
         title={buildRowTooltip(commit)}
         onClick={() => onSelectCommit(commit.revision)}
       >
+        {isAfterBoundary && (
+          <span className="graph-new-boundary-pill" aria-hidden="true">新規</span>
+        )}
         <span className="graph-lanes" style={{ width: `${svgWidth}px` }} aria-hidden="true">
           <svg width={svgWidth} height={ROW_HEIGHT} viewBox={`0 0 ${svgWidth} ${ROW_HEIGHT}`}>
             {row.upperSegments.map((seg, idx) => renderSegment(seg, 'upper', `u-${idx}`))}
@@ -142,6 +152,7 @@ export function GitGraphView({ commits, selectedRevision, onSelectCommit }: GitG
         <span className="graph-body">
           <span className="graph-subject">{commit.subject || '件名なし'}</span>
           <span className="graph-sub">
+            {isNew && <span className="commit-new-pill">新規</span>}
             {commit.refs && commit.refs.length > 0 && (
               <span className="graph-refs">
                 {commit.refs.map((refItem, idx) => (
@@ -159,7 +170,7 @@ export function GitGraphView({ commits, selectedRevision, onSelectCommit }: GitG
 
   return (
     <div className="sidebar-git-graph" role="list" aria-label="Git コミットグラフ">
-      {graph.rows.map(renderRow)}
+      {graph.rows.map((row, idx) => renderRow(row, idx))}
     </div>
   );
 }

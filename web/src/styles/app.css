@@ -2868,6 +2868,7 @@ dialog::backdrop {
 }
 
 .graph-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2997,6 +2998,155 @@ dialog::backdrop {
   color: var(--text-muted);
   white-space: nowrap;
   flex: none;
+}
+
+/* ─── Repository Update Banner & New Commit Divider ─── */
+.refresh-btn.has-updates {
+  color: var(--accent);
+}
+
+.refresh-btn.spinning .icon {
+  animation: spin 0.9s linear infinite;
+}
+
+.tab-new-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--del-bg);
+  color: var(--del-text);
+  border: 1px solid var(--error-border);
+  font: 700 10.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.repo-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-subtle);
+  border: 1px solid rgba(88, 166, 255, 0.35);
+  font-size: 12px;
+}
+
+.repo-update-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.repo-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--del-text);
+  flex: none;
+}
+
+.repo-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.repo-update-btn,
+.repo-update-dismiss {
+  padding: 3px 10px;
+  font-size: 11.5px;
+}
+
+.new-commits-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: var(--del-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  user-select: none;
+}
+
+.new-commits-divider::before,
+.new-commits-divider::after {
+  content: '';
+  flex: 1;
+  height: 1.5px;
+  background: var(--del-text);
+  opacity: 0.85;
+}
+
+.new-commits-divider span {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--del-bg);
+  border: 1px solid var(--error-border);
+  line-height: 1.5;
+  flex: none;
+}
+
+.new-commits-divider.compact {
+  margin: 2px 8px;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.commit-new-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--del-bg);
+  color: var(--del-text);
+  border: 1px solid var(--error-border);
+  font: 700 9.5px/1.45 var(--sans);
+  flex: none;
+}
+
+.commit-card.is-new {
+  border-left: 3px solid var(--del-text);
+}
+
+.commit-card-subject {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.list-button.is-new:not([aria-current="true"]) {
+  border-left-color: var(--del-text);
+}
+
+.graph-row.is-new:not(.selected) {
+  border-left-color: var(--del-text);
+}
+
+.graph-row.after-new-boundary {
+  border-top: 2px solid var(--del-text);
+}
+
+.graph-new-boundary-pill {
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  z-index: 2;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--del-text);
+  border: 1px solid var(--del-text);
+  font: 700 9.5px/1.4 var(--sans);
+  pointer-events: none;
 }
 
 /* ─── Responsive ─── */

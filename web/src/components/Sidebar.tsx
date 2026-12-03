@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { HTMLAttributes, RefObject } from 'react';
 import type { Change, CommitDetail, CommitEntry, GitRef, ReviewMode } from '../api';
-import { shortSha } from '../lib/diff';
+import { findNewCommitBoundary, shortSha } from '../lib/diff';
 import { FileTree } from './FileTree';
 import { GitGraphView } from './GitGraphView';
 
@@ -11,6 +11,7 @@ interface SidebarProps {
   refs: GitRef[];
   historyRef: string;
   history: CommitEntry[];
+  newHistoryRevisions: ReadonlySet<string>;
   moreHistory: boolean;
   loadingHistory: boolean;
   selectedCommit: CommitDetail | null;
@@ -35,6 +36,7 @@ export function Sidebar({
   refs,
   historyRef,
   history,
+  newHistoryRevisions,
   moreHistory,
   loadingHistory,
   selectedCommit,
@@ -57,6 +59,7 @@ export function Sidebar({
   const entries = selectedCommit && !history.some(entry => entry.revision === selectedCommit.revision)
     ? [selectedCommit, ...history]
     : history;
+  const newBoundary = findNewCommitBoundary(entries, newHistoryRevisions);
 
   const refGroups: Array<['local' | 'remote' | 'tag', string]> = [
     ['local', 'ローカルブランチ'],
@@ -124,28 +127,39 @@ export function Sidebar({
             <div className="scroll-list">
               {historyTab === 'list' ? (
                 <div className="history-list-inner">
-                  {entries.map(entry => (
-                    <button
-                      key={entry.revision}
-                      type="button"
-                      className="list-button"
-                      title={entry.subject}
-                      aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
-                      onClick={() => onSelectCommit(entry.revision)}
-                    >
-                      <span className="entry-subject">{entry.subject || '件名なし'}</span>
-                      <span className="entry-meta">
-                        <code>{shortSha(entry.revision)}</code>
-                        <span>{entry.date.slice(0, 10)}</span>
-                        <span>{entry.author}</span>
-                      </span>
-                    </button>
-                  ))}
+                  {entries.map((entry, idx) => {
+                    const isNew = newHistoryRevisions.has(entry.revision);
+                    return (
+                      <Fragment key={entry.revision}>
+                        {idx === newBoundary && (
+                          <div className="new-commits-divider compact" role="separator" aria-label="ここまで新規コミット">
+                            <span>新規</span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className={`list-button${isNew ? ' is-new' : ''}`}
+                          title={entry.subject}
+                          aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
+                          onClick={() => onSelectCommit(entry.revision)}
+                        >
+                          <span className="entry-subject">{entry.subject || '件名なし'}</span>
+                          <span className="entry-meta">
+                            {isNew && <span className="commit-new-pill">新規</span>}
+                            <code>{shortSha(entry.revision)}</code>
+                            <span>{entry.date.slice(0, 10)}</span>
+                            <span>{entry.author}</span>
+                          </span>
+                        </button>
+                      </Fragment>
+                    );
+                  })}
                 </div>
               ) : (
                 <GitGraphView
                   commits={entries}
                   selectedRevision={selectedCommit?.revision ?? null}
+                  newRevisions={newHistoryRevisions}
                   onSelectCommit={onSelectCommit}
                 />
               )}

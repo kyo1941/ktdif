@@ -3,12 +3,15 @@ import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, Revie
 import type { ReviewDecision } from '../lib/comments';
 import { computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { CaretDownIcon, CommentIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
 
 interface PrHeaderProps {
   mode: ReviewMode;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
+  hasRepoUpdates: boolean;
+  refreshing: boolean;
+  newPrCommitCount: number;
   refs: GitRef[];
   baseRef: string;
   headRef: string;
@@ -25,6 +28,8 @@ interface PrHeaderProps {
   totalCommentCount: number;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
+  onRefreshRepo: () => void;
+  onDismissUpdates: () => void;
   onBaseChange: (ref: string) => void;
   onHeadChange: (ref: string) => void;
   onSwapRefs: () => void;
@@ -66,6 +71,9 @@ export function PrHeader({
   mode,
   sidebarOpen,
   inspectorOpen,
+  hasRepoUpdates,
+  refreshing,
+  newPrCommitCount,
   refs,
   baseRef,
   headRef,
@@ -82,6 +90,8 @@ export function PrHeader({
   totalCommentCount,
   onToggleSidebar,
   onToggleInspector,
+  onRefreshRepo,
+  onDismissUpdates,
   onBaseChange,
   onHeadChange,
   onSwapRefs,
@@ -229,6 +239,11 @@ export function PrHeader({
                 onClick={() => onPrTabChange('commits')}
               >
                 Commits <span className="count-pill">{comparison?.commits.length ?? 0}</span>
+                {newPrCommitCount > 0 && (
+                  <span className="tab-new-badge" title={`新規コミット ${newPrCommitCount} 件`}>
+                    +{newPrCommitCount}
+                  </span>
+                )}
               </button>
             </div>
           )}
@@ -391,6 +406,16 @@ export function PrHeader({
           )}
           <button
             type="button"
+            className={`icon-btn pr-sidebar-toggle refresh-btn${refreshing ? ' spinning' : ''}${hasRepoUpdates ? ' has-updates' : ''}`}
+            title="最新のコミット・ブランチを読み込む"
+            aria-label="最新のコミット・ブランチを読み込む"
+            disabled={refreshing}
+            onClick={onRefreshRepo}
+          >
+            <RefreshIcon />
+          </button>
+          <button
+            type="button"
             className={`icon-btn sidebar-toggle pr-sidebar-toggle${inspectorOpen ? ' active' : ''}`}
             title={inspectorOpen ? '右サイドバーを閉じる (⌘⌥B)' : '右サイドバーを開く (⌘⌥B)'}
             aria-label={inspectorOpen ? '右サイドバーを閉じる (⌘⌥B)' : '右サイドバーを開く (⌘⌥B)'}
@@ -401,6 +426,32 @@ export function PrHeader({
           </button>
         </div>
       </div>
+
+      {hasRepoUpdates && (
+        <div className="repo-update-banner" role="status" aria-live="polite">
+          <div className="repo-update-text">
+            <span className="repo-update-dot" aria-hidden="true" />
+            <span>新しいコミットまたはブランチの更新があります</span>
+          </div>
+          <div className="repo-update-actions">
+            <button
+              type="button"
+              className="primary repo-update-btn"
+              disabled={refreshing}
+              onClick={onRefreshRepo}
+            >
+              {refreshing ? '更新中…' : '今すぐ更新'}
+            </button>
+            <button
+              type="button"
+              className="ghost-btn repo-update-dismiss"
+              onClick={onDismissUpdates}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

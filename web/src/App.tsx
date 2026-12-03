@@ -26,6 +26,7 @@ import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { useAnalysis } from './hooks/useAnalysis';
 import { usePaneSizes } from './hooks/usePaneSizes';
+import { useRepoWatcher } from './hooks/useRepoWatcher';
 import { useTheme } from './hooks/useTheme';
 import {
   addThreadComment,
@@ -43,7 +44,7 @@ import {
 } from './lib/comments';
 import type { ReviewDecision, ReviewThread } from './lib/comments';
 import type { CommentActions } from './components/InlineCommentThread';
-import { firstPreferredReferenceIndex, kotlinPath, shortSha } from './lib/diff';
+import { computeNewRevisions, firstPreferredReferenceIndex, kotlinPath, shortSha } from './lib/diff';
 import {
   loadDiffLayout,
   loadLastReview,
@@ -77,12 +78,15 @@ export function App() {
   const [headRef, setHeadRef] = useState('');
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [prCommit, setPrCommit] = useState<CommitDetail | null>(null);
+  const [newPrCommitRevisions, setNewPrCommitRevisions] = useState<Set<string>>(() => new Set());
 
   const [historyRef, setHistoryRef] = useState('');
   const [history, setHistory] = useState<CommitEntry[]>([]);
+  const [newHistoryRevisions, setNewHistoryRevisions] = useState<Set<string>>(() => new Set());
   const [moreHistory, setMoreHistory] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [commit, setCommit] = useState<CommitDetail | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [fileFilter, setFileFilter] = useState('');
   const [activeFileIndex, setActiveFileIndex] = useState<number | null>(null);
@@ -215,6 +219,7 @@ export function App() {
   }, [threads]);
 
   const analysis = useAnalysis(repo?.id ?? null, activeSet.leftRevision, activeSet.rightRevision, activeSet.files);
+  const watcher = useRepoWatcher(repo?.id ?? null);
   const panes = usePaneSizes(workspaceRef, sidebarRef, Boolean(repo && sidebarOpen), Boolean(repo && inspectorOpen));
 
   const showStatus = useCallback((message = '', error = false) => {
@@ -259,6 +264,7 @@ export function App() {
     setHeadRef(nextHead);
     setPrCommit(null);
     setPrTab('files');
+    setNewPrCommitRevisions(new Set());
     saveLastReview({
       path: activeRepo.root,
       mode: 'pr',
@@ -329,6 +335,7 @@ export function App() {
     setLoadingHistory(true);
     setHistoryRef(nextRef);
     setHistory([]);
+    setNewHistoryRevisions(new Set());
     setMoreHistory(false);
     setCommit(null);
     resetScope(activeRepo.root, '', []);
@@ -401,8 +408,10 @@ export function App() {
     setFileFilter('');
     setComparison(null);
     setPrCommit(null);
+    setNewPrCommitRevisions(new Set());
     setCommit(null);
     setHistory([]);
+    setNewHistoryRevisions(new Set());
     analysis.resetForRepo();
 
     setRepo(opened);
@@ -609,6 +618,69 @@ export function App() {
     setPrTab('files');
     resetScope(repo.root, `pr:${comparison.mergeBase}..${comparison.head.revision}`, comparison.files);
   }, [comparison, repo, resetScope]);
+
+  const handleRefreshRepo = useCallback(async () => {
+    if (!repo || refreshing) return;
+    setRefreshing(true);
+    try {
+      const [loadedRefs] = await Promise.all([
+        api.listRefs(repo.id).catch(() => refs),
+        watcher.syncBaseline(),
+      ]);
+      setRefs(loadedRefs);
+
+      if (mode === 'pr' && baseRef && headRef) {
+        const prevShas = new Set((comparison?.commits ?? []).map(c => c.revision));
+        const req = ++reviewReqRef.current;
+        const cmp = await api.compare(repo.id, baseRef, headRef);
+        if (req !== reviewReqRef.current) return;
+        const added = computeNewRevisions(prevShas, cmp.commits);
+        setComparison(cmp);
+        setNewPrCommitRevisions(added);
+        if (!prCommit) {
+          resetScope(repo.root, `pr:${cmp.mergeBase}..${cmp.head.revision}`, cmp.files);
+        }
+        showStatus(added.size > 0
+          ? `最新の状態に更新しました（新規コミット ${added.size} 件）。`
+          : '最新の状態に更新しました。');
+      } else {
+        const prevShas = new Set(history.map(c => c.revision));
+        const req = ++historyReqRef.current;
+        const { entries, more } = await api.listCommits(repo.id, 0, historyRef || undefined);
+        if (req !== historyReqRef.current) return;
+        const added = computeNewRevisions(prevShas, entries);
+        setHistory(entries);
+        setMoreHistory(more);
+        setNewHistoryRevisions(added);
+        if (!commit && entries.length) {
+          await selectStandaloneCommit(repo, entries[0].revision, historyRef);
+        }
+        showStatus(added.size > 0
+          ? `履歴を更新しました（新規コミット ${added.size} 件）。`
+          : '最新の状態に更新しました。');
+      }
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [
+    baseRef,
+    commit,
+    comparison?.commits,
+    headRef,
+    history,
+    historyRef,
+    mode,
+    prCommit,
+    refreshing,
+    refs,
+    repo,
+    resetScope,
+    selectStandaloneCommit,
+    showStatus,
+    watcher,
+  ]);
 
   const navigateSymbol = useCallback(async (
     source: SourceRevision,
@@ -864,6 +936,9 @@ export function App() {
           mode={mode}
           sidebarOpen={showSidebar}
           inspectorOpen={showInspector}
+          hasRepoUpdates={watcher.hasUpdates}
+          refreshing={refreshing}
+          newPrCommitCount={newPrCommitRevisions.size}
           refs={refs}
           baseRef={baseRef}
           headRef={headRef}
@@ -880,6 +955,8 @@ export function App() {
           totalCommentCount={threads.length}
           onToggleSidebar={handleToggleSidebar}
           onToggleInspector={handleToggleInspector}
+          onRefreshRepo={() => void handleRefreshRepo()}
+          onDismissUpdates={watcher.dismissUpdates}
           onBaseChange={next => void loadComparison(repo, next, headRef)}
           onHeadChange={next => void loadComparison(repo, baseRef, next)}
           onSwapRefs={() => {
@@ -912,6 +989,7 @@ export function App() {
               refs={refs}
               historyRef={historyRef}
               history={history}
+              newHistoryRevisions={newHistoryRevisions}
               moreHistory={moreHistory}
               loadingHistory={loadingHistory}
               selectedCommit={commit}
@@ -958,6 +1036,7 @@ export function App() {
           ) : mode === 'pr' && prTab === 'commits' ? (
             <PrCommitsView
               commits={comparison?.commits ?? []}
+              newRevisions={newPrCommitRevisions}
               moreCommits={comparison?.moreCommits ?? false}
               onSelectCommit={rev => void openPrCommit(rev)}
             />
