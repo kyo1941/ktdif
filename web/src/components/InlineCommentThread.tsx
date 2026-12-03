@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatLineRange } from '../lib/comments';
 import type { CommentSide, ReviewThread } from '../lib/comments';
+import { EditPencilIcon, TrashIcon } from './Icons';
 
 export interface CommentActions {
   onAddComment: (input: {
@@ -18,10 +19,25 @@ export interface CommentActions {
   onDeleteMessage: (threadId: string, messageId: string) => void;
 }
 
+function SelectedCodePreview({ startLine, codeLines }: { startLine: number; codeLines: string[] }) {
+  if (!codeLines.length) return null;
+  return (
+    <div className="comment-code-quote" aria-label="選択したコード">
+      {codeLines.map((line, idx) => (
+        <div key={idx} className="comment-quote-row">
+          <span className="comment-quote-num">{startLine + idx}</span>
+          <code className="comment-quote-code">{line}</code>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 interface InlineCommentComposerProps {
   side: CommentSide;
   startLine: number;
   endLine: number;
+  codeLines: string[];
   onSubmit: (body: string) => void;
   onCancel: () => void;
 }
@@ -30,6 +46,7 @@ export function InlineCommentComposer({
   side,
   startLine,
   endLine,
+  codeLines,
   onSubmit,
   onCancel,
 }: InlineCommentComposerProps) {
@@ -50,6 +67,7 @@ export function InlineCommentComposer({
         <span className="pending-pill">Pending</span>
         <span className="comment-composer-hint">⌘+Enter で追加</span>
       </div>
+      <SelectedCodePreview startLine={startLine} codeLines={codeLines} />
       <textarea
         className="comment-textarea"
         rows={3}
@@ -142,10 +160,12 @@ export function InlineThreadCard({ thread, actions }: InlineThreadCardProps) {
           </button>
           <button
             type="button"
-            className="ghost-btn comment-mini-btn danger"
+            className="icon-btn comment-icon-delete"
+            title="スレッドを削除"
+            aria-label="スレッドを削除"
             onClick={() => actions.onDeleteThread(thread.id)}
           >
-            削除
+            <TrashIcon />
           </button>
         </div>
       </div>
@@ -189,13 +209,17 @@ export function InlineThreadCard({ thread, actions }: InlineThreadCardProps) {
           )}
           <button
             type="button"
-            className="ghost-btn comment-mini-btn danger"
+            className="icon-btn comment-icon-delete"
+            title="スレッドを削除"
+            aria-label="スレッドを削除"
             onClick={() => actions.onDeleteThread(thread.id)}
           >
-            削除
+            <TrashIcon />
           </button>
         </div>
       </div>
+
+      <SelectedCodePreview startLine={thread.startLine} codeLines={thread.codeLines} />
 
       <div className="comment-messages">
         {thread.messages.map(message => {
@@ -243,24 +267,26 @@ export function InlineThreadCard({ thread, actions }: InlineThreadCardProps) {
                     {message.pending && (
                       <button
                         type="button"
-                        className="link-btn comment-edit-btn"
+                        className="icon-btn comment-icon-edit"
+                        title="コメントを編集"
+                        aria-label="コメントを編集"
                         onClick={() => {
                           setEditingId(message.id);
                           setEditBody(message.body);
                         }}
                       >
-                        編集
+                        <EditPencilIcon />
                       </button>
                     )}
                     {thread.messages.length > 1 && (
                       <button
                         type="button"
-                        className="icon-btn comment-msg-del"
+                        className="icon-btn comment-icon-delete"
                         title="このコメントを削除"
                         aria-label="このコメントを削除"
                         onClick={() => actions.onDeleteMessage(thread.id, message.id)}
                       >
-                        ×
+                        <TrashIcon />
                       </button>
                     )}
                   </div>

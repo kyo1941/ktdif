@@ -3,7 +3,7 @@ import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, Revie
 import type { ReviewDecision } from '../lib/comments';
 import { computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { CaretDownIcon, CommentIcon, SwapIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, SwapIcon, TrashIcon } from './Icons';
 
 interface PrHeaderProps {
   mode: ReviewMode;
@@ -324,6 +324,7 @@ export function PrHeader({
                     title="このレビューのコメントをすべて削除する"
                     onClick={onDeleteAllComments}
                   >
+                    <TrashIcon />
                     全削除
                   </button>
                 </>

@@ -108,6 +108,7 @@ function ThreadSlot({
           side={composer.side}
           startLine={composer.startLine}
           endLine={composer.endLine}
+          codeLines={composer.codeLines}
           onSubmit={body => {
             commentActions.onAddComment({
               path: filePath,
@@ -158,6 +159,7 @@ function SplitThreadRow({
             side={leftComposer.side}
             startLine={leftComposer.startLine}
             endLine={leftComposer.endLine}
+            codeLines={leftComposer.codeLines}
             onSubmit={body => {
               commentActions.onAddComment({
                 path: filePath,
@@ -182,6 +184,7 @@ function SplitThreadRow({
             side={rightComposer.side}
             startLine={rightComposer.startLine}
             endLine={rightComposer.endLine}
+            codeLines={rightComposer.codeLines}
             onSubmit={body => {
               commentActions.onAddComment({
                 path: filePath,
