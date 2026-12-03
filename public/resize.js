@@ -1,8 +1,7 @@
-const byId = id => document.getElementById(id);
-
-function resize({ handle, container, key, variable, initial, range, position, unit, smaller, larger, step }) {
-  const divider = byId(handle);
-  const layout = byId(container);
+function resize({ handle, container, key, variable, initial, range, position, unit, smaller, larger, step }, environment) {
+  const { document, localStorage, ResizeObserver } = environment;
+  const divider = document.getElementById(handle);
+  const layout = document.getElementById(container);
   const saved = Number(localStorage.getItem(key));
   let preference = saved > 0 ? saved : initial;
   let pointer = null;
@@ -53,19 +52,19 @@ function resize({ handle, container, key, variable, initial, range, position, un
   apply(preference);
 }
 
-export function installReviewDividers() {
+export function installReviewDividers(environment = globalThis) {
   resize({
     handle: 'sidebar-divider', container: 'workspace', key: 'ktdif.sidebarWidth',
     variable: '--sidebar-width', initial: 304, unit: 'px',
     range: layout => [190, Math.max(190, Math.min(720, Math.floor(layout.clientWidth * .55)))],
     position: (event, box) => event.clientX - box.left,
     smaller: 'ArrowLeft', larger: 'ArrowRight', step: 16,
-  });
+  }, environment);
   resize({
     handle: 'history-divider', container: 'sidebar', key: 'ktdif.historyHeight',
     variable: '--history-height', initial: 55, unit: '%',
     range: () => [20, 80],
     position: (event, box) => 100 * (event.clientY - box.top) / box.height,
     smaller: 'ArrowUp', larger: 'ArrowDown', step: 5,
-  });
+  }, environment);
 }
