@@ -44,11 +44,9 @@ test('dragging either review divider updates and saves its independent size', ()
   const start = { button: 0, pointerId: 1, preventDefault() {} };
   width.onpointerdown(start);
   width.onpointermove({ pointerId: 1, clientX: 470 });
-  width.onlostpointercapture();
 
   height.onpointerdown(start);
   height.onpointermove({ pointerId: 1, clientY: 460 });
-  height.onlostpointercapture();
 
   assert.equal(workspace.properties.get('--sidebar-width'), '470px');
   assert.equal(sidebar.properties.get('--history-height'), '60%');

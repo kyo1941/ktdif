@@ -31,10 +31,9 @@ function resize({ handle, container, key, variable, initial, range, position, un
     divider.classList.add('resizing');
   };
   divider.onpointermove = event => {
-    if (event.pointerId === pointer) preference = apply(position(event, layout.getBoundingClientRect()));
+    if (event.pointerId === pointer) save(position(event, layout.getBoundingClientRect()));
   };
   divider.onlostpointercapture = () => {
-    if (pointer !== null) localStorage.setItem(key, String(preference));
     pointer = null;
     divider.classList.remove('resizing');
   };
