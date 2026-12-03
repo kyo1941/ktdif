@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ktdif</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand"><span class="mark" aria-hidden="true">±</span>ktdif</a>
+    <span class="repo-name" id="repo-name" hidden></span>
+    <form id="open-form" class="open-form" aria-label="リポジトリを開く">
+      <label class="sr-only" for="repo-path">ローカルリポジトリのパス</label>
+      <input id="repo-path" name="path" placeholder="/path/to/repository" required spellcheck="false" autocomplete="off">
+      <button type="submit" class="primary">開く</button>
+    </form>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="レビュー対象">
+      <section class="history panel">
+        <h2>コミット</h2>
+        <form id="ref-form" class="ref-form">
+          <label class="sr-only" for="ref">コミット SHA・ブランチ・タグ</label>
+          <input id="ref" placeholder="SHA・ブランチ・タグ" required spellcheck="false" autocomplete="off">
+          <button type="submit">移動</button>
+        </form>
+        <div id="history" class="scroll-list"></div>
+        <button id="load-more" class="more" type="button" hidden>さらに表示</button>
+      </section>
+      <section class="changes panel">
+        <div class="section-title"><h2>変更ファイル</h2><span id="file-count"></span></div>
+        <div id="changes" class="scroll-list"></div>
+      </section>
+    </aside>
+
+    <section class="review" aria-label="差分と定義">
+      <div id="empty" class="empty">
+        <span class="empty-mark" aria-hidden="true">±</span>
+        <h1>コミットをレビュー</h1>
+        <p>ローカルの Git リポジトリを開いて、確認したいコミットを選択してください。</p>
+      </div>
+
+      <div id="view" class="view" hidden>
+        <header class="view-header">
+          <div class="commit-line"><code id="commit-sha"></code><h1 id="commit-title"></h1></div>
+          <div class="view-toolbar">
+            <button type="button" id="go-back" hidden>戻る</button>
+            <span id="file-title" class="path"></span>
+            <span id="location" class="location"></span>
+          </div>
+        </header>
+        <div id="versions" class="versions" hidden></div>
+        <div id="code-view" class="code-view" tabindex="0" aria-label="ソースコード"></div>
+        <footer id="hint" class="hint"></footer>
+      </div>
+    </section>
+  </main>
+
+  <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+  <dialog id="candidates">
+    <form method="dialog" class="dialog-header"><h2>定義を選択</h2><button>閉じる</button></form>
+    <div id="candidate-list"></div>
+  </dialog>
+</body>
+</html>
