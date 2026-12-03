@@ -75,6 +75,7 @@ test('close, reopen, closeAll, delete, storage roundtrip, and AI Markdown export
     startLine: 10,
     endLine: 12,
     codeLines: ['val a = 1', 'val b = 2', 'val c = 3'],
+    codeLineKinds: ['context', 'addition', 'addition'],
     body: 'ここを関数に切り出したい',
   });
   threads = addThreadComment(threads, {
@@ -133,6 +134,7 @@ test('close, reopen, closeAll, delete, storage roundtrip, and AI Markdown export
   saveReviewThreads('/repo', 'pr:main..feat', threads, storage);
   const loaded = loadReviewThreads('/repo', 'pr:main..feat', storage);
   assert.equal(loaded.length, 2);
+  assert.deepEqual(loaded[0].codeLineKinds, ['context', 'addition', 'addition']);
 
   // Close all and delete
   threads = closeAllThreads(threads);

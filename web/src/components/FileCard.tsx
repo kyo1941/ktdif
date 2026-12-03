@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff } from '../api';
-import type { CommentSide, ReviewThread } from '../lib/comments';
+import type { CommentSide, QuoteLineKind, ReviewThread } from '../lib/comments';
 import { inlineDiffRanges, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
@@ -20,6 +20,23 @@ interface ComposerRange {
   startLine: number;
   endLine: number;
   codeLines: string[];
+  codeLineKinds: QuoteLineKind[];
+}
+
+interface LineLookupEntry {
+  text: string;
+  kind: QuoteLineKind;
+}
+
+function resolveThreadLineKinds(
+  thread: ReviewThread,
+  lineLookup: Map<string, LineLookupEntry>,
+): QuoteLineKind[] | undefined {
+  if (thread.codeLineKinds && thread.codeLineKinds.length === thread.codeLines.length) {
+    return thread.codeLineKinds;
+  }
+  if (!thread.codeLines.length || !lineLookup.size) return undefined;
+  return thread.codeLines.map((_, idx) => lineLookup.get(`${thread.side}:${thread.startLine + idx}`)?.kind ?? 'context');
 }
 
 interface DragSelection {
@@ -86,6 +103,7 @@ function ThreadSlot({
   threads,
   composer,
   filePath,
+  lineLookup,
   commentActions,
   onCloseComposer,
   spanGrid,
@@ -93,6 +111,7 @@ function ThreadSlot({
   threads: ReviewThread[];
   composer: ComposerRange | null;
   filePath: string;
+  lineLookup: Map<string, LineLookupEntry>;
   commentActions: CommentActions;
   onCloseComposer: () => void;
   spanGrid?: boolean;
@@ -101,14 +120,21 @@ function ThreadSlot({
   return (
     <div className={`diff-thread-slot${spanGrid ? ' span-grid' : ''}`}>
       {threads.map(thread => (
-        <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+        <InlineThreadCard
+          key={thread.id}
+          thread={thread}
+          fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+          actions={commentActions}
+        />
       ))}
       {composer && (
         <InlineCommentComposer
+          path={filePath}
           side={composer.side}
           startLine={composer.startLine}
           endLine={composer.endLine}
           codeLines={composer.codeLines}
+          codeLineKinds={composer.codeLineKinds}
           onSubmit={body => {
             commentActions.onAddComment({
               path: filePath,
@@ -116,6 +142,7 @@ function ThreadSlot({
               startLine: composer.startLine,
               endLine: composer.endLine,
               codeLines: composer.codeLines,
+              codeLineKinds: composer.codeLineKinds,
               body,
             });
             onCloseComposer();
@@ -133,6 +160,7 @@ function SplitThreadRow({
   leftComposer,
   rightComposer,
   filePath,
+  lineLookup,
   commentActions,
   onCloseComposer,
 }: {
@@ -141,6 +169,7 @@ function SplitThreadRow({
   leftComposer: ComposerRange | null;
   rightComposer: ComposerRange | null;
   filePath: string;
+  lineLookup: Map<string, LineLookupEntry>;
   commentActions: CommentActions;
   onCloseComposer: () => void;
 }) {
@@ -152,14 +181,21 @@ function SplitThreadRow({
     <>
       <div className={`diff-thread-slot split-cell${hasLeft ? '' : ' empty-cell'}`}>
         {leftThreads.map(thread => (
-          <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+          <InlineThreadCard
+            key={thread.id}
+            thread={thread}
+            fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+            actions={commentActions}
+          />
         ))}
         {leftComposer && (
           <InlineCommentComposer
+            path={filePath}
             side={leftComposer.side}
             startLine={leftComposer.startLine}
             endLine={leftComposer.endLine}
             codeLines={leftComposer.codeLines}
+            codeLineKinds={leftComposer.codeLineKinds}
             onSubmit={body => {
               commentActions.onAddComment({
                 path: filePath,
@@ -167,6 +203,7 @@ function SplitThreadRow({
                 startLine: leftComposer.startLine,
                 endLine: leftComposer.endLine,
                 codeLines: leftComposer.codeLines,
+                codeLineKinds: leftComposer.codeLineKinds,
                 body,
               });
               onCloseComposer();
@@ -177,14 +214,21 @@ function SplitThreadRow({
       </div>
       <div className={`diff-thread-slot split-cell right-side${hasRight ? '' : ' empty-cell'}`}>
         {rightThreads.map(thread => (
-          <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+          <InlineThreadCard
+            key={thread.id}
+            thread={thread}
+            fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+            actions={commentActions}
+          />
         ))}
         {rightComposer && (
           <InlineCommentComposer
+            path={filePath}
             side={rightComposer.side}
             startLine={rightComposer.startLine}
             endLine={rightComposer.endLine}
             codeLines={rightComposer.codeLines}
+            codeLineKinds={rightComposer.codeLineKinds}
             onSubmit={body => {
               commentActions.onAddComment({
                 path: filePath,
@@ -192,6 +236,7 @@ function SplitThreadRow({
                 startLine: rightComposer.startLine,
                 endLine: rightComposer.endLine,
                 codeLines: rightComposer.codeLines,
+                codeLineKinds: rightComposer.codeLineKinds,
                 body,
               });
               onCloseComposer();
@@ -207,6 +252,7 @@ function SplitThreadRow({
 function SplitDiff({
   data,
   filePath,
+  lineLookup,
   threadsByAnchor,
   activeRange,
   composer,
@@ -218,6 +264,7 @@ function SplitDiff({
 }: {
   data: FileDiff;
   filePath: string;
+  lineLookup: Map<string, LineLookupEntry>;
   threadsByAnchor: Map<string, ReviewThread[]>;
   activeRange: { side: CommentSide; startLine: number; endLine: number } | null;
   composer: ComposerRange | null;
@@ -333,6 +380,7 @@ function SplitDiff({
                     leftComposer={leftComposer}
                     rightComposer={rightComposer}
                     filePath={filePath}
+                    lineLookup={lineLookup}
                     commentActions={commentActions}
                     onCloseComposer={onCloseComposer}
                   />
@@ -386,6 +434,7 @@ function buildUnifiedRows(hunk: DiffHunk): UnifiedItem[] {
 function UnifiedDiff({
   data,
   filePath,
+  lineLookup,
   threadsByAnchor,
   activeRange,
   composer,
@@ -397,6 +446,7 @@ function UnifiedDiff({
 }: {
   data: FileDiff;
   filePath: string;
+  lineLookup: Map<string, LineLookupEntry>;
   threadsByAnchor: Map<string, ReviewThread[]>;
   activeRange: { side: CommentSide; startLine: number; endLine: number } | null;
   composer: ComposerRange | null;
@@ -468,6 +518,7 @@ function UnifiedDiff({
                   threads={rowThreads}
                   composer={rowComposer}
                   filePath={filePath}
+                  lineLookup={lineLookup}
                   commentActions={commentActions}
                   onCloseComposer={onCloseComposer}
                 />
@@ -504,13 +555,13 @@ export const FileCard = memo(function FileCard({
   const filePath = file.after ?? file.before ?? '';
   const openCount = threads.filter(t => t.status === 'open').length;
 
-  const lineTextLookup = useMemo(() => {
-    const map = new Map<string, string>();
+  const lineLookup = useMemo(() => {
+    const map = new Map<string, LineLookupEntry>();
     if (diffEntry?.status === 'loaded' && diffEntry.data) {
       for (const hunk of diffEntry.data.hunks) {
         for (const row of hunk.rows) {
-          if (row.left) map.set(`before:${row.left.number}`, row.left.text);
-          if (row.right) map.set(`after:${row.right.number}`, row.right.text);
+          if (row.left) map.set(`before:${row.left.number}`, { text: row.left.text, kind: row.left.kind });
+          if (row.right) map.set(`after:${row.right.number}`, { text: row.right.text, kind: row.right.kind });
         }
       }
     }
@@ -524,12 +575,16 @@ export const FileCard = memo(function FileCard({
     const startLine = Math.min(current.anchorLine, current.currentLine);
     const endLine = Math.max(current.anchorLine, current.currentLine);
     const codeLines: string[] = [];
+    const codeLineKinds: QuoteLineKind[] = [];
     for (let ln = startLine; ln <= endLine; ln++) {
-      const text = lineTextLookup.get(`${current.side}:${ln}`);
-      if (text !== undefined) codeLines.push(text);
+      const entry = lineLookup.get(`${current.side}:${ln}`);
+      if (entry !== undefined) {
+        codeLines.push(entry.text);
+        codeLineKinds.push(entry.kind);
+      }
     }
-    setComposer({ side: current.side, startLine, endLine, codeLines });
-  }, [lineTextLookup]);
+    setComposer({ side: current.side, startLine, endLine, codeLines, codeLineKinds });
+  }, [lineLookup]);
 
   useEffect(() => {
     if (!drag) return;
@@ -569,10 +624,10 @@ export const FileCard = memo(function FileCard({
       map.set(key, list);
     }
     const unanchored = diffEntry?.status === 'loaded'
-      ? threads.filter(t => !lineTextLookup.has(`${t.side}:${t.endLine}`))
+      ? threads.filter(t => !lineLookup.has(`${t.side}:${t.endLine}`))
       : [];
     return { threadsByAnchor: map, unanchoredThreads: unanchored };
-  }, [diffEntry?.status, lineTextLookup, threads]);
+  }, [diffEntry?.status, lineLookup, threads]);
 
   const copyPath = async () => {
     try {
@@ -650,6 +705,7 @@ export const FileCard = memo(function FileCard({
               <SplitDiff
                 data={diffEntry.data}
                 filePath={filePath}
+                lineLookup={lineLookup}
                 threadsByAnchor={threadsByAnchor}
                 activeRange={activeRange}
                 composer={composer}
@@ -663,6 +719,7 @@ export const FileCard = memo(function FileCard({
               <UnifiedDiff
                 data={diffEntry.data}
                 filePath={filePath}
+                lineLookup={lineLookup}
                 threadsByAnchor={threadsByAnchor}
                 activeRange={activeRange}
                 composer={composer}
@@ -678,7 +735,12 @@ export const FileCard = memo(function FileCard({
             <div className="unanchored-threads">
               <div className="unanchored-title">現在の差分範囲外のコメント</div>
               {unanchoredThreads.map(thread => (
-                <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+                <InlineThreadCard
+                  key={thread.id}
+                  thread={thread}
+                  fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+                  actions={commentActions}
+                />
               ))}
             </div>
           )}

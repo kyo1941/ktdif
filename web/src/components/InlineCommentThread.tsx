@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatLineRange } from '../lib/comments';
-import type { CommentSide, ReviewThread } from '../lib/comments';
+import type { CommentSide, QuoteLineKind, ReviewThread } from '../lib/comments';
+import { kotlinPath, tokenizeKotlinLine } from '../lib/diff';
 import { EditPencilIcon, TrashIcon } from './Icons';
 
 export interface CommentActions {
@@ -10,6 +11,7 @@ export interface CommentActions {
     startLine: number;
     endLine: number;
     codeLines: string[];
+    codeLineKinds?: QuoteLineKind[];
     body: string;
   }) => void;
   onReplyThread: (threadId: string, body: string) => void;
@@ -19,34 +21,72 @@ export interface CommentActions {
   onDeleteMessage: (threadId: string, messageId: string) => void;
 }
 
-function SelectedCodePreview({ startLine, codeLines }: { startLine: number; codeLines: string[] }) {
+function HighlightedQuoteCode({ text, isKotlin }: { text: string; isKotlin: boolean }) {
+  const tokens = tokenizeKotlinLine(text, isKotlin);
+  return (
+    <code className="comment-quote-code">
+      {tokens.map((token, idx) => {
+        if (token.kind === 'plain') return <span key={idx}>{token.text}</span>;
+        if (token.kind === 'comment') return <span key={idx} className="tok-comment">{token.text}</span>;
+        if (token.kind === 'literal') return <span key={idx} className="tok-literal">{token.text}</span>;
+        if (token.kind === 'annotation') return <span key={idx} className="tok-annotation">{token.text}</span>;
+        if (token.kind === 'number') return <span key={idx} className="tok-number">{token.text}</span>;
+        if (token.kind === 'keyword') return <span key={idx} className="tok-keyword">{token.text}</span>;
+        if (token.kind === 'type') return <span key={idx} className="tok-type">{token.text}</span>;
+        return <span key={idx}>{token.text}</span>;
+      })}
+    </code>
+  );
+}
+
+function SelectedCodePreview({
+  path,
+  startLine,
+  codeLines,
+  codeLineKinds,
+}: {
+  path: string;
+  startLine: number;
+  codeLines: string[];
+  codeLineKinds?: QuoteLineKind[];
+}) {
   if (!codeLines.length) return null;
+  const isKotlin = kotlinPath(path);
   return (
     <div className="comment-code-quote" aria-label="選択したコード">
-      {codeLines.map((line, idx) => (
-        <div key={idx} className="comment-quote-row">
-          <span className="comment-quote-num">{startLine + idx}</span>
-          <code className="comment-quote-code">{line}</code>
-        </div>
-      ))}
+      {codeLines.map((line, idx) => {
+        const kind: QuoteLineKind = codeLineKinds?.[idx] ?? 'context';
+        const sign = kind === 'addition' ? '+' : kind === 'deletion' ? '−' : '';
+        return (
+          <div key={idx} className={`comment-quote-row ${kind}`}>
+            <span className="comment-quote-num">{startLine + idx}</span>
+            <span className="comment-quote-sign" aria-hidden="true">{sign}</span>
+            <HighlightedQuoteCode text={line} isKotlin={isKotlin} />
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 interface InlineCommentComposerProps {
+  path: string;
   side: CommentSide;
   startLine: number;
   endLine: number;
   codeLines: string[];
+  codeLineKinds?: QuoteLineKind[];
   onSubmit: (body: string) => void;
   onCancel: () => void;
 }
 
 export function InlineCommentComposer({
+  path,
   side,
   startLine,
   endLine,
   codeLines,
+  codeLineKinds,
   onSubmit,
   onCancel,
 }: InlineCommentComposerProps) {
@@ -67,7 +107,12 @@ export function InlineCommentComposer({
         <span className="pending-pill">Pending</span>
         <span className="comment-composer-hint">⌘+Enter で追加</span>
       </div>
-      <SelectedCodePreview startLine={startLine} codeLines={codeLines} />
+      <SelectedCodePreview
+        path={path}
+        startLine={startLine}
+        codeLines={codeLines}
+        codeLineKinds={codeLineKinds}
+      />
       <textarea
         className="comment-textarea"
         rows={3}
@@ -99,6 +144,7 @@ export function InlineCommentComposer({
 
 interface InlineThreadCardProps {
   thread: ReviewThread;
+  fallbackCodeLineKinds?: QuoteLineKind[];
   actions: CommentActions;
 }
 
@@ -108,7 +154,7 @@ function formatTime(iso: string): string {
   return date.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function InlineThreadCard({ thread, actions }: InlineThreadCardProps) {
+export function InlineThreadCard({ thread, fallbackCodeLineKinds, actions }: InlineThreadCardProps) {
   const [replying, setReplying] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -219,7 +265,12 @@ export function InlineThreadCard({ thread, actions }: InlineThreadCardProps) {
         </div>
       </div>
 
-      <SelectedCodePreview startLine={thread.startLine} codeLines={thread.codeLines} />
+      <SelectedCodePreview
+        path={thread.path}
+        startLine={thread.startLine}
+        codeLines={thread.codeLines}
+        codeLineKinds={thread.codeLineKinds ?? fallbackCodeLineKinds}
+      />
 
       <div className="comment-messages">
         {thread.messages.map(message => {

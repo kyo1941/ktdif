@@ -2338,10 +2338,9 @@ dialog::backdrop {
 .comment-code-quote {
   max-height: 152px;
   overflow: auto;
-  background: var(--bg);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 4px 0;
-  font: 12px/1.55 var(--mono);
+  font: 12px/1.6 var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2352,22 +2351,56 @@ dialog::backdrop {
 
 .comment-quote-row {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr);
-  padding-right: 10px;
+  grid-template-columns: 44px 18px minmax(0, 1fr);
+  min-height: 20px;
 }
 
 .comment-quote-num {
-  padding-right: 8px;
+  padding: 0 7px 0 4px;
   text-align: right;
   color: var(--text-muted);
   user-select: none;
   font-size: 11px;
 }
 
+.comment-quote-sign {
+  text-align: center;
+  user-select: none;
+  color: var(--text-muted);
+}
+
 .comment-quote-code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--text-secondary);
+  padding: 0 10px 0 3px;
+  tab-size: 4;
+  color: var(--text);
+}
+
+.comment-quote-row.addition {
+  background: var(--add-bg);
+}
+
+.comment-quote-row.addition .comment-quote-num {
+  background: var(--add-gutter);
+  color: var(--add-bright);
+}
+
+.comment-quote-row.addition .comment-quote-sign {
+  color: var(--add-text);
+}
+
+.comment-quote-row.deletion {
+  background: var(--del-bg);
+}
+
+.comment-quote-row.deletion .comment-quote-num {
+  background: var(--del-gutter);
+  color: var(--del-bright);
+}
+
+.comment-quote-row.deletion .comment-quote-sign {
+  color: var(--del-text);
 }
 
 .review-popover {

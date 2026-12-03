@@ -2,6 +2,7 @@ import type { StorageLike } from './storage.ts';
 
 export type CommentSide = 'before' | 'after';
 export type ReviewDecision = 'comment' | 'request_changes';
+export type QuoteLineKind = 'addition' | 'deletion' | 'context';
 
 export interface CommentMessage {
   id: string;
@@ -17,6 +18,7 @@ export interface ReviewThread {
   startLine: number;
   endLine: number;
   codeLines: string[];
+  codeLineKinds?: QuoteLineKind[];
   status: 'open' | 'closed';
   messages: CommentMessage[];
   createdAt: string;
@@ -71,6 +73,10 @@ export function loadReviewThreads(
         : typeof item.codeLine === 'string'
           ? [item.codeLine]
           : [];
+      const codeLineKinds: QuoteLineKind[] | undefined = Array.isArray(item.codeLineKinds)
+        ? item.codeLineKinds.map((k: unknown): QuoteLineKind =>
+          k === 'addition' || k === 'deletion' || k === 'context' ? k : 'context')
+        : undefined;
       const messages: CommentMessage[] = item.messages
         .filter((m: unknown): m is Record<string, unknown> =>
           Boolean(m) && typeof m === 'object' &&
@@ -90,6 +96,7 @@ export function loadReviewThreads(
         startLine: Math.min(startLine, endLine),
         endLine: Math.max(startLine, endLine),
         codeLines,
+        ...(codeLineKinds ? { codeLineKinds } : {}),
         status: item.status,
         messages,
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : messages[0].createdAt,
@@ -120,6 +127,7 @@ export function addThreadComment(
     startLine: number;
     endLine: number;
     codeLines: string[];
+    codeLineKinds?: QuoteLineKind[];
     body: string;
   },
   now = new Date().toISOString(),
@@ -146,6 +154,7 @@ export function addThreadComment(
     startLine,
     endLine,
     codeLines: input.codeLines,
+    ...(input.codeLineKinds ? { codeLineKinds: input.codeLineKinds } : {}),
     status: 'open',
     messages: [{ id: makeId(), body: trimmed, createdAt: now, pending: true }],
     createdAt: now,
