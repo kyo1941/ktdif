@@ -1,4 +1,4 @@
-import { createContext, memo, useContext } from 'react';
+import { memo } from 'react';
 import type { ReactNode } from 'react';
 import type { NavigateMode, SourcePosition, SourceRevision } from '../api';
 import { kotlinPath, tokenizeKotlinLine } from '../lib/diff';
@@ -14,16 +14,6 @@ export type SymbolSelectHandler = (
   meta: SymbolMeta,
   mode?: NavigateMode,
 ) => void;
-
-export interface SymbolContextMenuRequest {
-  x: number;
-  y: number;
-  source: SourceRevision;
-  position: SourcePosition;
-  meta: SymbolMeta;
-}
-
-export const SymbolContextMenuContext = createContext<((req: SymbolContextMenuRequest) => void) | null>(null);
 
 interface CodeSourceProps {
   text: string;
@@ -65,7 +55,6 @@ export const CodeSource = memo(function CodeSource({
   side = '',
   onSymbolClick,
 }: CodeSourceProps) {
-  const openContextMenu = useContext(SymbolContextMenuContext);
   const isKotlin = kotlinPath(source?.path);
   const tokens = tokenizeKotlinLine(text, isKotlin);
 
@@ -88,29 +77,23 @@ export const CodeSource = memo(function CodeSource({
             className={token.kind === 'type' ? 'symbol tok-type' : 'symbol'}
             role="link"
             tabIndex={0}
-            title={`クリック: 定義 / 参照 · Shift+クリック: 抽象 / 具体 (${token.text})`}
-            onMouseDown={event => {
-              if (event.shiftKey) event.preventDefault();
-            }}
+            title={`クリック: 定義 / 参照 · 右クリック: 抽象 / 具体 (${token.text})`}
             onClick={event => {
               event.stopPropagation();
               if (!window.getSelection()?.toString() && source && onSymbolClick) {
-                const mode: NavigateMode = event.shiftKey ? 'hierarchy' : 'auto';
-                if (mode === 'hierarchy') event.preventDefault();
-                onSymbolClick(source, position, meta, mode);
+                onSymbolClick(source, position, meta, 'auto');
               }
             }}
             onContextMenu={event => {
-              if (!source || !openContextMenu) return;
+              if (!source || !onSymbolClick || window.getSelection()?.toString()) return;
               event.preventDefault();
               event.stopPropagation();
-              openContextMenu({ x: event.clientX, y: event.clientY, source, position, meta });
+              onSymbolClick(source, position, meta, 'hierarchy');
             }}
             onKeyDown={event => {
               if (event.key === 'Enter' && source && onSymbolClick) {
                 event.preventDefault();
-                const mode: NavigateMode = event.shiftKey ? 'hierarchy' : 'auto';
-                onSymbolClick(source, position, meta, mode);
+                onSymbolClick(source, position, meta, event.shiftKey ? 'hierarchy' : 'auto');
               }
             }}
           >

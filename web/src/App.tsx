@@ -14,8 +14,6 @@ import type {
   SourcePosition,
   SourceRevision,
 } from './api';
-import { SymbolContextMenuContext } from './components/CodeSource';
-import type { SymbolContextMenuRequest } from './components/CodeSource';
 import { DefinitionInspector } from './components/DefinitionInspector';
 import type { InspectorEntry, InspectorPending } from './components/DefinitionInspector';
 import { DiffStream } from './components/DiffStream';
@@ -25,7 +23,6 @@ import { PrCommitsView } from './components/PrCommitsView';
 import { PrHeader } from './components/PrHeader';
 import { RepositoryPicker } from './components/RepositoryPicker';
 import { Sidebar } from './components/Sidebar';
-import { SymbolContextMenu } from './components/SymbolContextMenu';
 import { Topbar } from './components/Topbar';
 import { useAnalysis } from './hooks/useAnalysis';
 import { usePaneSizes } from './hooks/usePaneSizes';
@@ -83,7 +80,6 @@ export function App() {
   const [inspectorPending, setInspectorPending] = useState<InspectorPending | null>(null);
   const [inspectorEntries, setInspectorEntries] = useState<InspectorEntry[]>([]);
   const [inspectorIndex, setInspectorIndex] = useState(-1);
-  const [contextMenu, setContextMenu] = useState<SymbolContextMenuRequest | null>(null);
 
   const [toast, setToast] = useState<ToastState>({ message: '', error: false });
 
@@ -697,7 +693,7 @@ export function App() {
   ].filter(Boolean).join(' ');
 
   return (
-    <SymbolContextMenuContext.Provider value={setContextMenu}>
+    <>
       <Topbar
         repo={repo}
         mode={mode}
@@ -867,22 +863,12 @@ export function App() {
         </div>
       )}
 
-      <SymbolContextMenu
-        request={contextMenu}
-        onSelect={navMode => {
-          if (contextMenu) {
-            void navigateSymbol(contextMenu.source, contextMenu.position, contextMenu.meta, navMode);
-          }
-        }}
-        onClose={() => setContextMenu(null)}
-      />
-
       <RepositoryPicker
         open={pickerOpen}
         recentPaths={recentPaths}
         onClose={() => setPickerOpen(false)}
         onSelectRepository={path => openRepository(path)}
       />
-    </SymbolContextMenuContext.Provider>
+    </>
   );
 }

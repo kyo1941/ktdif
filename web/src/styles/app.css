@@ -1600,67 +1600,6 @@ input[type="search"]:hover {
   background: var(--mod-bg);
 }
 
-/* ─── Symbol Context Menu ─── */
-.context-menu {
-  position: fixed;
-  z-index: 50;
-  width: 240px;
-  padding: 5px;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.context-menu-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 8px 6px;
-  margin-bottom: 3px;
-  border-bottom: 1px solid var(--border);
-  min-width: 0;
-}
-
-.context-menu-symbol {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.context-menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
-  text-align: left;
-}
-
-.context-menu-item:hover {
-  background: var(--surface-hover);
-}
-
-.context-menu-hint {
-  font: 10.5px var(--mono);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
 .inspector-symbol-title {
   display: inline-flex;
   align-items: baseline;

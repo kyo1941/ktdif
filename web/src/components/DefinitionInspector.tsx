@@ -474,7 +474,7 @@ export function DefinitionInspector({
         {loading
           ? (pendingStatus === 'ready' ? '' : 'Gradle の取り込み完了後に表示します')
           : activeTarget
-            ? `commit ${activeTarget.revision} · クリック: 定義/参照 · Shift+クリック: 抽象/具体`
+            ? `commit ${activeTarget.revision} · クリック: 定義/参照 · 右クリック: 抽象/具体`
             : ''}
       </footer>
     </aside>
