@@ -11,11 +11,14 @@ export type CommitEntry = {
   subject: string;
 };
 
+export type GitRef = { id: string; name: string; kind: 'local' | 'remote' | 'tag' };
+
 export type Commit = CommitEntry & { parent: string | null; files: Change[] };
 
 export interface RepositoryPort {
   open(root: string): Promise<string>;
-  commits(root: string, offset: number): Promise<{ entries: CommitEntry[]; more: boolean }>;
+  refs(root: string): Promise<GitRef[]>;
+  commits(root: string, offset: number, ref?: string): Promise<{ entries: CommitEntry[]; more: boolean }>;
   commit(root: string, ref: string): Promise<Commit>;
   blob(root: string, revision: string, path: string): Promise<Buffer>;
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
@@ -33,6 +36,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
 
   return {
     open: repository.open,
+    refs: repository.refs,
     commits: repository.commits,
     commit: repository.commit,
     file,

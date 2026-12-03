@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { requirePath, requireRevision, ReviewError } from '../application/review.ts';
 
-import type { Change, CommitEntry } from '../application/service.ts';
+import type { Change, CommitEntry, GitRef } from '../application/service.ts';
 
 const exec = promisify(execFile);
 
@@ -47,9 +47,25 @@ function parseLog(text: string): CommitEntry[] {
   return commits;
 }
 
-export async function listCommits(root: string, offset: number) {
-  const text = await gitText(root, 'log', '--all', '--date-order', '-z', '--format=' + logFormat,
-    '--max-count=41', '--skip=' + offset);
+export async function listRefs(root: string): Promise<GitRef[]> {
+  const text = await gitText(root, 'for-each-ref', '--format=%(refname)%09%(symref)',
+    'refs/heads', 'refs/remotes', 'refs/tags');
+  const kinds = { heads: 'local', remotes: 'remote', tags: 'tag' } as const;
+  return text.split('\n').filter(Boolean).flatMap(line => {
+    const [id, symbolic] = line.split('\t');
+    const [, namespace, ...name] = id.split('/');
+    if (symbolic || !(namespace in kinds)) return [];
+    return [{ id, name: name.join('/'), kind: kinds[namespace as keyof typeof kinds] }];
+  });
+}
+
+export async function listCommits(root: string, offset: number, ref?: string) {
+  if (ref && !(await listRefs(root)).some(branch => branch.id === ref)) {
+    throw new ReviewError('ブランチまたはタグが見つかりません。', 404);
+  }
+  const revisionArgs = ref ? [ref] : ['--all'];
+  const text = await gitText(root, 'log', '--date-order', '-z', '--format=' + logFormat,
+    '--max-count=41', '--skip=' + offset, ...revisionArgs, '--');
   const entries = parseLog(text);
   return { entries: entries.slice(0, 40), more: entries.length > 40 };
 }

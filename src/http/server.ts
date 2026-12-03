@@ -10,6 +10,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/repository-picker.js', ['repository-picker.js', 'text/javascript; charset=utf-8']],
+  ['/resize.js', ['resize.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -94,8 +95,10 @@ export function createReviewServer(service: ReturnType<typeof review>) {
       if (!root) throw new ReviewError('Open a local Git repository first.', 404);
 
       let result: unknown;
-      if (request.method === 'GET' && url.pathname === '/api/commits') {
-        result = await service.commits(root, integer(query.get('offset') ?? '0', 'history offset'));
+      if (request.method === 'GET' && url.pathname === '/api/refs') {
+        result = await service.refs(root);
+      } else if (request.method === 'GET' && url.pathname === '/api/commits') {
+        result = await service.commits(root, integer(query.get('offset') ?? '0', 'history offset'), query.get('ref') || undefined);
       } else if (request.method === 'GET' && url.pathname === '/api/commit') {
         result = await service.commit(root, string(query.get('ref'), 'commit'));
       } else if (request.method === 'GET' && url.pathname === '/api/diff') {
