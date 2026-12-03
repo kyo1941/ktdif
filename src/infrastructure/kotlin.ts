@@ -33,14 +33,16 @@ async function androidSdk() {
   }
 }
 
-async function createSession(repo: string, commit: string): Promise<Session> {
+async function createSession(repo: string, commit: string, signal: AbortSignal): Promise<Session> {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'ktdif-')));
   let client: RpcClient | undefined;
+  const closeClient = () => { void client?.close(); };
+  signal.addEventListener('abort', closeClient, { once: true });
   try {
     const clone = join(directory, 'repo');
     const root = join(directory, 'worktree');
-    await git(directory, ['clone', '--quiet', '--shared', '--no-checkout', '--', repo, clone]);
-    await git(clone, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', root, commit]);
+    await git(directory, ['clone', '--quiet', '--shared', '--no-checkout', '--', repo, clone], signal);
+    await git(clone, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', root, commit], signal);
     const uri = pathToFileURL(root).href;
     const env = { ...process.env };
     env.ANDROID_HOME ||= env.ANDROID_SDK_ROOT || await androidSdk();
@@ -51,7 +53,9 @@ async function createSession(repo: string, commit: string): Promise<Session> {
     let failure = '';
     let lastActivity = Date.now();
     const progress = new Set<string>();
-    const connection = new RpcClient(await executable(),
+    const command = await executable();
+    signal.throwIfAborted();
+    const connection = new RpcClient(command,
       ['--stdio', '--system-path=' + join(directory, 'system'), '--data-sharing=none'], root, env, (method, params) => {
         if (method === 'intellij/workspaceImportState') phase = params?.phase;
         if (method === 'intellij/importLog') {
@@ -91,6 +95,7 @@ async function createSession(repo: string, commit: string): Promise<Session> {
     const ready = async () => {
       const deadline = Date.now() + 600_000;
       for (;;) {
+        signal.throwIfAborted();
         if (!connection.alive) throw new ReviewError('Kotlin LSP closed before the project was ready.', 503);
         if (phase === 'FAILED' || phase === 'CANCELLED') {
           throw new ReviewError(failure || 'Kotlin LSP could not import this commit.', 422);
@@ -111,7 +116,7 @@ async function createSession(repo: string, commit: string): Promise<Session> {
           if (failure) throw new ReviewError(failure, 422);
           return;
         }
-        await delay(900);
+        await delay(900, undefined, { signal });
       }
     };
 
@@ -121,11 +126,13 @@ async function createSession(repo: string, commit: string): Promise<Session> {
       opened: new Set(),
       ready,
       async dispose() {
+        signal.removeEventListener('abort', closeClient);
         await connection.close();
         await rm(directory, { recursive: true, force: true });
       },
     };
   } catch (error) {
+    signal.removeEventListener('abort', closeClient);
     await client?.close();
     await rm(directory, { recursive: true, force: true });
     throw error;
@@ -145,15 +152,15 @@ function targetFromLocation(root: string, revision: string, location: Location):
 
 export class KotlinDefinitions implements DefinitionPort {
   private entries = new Map<string, Entry>();
-  private stopping = false;
+  private shutdown = new AbortController();
   private retired = new Set<Promise<void>>();
   private preparation = Promise.resolve();
 
   private prepare(repo: string, revision: string) {
     // Reuse both diff sides while avoiding two simultaneous cold Gradle imports.
     const result = this.preparation.then(async () => {
-      if (this.stopping) throw new ReviewError('Kotlin analysis is shutting down.', 503);
-      const session = await createSession(repo, revision);
+      if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
+      const session = await createSession(repo, revision, this.shutdown.signal);
       try {
         await session.ready();
         return session;
@@ -167,7 +174,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
-    if (this.stopping) throw new ReviewError('Kotlin analysis is shutting down.', 503);
+    if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
     const key = JSON.stringify([repo, source.revision]);
     let entry = this.entries.get(key);
     if (!entry) {
@@ -217,7 +224,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   async close() {
-    this.stopping = true;
+    this.shutdown.abort(new ReviewError('Kotlin analysis is shutting down.', 503));
     for (const entry of this.entries.values()) this.retire(entry);
     this.entries.clear();
     await Promise.all(this.retired);
