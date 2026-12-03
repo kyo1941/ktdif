@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { ReviewError } from '../application/review.ts';
 
 type Message = { id?: number | string; method?: string; params?: any; result?: any; error?: { message: string } };
@@ -14,9 +13,11 @@ export class RpcClient {
   private stderr = '';
   private exited: Promise<unknown>;
   private closing = false;
+  private receive: (method: string, params: any) => unknown;
 
   constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv,
-    private receive: (method: string, params: any) => unknown) {
+    receive: (method: string, params: any) => unknown) {
+    this.receive = receive;
     this.child = spawn(command, args, { cwd, env, stdio: 'pipe' });
     this.exited = new Promise(resolve => this.child.once('close', resolve));
     this.child.stdout.on('data', (data: Buffer) => {
