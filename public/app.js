@@ -1,4 +1,4 @@
-import { installRepositoryPicker, rememberRepository } from './repository-picker.js';
+import { installRepositoryPicker, recentRepositories, rememberRepository } from './repository-picker.js';
 import { installReviewDividers } from './resize.js';
 
 const byId = id => document.getElementById(id);
@@ -9,6 +9,8 @@ const dom = Object.fromEntries([
 ].map(id => [id, byId(id)]));
 
 const state = { repo: null, ref: '', history: [], commit: null, fileIndex: null, view: null, back: [] };
+const reviewKey = 'ktdif.lastReview';
+let repositoryRequest = 0;
 let historyRequest = 0;
 let selectionRequest = 0;
 let navigationRequest = 0;
@@ -45,7 +47,11 @@ const name = path => path.split('/').at(-1);
 
 function renderHistory() {
   dom.history.replaceChildren();
-  for (const entry of state.history) {
+  const selected = state.commit;
+  const entries = selected && !state.history.some(entry => entry.revision === selected.revision)
+    ? [selected, ...state.history]
+    : state.history;
+  for (const entry of entries) {
     const button = element('button', 'list-button');
     button.type = 'button';
     button.title = entry.subject;
@@ -199,24 +205,39 @@ function renderDefinition(view) {
   dom['code-view'].querySelector('.target')?.scrollIntoView({ block: 'center' });
 }
 
-async function openRepository(path) {
+function saveReview() {
+  localStorage.setItem(reviewKey, JSON.stringify({
+    path: state.repo.root,
+    ref: state.ref,
+    commit: state.commit?.revision,
+    fileIndex: state.fileIndex,
+  }));
+}
+
+async function openRepository(path, previous = {}) {
+  const request = ++repositoryRequest;
   const repo = await api('open', {}, { path });
+  if (request !== repositoryRequest) return;
   state.repo = repo;
   dom['repo-name'].textContent = name(repo.root);
   dom['repo-name'].title = repo.root;
   dom['repo-name'].hidden = false;
   rememberRepository(repo.root);
-  void loadRefs(repo);
-  void changeHistory('');
+  const refs = await loadRefs(repo);
+  if (request !== repositoryRequest) return;
+  const ref = refs.some(entry => entry.id === previous.ref) ? previous.ref : '';
+  dom['ref-filter'].value = ref;
+  void changeHistory(ref, previous);
 }
 
 async function loadRefs(repo) {
   const filter = dom['ref-filter'];
   filter.replaceChildren(new Option('すべての履歴', ''));
   filter.disabled = true;
+  filter.title = '';
   try {
     const refs = await api('refs');
-    if (repo !== state.repo) return;
+    if (repo !== state.repo) return [];
     const groups = [
       ['local', 'ローカルブランチ'],
       ['remote', 'リモートブランチ'],
@@ -231,12 +252,14 @@ async function loadRefs(repo) {
       filter.append(group);
     }
     filter.disabled = !refs.length;
+    return refs;
   } catch (error) {
     if (repo === state.repo) filter.title = error.message;
+    return [];
   }
 }
 
-async function changeHistory(ref) {
+async function changeHistory(ref, previous = {}) {
   const request = ++historyRequest;
   const selection = ++selectionRequest;
   ++navigationRequest;
@@ -248,9 +271,14 @@ async function changeHistory(ref) {
   status('コミットを読み込み中…');
   const loaded = await loadHistory();
   if (!loaded || request !== historyRequest || selection !== selectionRequest) return;
+  if (previous.commit) {
+    const restored = await selectCommit(previous.commit, previous.fileIndex);
+    if (restored || request !== historyRequest || selection + 1 !== selectionRequest) return;
+  }
   if (state.history.length) {
     await selectCommit(ref ? state.history[0].revision : 'HEAD');
   } else {
+    saveReview();
     status('この履歴にはコミットがありません。');
   }
 }
@@ -278,7 +306,7 @@ async function loadHistory() {
   }
 }
 
-async function selectCommit(ref) {
+async function selectCommit(ref, fileIndex = 0) {
   const request = ++selectionRequest;
   ++navigationRequest;
   status('');
@@ -289,9 +317,16 @@ async function selectCommit(ref) {
     renderHistory();
     renderChanges();
     renderView();
-    if (commit.files.length) await selectFile(0);
+    if (commit.files.length) {
+      const index = Number.isInteger(fileIndex) && commit.files[fileIndex] ? fileIndex : 0;
+      await selectFile(index);
+    } else {
+      saveReview();
+    }
+    return true;
   } catch (error) {
     if (request === selectionRequest) status(error.message, true);
+    return false;
   }
 }
 
@@ -299,6 +334,7 @@ async function selectFile(index) {
   const request = ++selectionRequest;
   ++navigationRequest;
   Object.assign(state, { fileIndex: index, view: null, back: [] });
+  saveReview();
   renderChanges();
   renderView();
   status('差分を読み込み中…');
@@ -371,3 +407,15 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !document.querySelector('dialog[open]')) status('');
 });
 
+function restoreReview() {
+  let previous;
+  try {
+    previous = JSON.parse(localStorage.getItem(reviewKey) || 'null');
+  } catch {
+    // Fall back to the most recently opened repository.
+  }
+  const path = typeof previous?.path === 'string' ? previous.path : recentRepositories()[0];
+  if (path) void openRepository(path, previous ?? {}).catch(error => status(error.message, true));
+}
+
+restoreReview();

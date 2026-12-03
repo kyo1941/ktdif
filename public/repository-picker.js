@@ -2,7 +2,7 @@ const recentKey = 'ktdif.recentRepositories';
 const previousKey = 'ktdif.repo';
 const recentLimit = 5;
 
-function recentRepositories(storage = localStorage) {
+export function recentRepositories(storage = localStorage) {
   const saved = storage.getItem(recentKey);
   if (saved) {
     try {
