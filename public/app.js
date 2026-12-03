@@ -42,6 +42,8 @@ const state = {
   layout: localStorage.getItem(layoutKey) === 'unified' ? 'unified' : 'split',
   autoWarm: localStorage.getItem(autoWarmKey) !== 'false',
   analysisStates: new Map(), // revision -> { status, detail }
+  analysisApiError: '',
+  warmingRequest: false,
   baseRef: '',
   headRef: '',
   comparison: null,
@@ -303,11 +305,21 @@ function renderAnalysisControl() {
     dom['analysis-indicator'].className = 'analysis-dot ready';
     dom['analysis-label'].textContent = 'Kotlin 準備完了';
     dom['analysis-pill'].title = tooltipLines.join('\n') + '\nシンボルをクリックして定義へジャンプできます';
+  } else if (ready.length > 0) {
+    dom['analysis-indicator'].className = 'analysis-dot ready';
+    const readyLabel = ready.map(item => item.label).join('・');
+    const suffix = errored.length ? ' · 一部エラー' : ' · もう一方を解析';
+    dom['analysis-label'].textContent = `${readyLabel} 準備完了${suffix}`;
+    dom['analysis-pill'].title = tooltipLines.join('\n') + '\nクリックして未解析側を解析';
   } else if (errored.length) {
     dom['analysis-indicator'].className = 'analysis-dot error';
     dom['analysis-label'].textContent = 'Kotlin 解析エラー · 再試行';
     dom['analysis-pill'].title = tooltipLines.join('\n') + '\nクリックして再試行';
-  } else if (warmTimer) {
+  } else if (state.analysisApiError) {
+    dom['analysis-indicator'].className = 'analysis-dot error';
+    dom['analysis-label'].textContent = state.analysisApiError;
+    dom['analysis-pill'].title = 'サーバーを再起動（npm run dev）すると自動解析とステータス表示が有効になります';
+  } else if (warmTimer || state.warmingRequest) {
     dom['analysis-indicator'].className = 'analysis-dot';
     dom['analysis-label'].textContent = 'Kotlin 解析を準備中…';
     dom['analysis-pill'].title = tooltipLines.join('\n');
@@ -319,13 +331,23 @@ function renderAnalysisControl() {
 }
 
 function applyAnalysisStates(states) {
+  state.analysisApiError = '';
   for (const item of states ?? []) {
     state.analysisStates.set(item.revision, { status: item.status, detail: item.detail ?? '' });
   }
   renderAnalysisControl();
 }
 
+function handleAnalysisApiError(error) {
+  const message = error?.message || '';
+  state.analysisApiError = /not found/i.test(message)
+    ? '解析 API 未対応（サーバー再起動が必要）'
+    : '解析ステータス取得エラー';
+  renderAnalysisControl();
+}
+
 async function pollAnalysisStatus(generation, revisions) {
+  pollTimer = null;
   if (generation !== analysisGeneration || !state.repo || !revisions.length) return;
   try {
     const { states } = await api('analysis', { revisions: revisions.join(',') });
@@ -334,8 +356,8 @@ async function pollAnalysisStatus(generation, revisions) {
     if (states.some(item => item.status === 'queued' || item.status === 'preparing')) {
       pollTimer = setTimeout(() => void pollAnalysisStatus(generation, revisions), 1_500);
     }
-  } catch {
-    // Stop polling quietly on transient errors.
+  } catch (error) {
+    if (generation === analysisGeneration) handleAnalysisApiError(error);
   }
 }
 
@@ -343,21 +365,28 @@ async function triggerWarmNow(revisions) {
   const generation = ++analysisGeneration;
   clearAnalysisTimers();
   if (!state.repo || !revisions.length) return;
+  state.warmingRequest = true;
+  state.analysisApiError = '';
+  renderAnalysisControl();
   try {
     const { states } = await api('warm', {}, { revisions });
     if (generation !== analysisGeneration) return;
+    state.warmingRequest = false;
     applyAnalysisStates(states);
     if (states.some(item => item.status === 'queued' || item.status === 'preparing')) {
       pollTimer = setTimeout(() => void pollAnalysisStatus(generation, revisions), 1_500);
     }
-  } catch {
-    // Warm is best-effort; explicit definition clicks still report full errors.
+  } catch (error) {
+    if (generation !== analysisGeneration) return;
+    state.warmingRequest = false;
+    handleAnalysisApiError(error);
   }
 }
 
 function scheduleAnalysisForCurrentView() {
   const generation = ++analysisGeneration;
   clearAnalysisTimers();
+  state.warmingRequest = false;
   const targets = kotlinTargetsForView();
   if (!state.repo || !targets.length) {
     renderAnalysisControl();
@@ -380,7 +409,9 @@ function scheduleAnalysisForCurrentView() {
       }, 900);
       renderAnalysisControl();
     }
-  }).catch(() => {});
+  }).catch(error => {
+    if (generation === analysisGeneration) handleAnalysisApiError(error);
+  });
 }
 
 function renderHeader() {
@@ -1017,6 +1048,10 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
   renderInspector();
 
   const targetsForPoll = kotlinTargetsForView().map(target => target.revision);
+  if (state.analysisStates.get(source.revision)?.status !== 'ready') {
+    state.analysisStates.set(source.revision, { status: 'preparing', detail: 'Kotlin の定義を解決中…' });
+    renderAnalysisControl();
+  }
   if (targetsForPoll.length && !pollTimer) {
     const gen = analysisGeneration;
     pollTimer = setTimeout(() => void pollAnalysisStatus(gen, targetsForPoll), 400);
@@ -1024,6 +1059,8 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
 
   try {
     const targets = await api('definition', {}, { ...source, position });
+    state.analysisStates.set(source.revision, { status: 'ready', detail: '' });
+    renderAnalysisControl();
     if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
     if (!targets.length) {
@@ -1045,6 +1082,7 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
     state.inspector.loading = false;
     renderInspector();
   } catch (error) {
+    if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
     state.inspector.entries.pop();
     state.inspector.index = state.inspector.entries.length - 1;
@@ -1194,6 +1232,8 @@ async function openRepository(path, previous = {}) {
   state.commit = null;
   state.history = [];
   state.analysisStates.clear();
+  state.analysisApiError = '';
+  state.warmingRequest = false;
   clearAnalysisTimers();
   ++analysisGeneration;
   state.fileFilter = '';
