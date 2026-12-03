@@ -281,3 +281,32 @@ test('navigate resolves implementations, class supertypes, overridden member sup
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('repository state fingerprint changes when a new commit is created', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-state-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(subject: string) {
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    await writeFile(join(root, 'a.txt'), 'one\n');
+    await commit('First commit');
+
+    const app = review(repository, { async find() { return []; } });
+    const first = await app.state(root);
+    assert.ok(first.fingerprint.length > 0);
+    const same = await app.state(root);
+    assert.equal(same.fingerprint, first.fingerprint);
+
+    await writeFile(join(root, 'a.txt'), 'two\n');
+    await commit('Second commit');
+    const second = await app.state(root);
+    assert.notEqual(second.fingerprint, first.fingerprint);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

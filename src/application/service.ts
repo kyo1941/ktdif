@@ -45,6 +45,7 @@ export interface RepositoryPort {
   open(root: string): Promise<string>;
   defaults(root: string): Promise<RepoDefaults>;
   refs(root: string): Promise<GitRef[]>;
+  fingerprint?(root: string): Promise<string>;
   commits(root: string, offset: number, ref?: string): Promise<{ entries: CommitEntry[]; more: boolean }>;
   commit(root: string, ref: string): Promise<Commit>;
   compare(root: string, base: string, head: string): Promise<Comparison>;
@@ -374,6 +375,10 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     open: repository.open,
     defaults: repository.defaults,
     refs: repository.refs,
+    async state(root: string) {
+      const fingerprint = repository.fingerprint ? await repository.fingerprint(root) : '';
+      return { fingerprint };
+    },
     commits: repository.commits,
     commit: repository.commit,
     compare: repository.compare,

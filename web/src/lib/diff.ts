@@ -306,3 +306,30 @@ export function clampPaneWidths(
 
   return { sidebar, inspector, sidebarMax, inspectorMax };
 }
+
+export function computeNewRevisions(
+  previousRevisions: ReadonlySet<string>,
+  nextEntries: ReadonlyArray<{ revision: string }>,
+): Set<string> {
+  if (!previousRevisions.size) return new Set();
+  const next = new Set<string>();
+  for (const entry of nextEntries) {
+    if (!previousRevisions.has(entry.revision)) {
+      next.add(entry.revision);
+    }
+  }
+  return next;
+}
+
+export function findNewCommitBoundary(
+  entries: ReadonlyArray<{ revision: string }>,
+  newRevisions: ReadonlySet<string>,
+): number {
+  if (!newRevisions.size) return -1;
+  for (let i = 1; i < entries.length; i++) {
+    if (newRevisions.has(entries[i - 1].revision) && !newRevisions.has(entries[i].revision)) {
+      return i;
+    }
+  }
+  return -1;
+}

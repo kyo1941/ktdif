@@ -172,6 +172,9 @@ export const api = {
   listRefs(repoId: string) {
     return request<GitRef[]>('refs', repoId);
   },
+  getRepoState(repoId: string) {
+    return request<{ fingerprint: string }>('state', repoId);
+  },
   listCommits(repoId: string, offset: number, ref?: string) {
     return request<{ entries: CommitEntry[]; more: boolean }>('commits', repoId, { offset, ref });
   },

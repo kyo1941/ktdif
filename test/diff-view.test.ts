@@ -4,7 +4,9 @@ import {
   buildFileTree,
   clampPaneWidths,
   compactDirPath,
+  computeNewRevisions,
   diffstatPips,
+  findNewCommitBoundary,
   firstPreferredReferenceIndex,
   groupReferences,
   inlineDiffRanges,
@@ -97,4 +99,19 @@ test('groupReferences groups by file, deduplicates same line, and filters import
   const shown = groupReferences(targets, { hideImports: false, query: 'PIECE' });
   assert.equal(shown.totalItems, 1);
   assert.equal(shown.groups[0].items[0].target.line, 47);
+});
+
+test('computeNewRevisions and findNewCommitBoundary locate boundary between new and previous commits', () => {
+  const prev = new Set(['c2', 'c1']);
+  const next = [{ revision: 'c4' }, { revision: 'c3' }, { revision: 'c2' }, { revision: 'c1' }];
+  const added = computeNewRevisions(prev, next);
+  assert.deepEqual([...added], ['c4', 'c3']);
+  assert.equal(findNewCommitBoundary(next, added), 2);
+
+  // Initial load with no previous revisions does not flag commits as new
+  assert.equal(computeNewRevisions(new Set(), next).size, 0);
+  // No boundary when there are no new commits
+  assert.equal(findNewCommitBoundary(next, new Set()), -1);
+  // No boundary when every commit is new (no older commit below)
+  assert.equal(findNewCommitBoundary([{ revision: 'c4' }], new Set(['c4'])), -1);
 });

@@ -124,6 +124,8 @@ export function createReviewServer(service: ReturnType<typeof review>) {
       let result: unknown;
       if (request.method === 'GET' && url.pathname === '/api/refs') {
         result = await service.refs(root);
+      } else if (request.method === 'GET' && url.pathname === '/api/state') {
+        result = await service.state(root);
       } else if (request.method === 'GET' && url.pathname === '/api/commits') {
         result = await service.commits(root, integer(query.get('offset') ?? '0', 'history offset'), query.get('ref') || undefined);
       } else if (request.method === 'GET' && url.pathname === '/api/commit') {

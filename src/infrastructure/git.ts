@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -144,6 +145,14 @@ export async function repoDefaults(root: string): Promise<RepoDefaults> {
     refs[0]?.id ??
     null;
   return { currentRef: currentRef && ids.has(currentRef) ? currentRef : null, defaultBase };
+}
+
+export async function repoFingerprint(root: string): Promise<string> {
+  const [head, refs] = await Promise.all([
+    gitText(root, 'rev-parse', '--verify', 'HEAD').catch(() => ''),
+    gitText(root, 'for-each-ref', '--format=%(refname)%09%(objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'),
+  ]);
+  return createHash('sha1').update(head.trim() + '\n' + refs).digest('hex');
 }
 
 export async function listCommits(root: string, offset: number, ref?: string) {
