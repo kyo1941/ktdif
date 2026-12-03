@@ -698,8 +698,13 @@ input[type="search"]:hover {
 .pr-tabs-group {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
+}
+
+.pr-sidebar-reopen {
+  margin-bottom: 4px;
+  color: var(--text-secondary);
 }
 
 .pr-tabs {
@@ -852,7 +857,21 @@ input[type="search"]:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 10px 6px;
+  gap: 6px;
+  padding: 7px 10px 6px;
+}
+
+.panel-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.panel-header .sidebar-toggle {
+  padding: 3px;
+  margin-left: -3px;
+  color: var(--text-secondary);
 }
 
 .panel-header h2 {
@@ -1243,7 +1262,8 @@ input[type="search"]:hover {
 
 .file-card-path .name-part {
   color: var(--text);
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 650;
 }
 
 .file-card-path .rename-arrow {
@@ -1690,7 +1710,7 @@ input[type="search"]:hover {
 }
 
 .inspector-file-name {
-  font: 600 12px var(--mono);
+  font: 650 14px var(--mono);
   color: var(--text);
   white-space: nowrap;
 }
@@ -1791,7 +1811,7 @@ input[type="search"]:hover {
 }
 
 .ref-group-file {
-  font: 600 12px var(--sans);
+  font: 600 13.5px var(--sans);
   color: var(--text);
   white-space: nowrap;
   flex: none;

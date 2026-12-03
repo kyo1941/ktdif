@@ -8,21 +8,18 @@ import {
   MoonIcon,
   PullRequestIcon,
   RepoIcon,
-  SidebarIcon,
   SunIcon,
 } from './Icons';
 
 interface TopbarProps {
   repo: RepoSession | null;
   mode: ReviewMode;
-  sidebarOpen: boolean;
   theme: ThemeChoice;
   analysisTargets: KotlinTarget[];
   analysisStates: Record<string, { status: AnalysisState['status']; detail: string }>;
   autoWarm: boolean;
   analysisApiError: string;
   warmPending: boolean;
-  onToggleSidebar: () => void;
   onOpenRepoPicker: () => void;
   onModeChange: (mode: ReviewMode) => void;
   onWarmNow: () => void;
@@ -33,14 +30,12 @@ interface TopbarProps {
 export function Topbar({
   repo,
   mode,
-  sidebarOpen,
   theme,
   analysisTargets,
   analysisStates,
   autoWarm,
   analysisApiError,
   warmPending,
-  onToggleSidebar,
   onOpenRepoPicker,
   onModeChange,
   onWarmNow,
@@ -129,18 +124,6 @@ export function Topbar({
   return (
     <header className="topbar">
       <div className="topbar-left">
-        {repo && (
-          <button
-            type="button"
-            className="icon-btn sidebar-toggle"
-            title="左サイドバーを開閉 (⌘B)"
-            aria-label="左サイドバーを開閉 (⌘B)"
-            aria-expanded={sidebarOpen}
-            onClick={onToggleSidebar}
-          >
-            <SidebarIcon />
-          </button>
-        )}
         <a href="/" className="brand">
           <span className="mark" aria-hidden="true">±</span>
           <span className="brand-name">ktdif</span>
@@ -175,7 +158,7 @@ export function Topbar({
             onClick={() => onModeChange('commit')}
           >
             <CommitIcon />
-            コミット
+            過去のコミット
           </button>
         </div>
       )}

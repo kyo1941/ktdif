@@ -831,14 +831,12 @@ export function App() {
       <Topbar
         repo={repo}
         mode={mode}
-        sidebarOpen={showSidebar}
         theme={theme}
         analysisTargets={analysis.targets}
         analysisStates={analysis.states}
         autoWarm={analysis.autoWarm}
         analysisApiError={analysis.apiError}
         warmPending={analysis.warmPending}
-        onToggleSidebar={handleToggleSidebar}
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}
@@ -849,6 +847,7 @@ export function App() {
       {repo && (
         <PrHeader
           mode={mode}
+          sidebarOpen={showSidebar}
           refs={refs}
           baseRef={baseRef}
           headRef={headRef}
@@ -863,6 +862,7 @@ export function App() {
           openCommentCount={openCommentCount}
           pendingCommentCount={pendingCommentCount}
           totalCommentCount={threads.length}
+          onToggleSidebar={handleToggleSidebar}
           onBaseChange={next => void loadComparison(repo, next, headRef)}
           onHeadChange={next => void loadComparison(repo, baseRef, next)}
           onSwapRefs={() => {
@@ -906,6 +906,7 @@ export function App() {
               viewedFiles={viewedFiles}
               openCommentCounts={openCommentCounts}
               fileFilter={fileFilter}
+              onToggleSidebar={handleToggleSidebar}
               onHistoryRefChange={nextRef => {
                 if (repo) void changeHistory(repo, nextRef);
               }}

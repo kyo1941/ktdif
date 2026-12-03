@@ -3,10 +3,11 @@ import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, Revie
 import type { ReviewDecision } from '../lib/comments';
 import { computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { CaretDownIcon, CommentIcon, SwapIcon, TrashIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
 
 interface PrHeaderProps {
   mode: ReviewMode;
+  sidebarOpen: boolean;
   refs: GitRef[];
   baseRef: string;
   headRef: string;
@@ -21,6 +22,7 @@ interface PrHeaderProps {
   openCommentCount: number;
   pendingCommentCount: number;
   totalCommentCount: number;
+  onToggleSidebar: () => void;
   onBaseChange: (ref: string) => void;
   onHeadChange: (ref: string) => void;
   onSwapRefs: () => void;
@@ -60,6 +62,7 @@ function RefOptions({ refs }: { refs: GitRef[] }) {
 
 export function PrHeader({
   mode,
+  sidebarOpen,
   refs,
   baseRef,
   headRef,
@@ -74,6 +77,7 @@ export function PrHeader({
   openCommentCount,
   pendingCommentCount,
   totalCommentCount,
+  onToggleSidebar,
   onBaseChange,
   onHeadChange,
   onSwapRefs,
@@ -192,6 +196,18 @@ export function PrHeader({
 
       <div className="pr-sub-row">
         <div className="pr-tabs-group">
+          {!sidebarOpen && (
+            <button
+              type="button"
+              className="icon-btn sidebar-toggle pr-sidebar-reopen"
+              title="左サイドバーを開く (⌘B)"
+              aria-label="左サイドバーを開く (⌘B)"
+              aria-expanded={false}
+              onClick={onToggleSidebar}
+            >
+              <SidebarIcon />
+            </button>
+          )}
           {mode === 'pr' && (
             <div className="pr-tabs" role="tablist">
               <button
