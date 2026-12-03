@@ -279,8 +279,6 @@ export function groupReferences<T extends ReferenceTargetLike>(
   return { groups: [...groupMap.values()], totalItems, importCount, writeCount };
 }
 
-export const PANE_DIVIDER_WIDTH = 5;
-
 export function clampPaneWidths(
   containerWidth: number,
   sidebarPref: number,
@@ -307,21 +305,4 @@ export function clampPaneWidths(
   inspector = Math.round(Math.min(Math.max(inspector, 280), inspectorMax));
 
   return { sidebar, inspector, sidebarMax, inspectorMax };
-}
-
-export function computeInspectorWidthForSidebarToggle(
-  containerWidth: number,
-  sidebarPref: number,
-  inspectorPref: number,
-  nextSidebarOpen: boolean,
-): number {
-  if (!nextSidebarOpen) {
-    const current = clampPaneWidths(containerWidth, sidebarPref, inspectorPref, true, true);
-    const desired = current.inspector + current.sidebar + PANE_DIVIDER_WIDTH;
-    return clampPaneWidths(containerWidth, sidebarPref, desired, false, true).inspector;
-  }
-  const current = clampPaneWidths(containerWidth, sidebarPref, inspectorPref, false, true);
-  const targetSidebar = clampPaneWidths(containerWidth, sidebarPref, inspectorPref, true, false).sidebar;
-  const desired = current.inspector - (targetSidebar + PANE_DIVIDER_WIDTH);
-  return clampPaneWidths(containerWidth, sidebarPref, desired, true, true).inspector;
 }

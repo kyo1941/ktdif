@@ -792,10 +792,8 @@ export function App() {
 
   const handleToggleSidebar = useCallback(() => {
     if (!repo) return;
-    const nextOpen = !sidebarOpen;
-    panes.adjustInspectorForSidebarToggle(nextOpen);
-    setSidebarOpen(nextOpen);
-  }, [panes, repo, sidebarOpen]);
+    setSidebarOpen(prev => !prev);
+  }, [repo]);
 
   useEffect(() => {
     const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);

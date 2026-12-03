@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, RefObject } from 'react';
-import { clampPaneWidths, computeInspectorWidthForSidebarToggle } from '../lib/diff';
+import { clampPaneWidths } from '../lib/diff';
 
 const sidebarKey = 'ktdif.sidebarWidth';
 const historyKey = 'ktdif.historyHeight';
@@ -48,13 +48,6 @@ export function usePaneSizes(
     setInspectorPref(next);
     localStorage.setItem(inspectorKey, String(next));
   }, [inspectorOpen, sidebarOpen, sidebarPref, workspaceWidth]);
-
-  const adjustInspectorForSidebarToggle = useCallback((nextSidebarOpen: boolean) => {
-    if (!inspectorOpen) return;
-    const next = computeInspectorWidthForSidebarToggle(workspaceWidth, sidebarPref, inspectorPref, nextSidebarOpen);
-    setInspectorPref(next);
-    localStorage.setItem(inspectorKey, String(next));
-  }, [inspectorOpen, inspectorPref, sidebarPref, workspaceWidth]);
 
   const saveHistory = useCallback((value: number) => {
     const next = Math.round(Math.min(80, Math.max(20, value)));
@@ -123,6 +116,5 @@ export function usePaneSizes(
     sidebarDividerProps: makeHandlers('sidebar'),
     historyDividerProps: makeHandlers('history'),
     inspectorDividerProps: makeHandlers('inspector'),
-    adjustInspectorForSidebarToggle,
   };
 }
