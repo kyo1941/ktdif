@@ -569,23 +569,26 @@ export function App() {
   }, [baseRef, changeHistory, commit?.revision, headRef, historyRef, loadComparison, mode, repo, resetScope]);
 
   const handleSubmitReview = useCallback(async (decision: ReviewDecision, summary: string): Promise<boolean> => {
-    const submitted = submitPendingComments(threads);
-    const markdown = formatReviewForAI(submitted, {
+    const submittedCount = countPendingMessages(threads);
+    const markdown = formatReviewForAI(threads, {
       decision,
       summary,
       scopeLabel: activeSet.scopeLabel,
     });
-    updateThreads(() => submitted);
+    if (submittedCount > 0) {
+      updateThreads(prev => submitPendingComments(prev));
+    }
     try {
       await navigator.clipboard.writeText(markdown);
       const label = decision === 'request_changes' ? 'Request changes' : 'Comment';
-      showStatus(`レビュー（${label} · Open ${openCommentCount}件）を確定し、AI 向け Markdown をコピーしました。`);
+      const countPart = submittedCount > 0 ? ` · Pending ${submittedCount}件` : '';
+      showStatus(`レビュー（${label}${countPart}）を確定し、AI 向け Markdown をコピーしました。`);
       return true;
     } catch {
       showStatus('レビューを確定しましたが、クリップボードへのコピーに失敗しました。', true);
       return true;
     }
-  }, [activeSet.scopeLabel, openCommentCount, showStatus, threads, updateThreads]);
+  }, [activeSet.scopeLabel, showStatus, threads, updateThreads]);
 
   const handleCloseAllComments = useCallback(() => {
     if (openCommentCount === 0) return;

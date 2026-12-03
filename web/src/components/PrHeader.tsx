@@ -239,9 +239,9 @@ export function PrHeader({
                 >
                   <CommentIcon />
                   <span>{pendingCommentCount > 0 ? 'Finish review' : 'Review'}</span>
-                  {(pendingCommentCount > 0 || openCommentCount > 0) && (
-                    <span className={`review-count-badge${pendingCommentCount > 0 ? ' pending' : ''}`}>
-                      {pendingCommentCount > 0 ? pendingCommentCount : openCommentCount}
+                  {pendingCommentCount > 0 && (
+                    <span className="review-count-badge pending">
+                      {pendingCommentCount}
                     </span>
                   )}
                   <CaretDownIcon />
@@ -252,7 +252,7 @@ export function PrHeader({
                     <div className="review-popover-title">
                       <span>Finish your review</span>
                       <span className="review-popover-counts">
-                        Open {openCommentCount}件{pendingCommentCount > 0 ? ` · Pending ${pendingCommentCount}件` : ''}
+                        Pending {pendingCommentCount}件
                       </span>
                     </div>
                     <textarea
@@ -316,7 +316,7 @@ export function PrHeader({
                     title="すべての Open コメントを Close にする"
                     onClick={onCloseAllComments}
                   >
-                    全Close
+                    すべてClose
                   </button>
                   <button
                     type="button"
@@ -325,7 +325,7 @@ export function PrHeader({
                     onClick={onDeleteAllComments}
                   >
                     <TrashIcon />
-                    全削除
+                    すべて削除
                   </button>
                 </>
               )}

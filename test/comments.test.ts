@@ -106,6 +106,27 @@ test('close, reopen, closeAll, delete, storage roundtrip, and AI Markdown export
   assert.match(mdWithSummary, /全体確認しました/);
   assert.match(mdWithSummary, /### `src\/A\.kt` L5 \(変更前\)/);
 
+  // After submitting, already-submitted comments must not be re-exported
+  threads = submitPendingComments(threads);
+  assert.equal(countPendingMessages(threads), 0);
+  const mdAfterSubmit = formatReviewForAI(threads, {
+    decision: 'comment',
+    summary: '追加確認のみ',
+  });
+  assert.match(mdAfterSubmit, /^## Review: Comment/);
+  assert.match(mdAfterSubmit, /追加確認のみ/);
+  assert.doesNotMatch(mdAfterSubmit, /src\/A\.kt/);
+  assert.doesNotMatch(mdAfterSubmit, /src\/B\.kt/);
+  assert.doesNotMatch(mdAfterSubmit, /---/);
+
+  // Adding a new pending reply on an already-submitted thread exports only the new pending reply
+  threads = appendReplyToThread(threads, threads[0].id, 'ここも追加で直してほしい');
+  assert.equal(countPendingMessages(threads), 1);
+  const mdWithReply = formatReviewForAI(threads, { decision: 'request_changes' });
+  assert.match(mdWithReply, /### `src\/B\.kt` L10-L12 \(変更後\)/);
+  assert.match(mdWithReply, /- ここも追加で直してほしい/);
+  assert.doesNotMatch(mdWithReply, /ここを関数に切り出したい/);
+
   // Storage persistence roundtrip
   const store = new Map<string, string>();
   const storage = { getItem: (k: string) => store.get(k), setItem: (k: string, v: string) => { store.set(k, v); } };

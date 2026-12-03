@@ -229,7 +229,7 @@ export function closeAllThreads(threads: ReviewThread[], now = new Date().toISOS
 
 export function submitPendingComments(threads: ReviewThread[], now = new Date().toISOString()): ReviewThread[] {
   return threads.map(thread => {
-    if (!thread.messages.some(m => m.pending)) return thread;
+    if (thread.status !== 'open' || !thread.messages.some(m => m.pending)) return thread;
     return {
       ...thread,
       messages: thread.messages.map(m => (m.pending ? { ...m, pending: false } : m)),
@@ -276,14 +276,19 @@ export function formatReviewForAI(
   threads: ReviewThread[],
   options: { decision: ReviewDecision; summary?: string; scopeLabel?: string },
 ): string {
-  const openThreads = threads
+  const pendingThreads = threads
     .filter(thread => thread.status === 'open')
+    .map(thread => ({
+      thread,
+      messages: thread.messages.filter(message => message.pending),
+    }))
+    .filter(item => item.messages.length > 0)
     .sort((a, b) =>
-      a.path.localeCompare(b.path) ||
-      a.startLine - b.startLine ||
-      a.endLine - b.endLine ||
-      a.side.localeCompare(b.side) ||
-      a.createdAt.localeCompare(b.createdAt));
+      a.thread.path.localeCompare(b.thread.path) ||
+      a.thread.startLine - b.thread.startLine ||
+      a.thread.endLine - b.thread.endLine ||
+      a.thread.side.localeCompare(b.thread.side) ||
+      a.thread.createdAt.localeCompare(b.thread.createdAt));
 
   const decisionLabel = options.decision === 'request_changes' ? 'Request changes' : 'Comment';
   const summary = options.summary?.trim() ?? '';
@@ -296,9 +301,9 @@ export function formatReviewForAI(
     sections.push('', summary);
   }
 
-  if (openThreads.length) {
+  if (pendingThreads.length) {
     sections.push('', '---');
-    for (const thread of openThreads) {
+    for (const { thread, messages } of pendingThreads) {
       const sideLabel = thread.side === 'before' ? '変更前' : '変更後';
       const range = formatLineRange(thread.startLine, thread.endLine);
       const lang = codeFenceLanguage(thread.path);
@@ -306,7 +311,7 @@ export function formatReviewForAI(
       if (thread.codeLines.some(line => line.trim())) {
         sections.push('```' + lang, ...thread.codeLines, '```');
       }
-      for (const message of thread.messages) {
+      for (const message of messages) {
         const lines = message.body.split(/\r?\n/);
         sections.push(`- ${lines[0]}`);
         for (const continuation of lines.slice(1)) {
