@@ -7,9 +7,24 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "node src/main.ts",
+    "build": "vite build",
+    "dev": "vite build && node src/main.ts",
+    "dev:ui": "vite",
     "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p web/tsconfig.json",
     "test": "node --test",
     "probe": "node scripts/probe.ts"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

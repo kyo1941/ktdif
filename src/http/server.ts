@@ -2,18 +2,48 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ReviewError } from '../application/review.ts';
 import type { review } from '../application/service.ts';
 import { browseDirectories } from '../infrastructure/directories.ts';
 
-const assets = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-  ['/diff-view.js', ['diff-view.js', 'text/javascript; charset=utf-8']],
-  ['/repository-picker.js', ['repository-picker.js', 'text/javascript; charset=utf-8']],
-  ['/resize.js', ['resize.js', 'text/javascript; charset=utf-8']],
-  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
-]);
+const publicDir = resolve(fileURLToPath(new URL('../../dist/public', import.meta.url)));
+
+const mimeTypes: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+};
+
+async function serveStatic(pathname: string, response: ServerResponse): Promise<boolean> {
+  if (pathname.startsWith('/api/')) return false;
+  const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  if (!relativePath || relativePath.includes('\0')) return false;
+  const target = resolve(publicDir, relativePath);
+  const rel = relative(publicDir, target);
+  if (rel.startsWith('..') || isAbsolute(rel)) return false;
+  const contentType = mimeTypes[extname(target)];
+  if (!contentType) return false;
+  try {
+    const contents = await readFile(target);
+    const cacheControl = pathname.startsWith('/assets/')
+      ? 'public, max-age=31536000, immutable'
+      : 'no-cache';
+    response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': cacheControl });
+    response.end(contents);
+    return true;
+  } catch (error) {
+    if (pathname === '/' && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new ReviewError('UI build not found. Run `npm run build` first.', 503);
+    }
+    return false;
+  }
+}
 
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
@@ -71,12 +101,7 @@ export function createReviewServer(service: ReturnType<typeof review>) {
       if (!request.url?.startsWith('/') || request.url.startsWith('//')) throw new ReviewError('Invalid request URL.');
       const url = new URL(request.url, 'http://' + hostname);
       const query = url.searchParams;
-      const asset = assets.get(url.pathname);
-      if (request.method === 'GET' && asset) {
-        const [file, contentType] = asset;
-        const contents = await readFile(new URL('../../public/' + file, import.meta.url));
-        response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
-        response.end(contents);
+      if (request.method === 'GET' && await serveStatic(url.pathname, response)) {
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/directories') {
