@@ -114,6 +114,7 @@ export function App() {
   const historyReqRef = useRef(0);
   const inspectorReqRef = useRef(0);
   const inspectorTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const diffLoadingRef = useRef<Set<number>>(new Set());
   const historyLoadingRef = useRef(false);
   const inspectorStateRef = useRef({ open: false, entries: inspectorEntries, index: inspectorIndex });
@@ -223,7 +224,21 @@ export function App() {
   const panes = usePaneSizes(workspaceRef, sidebarRef, Boolean(repo && sidebarOpen), Boolean(repo && inspectorOpen));
 
   const showStatus = useCallback((message = '', error = false) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     setToast({ message, error });
+    if (message && !error && !message.endsWith('…')) {
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        setToast({ message: '', error: false });
+      }, 3500);
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
   }, []);
 
   const clearInspectorTimer = useCallback(() => {
@@ -1108,7 +1123,13 @@ export function App() {
       </main>
 
       {toast.message && (
-        <div className={`status${toast.error ? ' error' : ''}`} role="status" aria-live="polite">
+        <div
+          className={`status${toast.error ? ' error' : ''}`}
+          role="status"
+          aria-live="polite"
+          title="クリックして閉じる"
+          onClick={() => showStatus('')}
+        >
           {toast.message}
         </div>
       )}

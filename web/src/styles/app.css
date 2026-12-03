@@ -2201,6 +2201,7 @@ input[type="search"]:hover {
   white-space: pre-wrap;
   max-height: 40vh;
   overflow: auto;
+  cursor: pointer;
 }
 
 .status.error {
