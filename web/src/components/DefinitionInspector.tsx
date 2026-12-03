@@ -233,7 +233,7 @@ export function DefinitionInspector({
             <button
               type="button"
               className="icon-btn"
-              title="ペインを閉じる (Esc)"
+              title="ペインを閉じる (⌘⌥B / Esc)"
               aria-label="ペインを閉じる"
               onClick={onClose}
             >
@@ -469,7 +469,12 @@ export function DefinitionInspector({
               </button>
             )}
           </div>
-        ) : null}
+        ) : (
+          <div className="inspector-state">
+            <p className="inspector-empty-title">定義・参照インスペクタ</p>
+            <p>Kotlin のシンボルを<strong>左クリック</strong>で定義 / 参照元、<strong>右クリック</strong>で抽象 / 具体をここに表示します。</p>
+          </div>
+        )}
       </div>
 
       <footer className="inspector-footer">

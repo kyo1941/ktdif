@@ -3,11 +3,12 @@ import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, Revie
 import type { ReviewDecision } from '../lib/comments';
 import { computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { CaretDownIcon, CommentIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
 
 interface PrHeaderProps {
   mode: ReviewMode;
   sidebarOpen: boolean;
+  inspectorOpen: boolean;
   refs: GitRef[];
   baseRef: string;
   headRef: string;
@@ -23,6 +24,7 @@ interface PrHeaderProps {
   pendingCommentCount: number;
   totalCommentCount: number;
   onToggleSidebar: () => void;
+  onToggleInspector: () => void;
   onBaseChange: (ref: string) => void;
   onHeadChange: (ref: string) => void;
   onSwapRefs: () => void;
@@ -63,6 +65,7 @@ function RefOptions({ refs }: { refs: GitRef[] }) {
 export function PrHeader({
   mode,
   sidebarOpen,
+  inspectorOpen,
   refs,
   baseRef,
   headRef,
@@ -78,6 +81,7 @@ export function PrHeader({
   pendingCommentCount,
   totalCommentCount,
   onToggleSidebar,
+  onToggleInspector,
   onBaseChange,
   onHeadChange,
   onSwapRefs,
@@ -241,8 +245,9 @@ export function PrHeader({
           )}
         </div>
 
-        {showDiffControls && (
-          <div className="diff-controls">
+        <div className="pr-sub-right">
+          {showDiffControls && (
+            <div className="diff-controls">
             <div className="comment-bulk-bar" role="group" aria-label="レビューコメント操作">
               <div ref={popoverRef} className="review-submit-wrap">
                 <button
@@ -374,16 +379,27 @@ export function PrHeader({
                 Unified
               </button>
             </div>
-            <button
-              type="button"
-              className="ghost-btn"
-              disabled={!files.length}
-              onClick={onToggleCollapseAll}
-            >
-              {allCollapsed ? 'すべて展開' : 'すべて折りたたむ'}
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={!files.length}
+                onClick={onToggleCollapseAll}
+              >
+                {allCollapsed ? 'すべて展開' : 'すべて折りたたむ'}
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className={`icon-btn sidebar-toggle pr-sidebar-toggle${inspectorOpen ? ' active' : ''}`}
+            title={inspectorOpen ? '右サイドバーを閉じる (⌘⌥B)' : '右サイドバーを開く (⌘⌥B)'}
+            aria-label={inspectorOpen ? '右サイドバーを閉じる (⌘⌥B)' : '右サイドバーを開く (⌘⌥B)'}
+            aria-expanded={inspectorOpen}
+            onClick={onToggleInspector}
+          >
+            <RightSidebarIcon />
+          </button>
+        </div>
       </div>
     </section>
   );

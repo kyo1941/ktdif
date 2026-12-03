@@ -795,13 +795,28 @@ export function App() {
     setSidebarOpen(prev => !prev);
   }, [repo]);
 
+  const handleToggleInspector = useCallback(() => {
+    if (!repo) return;
+    if (inspectorStateRef.current.open) {
+      handleCloseInspector();
+    } else {
+      setInspectorOpen(true);
+    }
+  }, [handleCloseInspector, repo]);
+
   useEffect(() => {
     const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
       const modPressed = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (modPressed && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
+      const isKeyB = event.code === 'KeyB' || event.key.toLowerCase() === 'b';
+      if (modPressed && !event.shiftKey && isKeyB) {
         if (!repo) return;
+        if (event.altKey) {
+          event.preventDefault();
+          handleToggleInspector();
+          return;
+        }
         event.preventDefault();
         handleToggleSidebar();
         return;
@@ -815,7 +830,7 @@ export function App() {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [handleCloseInspector, handleToggleSidebar, repo, showStatus]);
+  }, [handleCloseInspector, handleToggleInspector, handleToggleSidebar, repo, showStatus]);
 
   const showSidebar = Boolean(repo && sidebarOpen);
   const showInspector = Boolean(repo && inspectorOpen);
@@ -848,6 +863,7 @@ export function App() {
         <PrHeader
           mode={mode}
           sidebarOpen={showSidebar}
+          inspectorOpen={showInspector}
           refs={refs}
           baseRef={baseRef}
           headRef={headRef}
@@ -863,6 +879,7 @@ export function App() {
           pendingCommentCount={pendingCommentCount}
           totalCommentCount={threads.length}
           onToggleSidebar={handleToggleSidebar}
+          onToggleInspector={handleToggleInspector}
           onBaseChange={next => void loadComparison(repo, next, headRef)}
           onHeadChange={next => void loadComparison(repo, baseRef, next)}
           onSwapRefs={() => {

@@ -6,6 +6,18 @@ export function SidebarIcon() {
   );
 }
 
+export function RightSidebarIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        transform="translate(16 0) scale(-1 1)"
+        d="M1.75 2.5h12.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 14.25 13.5H1.75A1.75 1.75 0 0 1 0 11.75v-7.5C0 3.284.784 2.5 1.75 2.5ZM6 4v8h8.25a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Zm-4.5.25v7.5c0 .138.112.25.25.25H4.5V4H1.75a.25.25 0 0 0-.25.25Z"
+      />
+    </svg>
+  );
+}
+
 export function RepoIcon() {
   return (
     <svg className="icon" viewBox="0 0 16 16" aria-hidden="true">

@@ -809,6 +809,13 @@ input[type="search"]:hover {
   max-width: 260px;
 }
 
+.pr-sub-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .diff-controls {
   display: flex;
   align-items: center;
@@ -1201,12 +1208,10 @@ input[type="search"]:hover {
 
 /* ─── Stacked PR Files Changed Stream ─── */
 .diff-stream {
-  padding: 16px 20px 80px;
+  padding: 12px 8px 80px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 1800px;
-  margin: 0 auto;
+  gap: 14px;
 }
 
 .stream-placeholder {
@@ -1397,49 +1402,13 @@ input[type="search"]:hover {
 }
 
 /* ─── Diff Lines (Split & Unified) ─── */
-.diff-split {
-  display: flex;
-  flex-direction: column;
-}
-
-.split-hunk {
-  display: flex;
-  flex-direction: column;
-}
-
-.split-chunk {
+.diff-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: stretch;
 }
 
-.split-col {
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
-.split-col.right {
-  border-left: 1px solid var(--border);
-}
-
-.split-col-inner {
-  width: max-content;
-  min-width: 100%;
-}
-
-.split-thread-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
 .diff-unified {
-  overflow-x: auto;
-}
-
-.diff-unified-inner {
-  width: max-content;
-  min-width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -1451,11 +1420,9 @@ input[type="search"]:hover {
   color: var(--hunk-text);
   border-block: 1px solid var(--border);
   font: 11.5px/1.65 var(--mono);
-  white-space: nowrap;
 }
 
-.split-hunk:first-child > .hunk-row:first-child,
-.diff-unified-inner > div:first-child > .hunk-row:first-child {
+.hunk-row:first-child {
   border-top: 0;
 }
 
@@ -1465,11 +1432,6 @@ input[type="search"]:hover {
   min-height: 21px;
   font: 12.5px/1.62 var(--mono);
   font-variant-numeric: tabular-nums;
-}
-
-.split-col .code-line {
-  height: 21px;
-  line-height: 21px;
 }
 
 .diff-unified .code-line {
@@ -1542,8 +1504,9 @@ input[type="search"]:hover {
 }
 
 .line-code {
-  white-space: pre;
-  padding: 0 14px 0 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0 10px 0 4px;
   tab-size: 4;
 }
 
@@ -1613,9 +1576,7 @@ input[type="search"]:hover {
 
 /* ─── PR Commits Tab View ─── */
 .pr-commits {
-  padding: 16px 20px 64px;
-  max-width: 960px;
-  margin: 0 auto;
+  padding: 12px 8px 64px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2131,6 +2092,18 @@ input[type="search"]:hover {
   grid-template-columns: 44px 10px minmax(0, 1fr);
 }
 
+.inspector-code .line-code {
+  white-space: pre;
+  overflow-wrap: normal;
+  padding: 0 14px 0 4px;
+}
+
+.inspector-empty-title {
+  font-weight: 600;
+  color: var(--text);
+  margin: 0;
+}
+
 .inspector-state {
   padding: 28px 16px;
   display: flex;
@@ -2611,12 +2584,6 @@ dialog::backdrop {
 
 .diff-thread-slot.split-cell.right-side {
   border-left: 1px solid var(--border);
-}
-
-.diff-unified .diff-thread-slot {
-  position: sticky;
-  left: 0;
-  max-width: 760px;
 }
 
 .diff-thread-slot.split-cell.empty-cell {
