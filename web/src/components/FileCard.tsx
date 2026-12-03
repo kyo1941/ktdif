@@ -126,6 +126,81 @@ function ThreadSlot({
   );
 }
 
+function SplitThreadRow({
+  leftThreads,
+  rightThreads,
+  leftComposer,
+  rightComposer,
+  filePath,
+  commentActions,
+  onCloseComposer,
+}: {
+  leftThreads: ReviewThread[];
+  rightThreads: ReviewThread[];
+  leftComposer: ComposerRange | null;
+  rightComposer: ComposerRange | null;
+  filePath: string;
+  commentActions: CommentActions;
+  onCloseComposer: () => void;
+}) {
+  const hasLeft = leftThreads.length > 0 || Boolean(leftComposer);
+  const hasRight = rightThreads.length > 0 || Boolean(rightComposer);
+  if (!hasLeft && !hasRight) return null;
+
+  return (
+    <>
+      <div className={`diff-thread-slot split-cell${hasLeft ? '' : ' empty-cell'}`}>
+        {leftThreads.map(thread => (
+          <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+        ))}
+        {leftComposer && (
+          <InlineCommentComposer
+            side={leftComposer.side}
+            startLine={leftComposer.startLine}
+            endLine={leftComposer.endLine}
+            onSubmit={body => {
+              commentActions.onAddComment({
+                path: filePath,
+                side: leftComposer.side,
+                startLine: leftComposer.startLine,
+                endLine: leftComposer.endLine,
+                codeLines: leftComposer.codeLines,
+                body,
+              });
+              onCloseComposer();
+            }}
+            onCancel={onCloseComposer}
+          />
+        )}
+      </div>
+      <div className={`diff-thread-slot split-cell right-side${hasRight ? '' : ' empty-cell'}`}>
+        {rightThreads.map(thread => (
+          <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+        ))}
+        {rightComposer && (
+          <InlineCommentComposer
+            side={rightComposer.side}
+            startLine={rightComposer.startLine}
+            endLine={rightComposer.endLine}
+            onSubmit={body => {
+              commentActions.onAddComment({
+                path: filePath,
+                side: rightComposer.side,
+                startLine: rightComposer.startLine,
+                endLine: rightComposer.endLine,
+                codeLines: rightComposer.codeLines,
+                body,
+              });
+              onCloseComposer();
+            }}
+            onCancel={onCloseComposer}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
 function SplitDiff({
   data,
   filePath,
@@ -172,11 +247,12 @@ function SplitDiff({
                 : null;
               const leftThreads = row.left ? (threadsByAnchor.get(`before:${row.left.number}`) ?? []) : [];
               const rightThreads = row.right ? (threadsByAnchor.get(`after:${row.right.number}`) ?? []) : [];
-              const rowThreads = [...leftThreads, ...rightThreads];
-              const rowComposer = composer && (
-                (composer.side === 'before' && row.left?.number === composer.endLine) ||
-                (composer.side === 'after' && row.right?.number === composer.endLine)
-              ) ? composer : null;
+              const leftComposer = composer && composer.side === 'before' && row.left?.number === composer.endLine
+                ? composer
+                : null;
+              const rightComposer = composer && composer.side === 'after' && row.right?.number === composer.endLine
+                ? composer
+                : null;
               const leftSelected = row.left ? isLineInRange('before', row.left.number, activeRange) : false;
               const rightSelected = row.right ? isLineInRange('after', row.right.number, activeRange) : false;
 
@@ -248,13 +324,14 @@ function SplitDiff({
                       </>
                     )}
                   </div>
-                  <ThreadSlot
-                    threads={rowThreads}
-                    composer={rowComposer}
+                  <SplitThreadRow
+                    leftThreads={leftThreads}
+                    rightThreads={rightThreads}
+                    leftComposer={leftComposer}
+                    rightComposer={rightComposer}
                     filePath={filePath}
                     commentActions={commentActions}
                     onCloseComposer={onCloseComposer}
-                    spanGrid
                   />
                 </div>
               );

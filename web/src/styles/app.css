@@ -1381,14 +1381,14 @@ input[type="search"]:hover {
 
 .code-line {
   display: grid;
-  grid-template-columns: 52px 18px minmax(0, 1fr);
+  grid-template-columns: 58px 18px minmax(0, 1fr);
   min-height: 21px;
   font: 12.5px/1.62 var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
 .diff-unified .code-line {
-  grid-template-columns: 52px 44px 18px minmax(0, 1fr);
+  grid-template-columns: 58px 46px 18px minmax(0, 1fr);
 }
 
 .code-line.right-side {
@@ -2409,10 +2409,29 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .diff-thread-slot.span-grid {
   grid-column: 1 / -1;
+}
+
+.diff-thread-slot.split-cell {
+  padding: 8px 12px;
+}
+
+.diff-thread-slot.split-cell.right-side {
+  border-left: 1px solid var(--border);
+}
+
+.diff-thread-slot.split-cell.empty-cell {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--blank-stripe),
+    var(--blank-stripe) 6px,
+    transparent 6px,
+    transparent 12px
+  );
 }
 
 .comment-composer,
@@ -2422,6 +2441,11 @@ dialog::backdrop {
   background: var(--surface);
   overflow: hidden;
   max-width: 760px;
+}
+
+.diff-thread-slot.split-cell .comment-composer,
+.diff-thread-slot.split-cell .comment-thread {
+  max-width: none;
 }
 
 .comment-thread {

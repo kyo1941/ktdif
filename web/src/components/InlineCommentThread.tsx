@@ -72,7 +72,7 @@ export function InlineCommentComposer({
           キャンセル
         </button>
         <button type="button" className="primary" disabled={!body.trim()} onClick={submit}>
-          Pending コメントを追加
+          コメントを追加
         </button>
       </div>
     </div>
