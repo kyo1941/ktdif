@@ -13,6 +13,7 @@ const byId = id => document.getElementById(id);
 const dom = Object.fromEntries([
   'toggle-sidebar', 'repo-name', 'mode-switch', 'mode-pr', 'mode-commit',
   'analysis-control', 'analysis-pill', 'analysis-indicator', 'analysis-label', 'analysis-auto-toggle',
+  'theme-system', 'theme-light', 'theme-dark',
   'pr-header', 'pr-compare-bar', 'base-ref', 'head-ref', 'swap-refs', 'compare-range', 'pr-total-stat',
   'commit-summary-bar', 'commit-sha', 'commit-title', 'commit-meta', 'commit-total-stat',
   'pr-tabs', 'tab-files', 'tab-commits', 'tab-files-count', 'tab-commits-count',
@@ -32,7 +33,27 @@ const dom = Object.fromEntries([
 const reviewKey = 'ktdif.lastReview';
 const layoutKey = 'ktdif.diffLayout';
 const autoWarmKey = 'ktdif.autoWarm';
+const themeKey = 'ktdif.theme';
 const viewedPrefix = 'ktdif.viewed:';
+
+function savedTheme() {
+  const value = localStorage.getItem(themeKey);
+  return value === 'light' || value === 'dark' || value === 'system' ? value : 'system';
+}
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = theme;
+  for (const choice of ['system', 'light', 'dark']) {
+    const btn = dom['theme-' + choice];
+    const active = choice === theme;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+
+applyTheme(savedTheme());
 
 const state = {
   repo: null,
@@ -1383,6 +1404,13 @@ dom['toggle-sidebar'].onclick = () => {
 
 dom['mode-pr'].onclick = () => void switchMode('pr');
 dom['mode-commit'].onclick = () => void switchMode('commit');
+
+for (const choice of ['system', 'light', 'dark']) {
+  dom['theme-' + choice].onclick = () => {
+    localStorage.setItem(themeKey, choice);
+    applyTheme(choice);
+  };
+}
 
 dom['analysis-pill'].onclick = () => {
   const revisions = kotlinTargetsForView().map(target => target.revision);
