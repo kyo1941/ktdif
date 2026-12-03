@@ -59,6 +59,17 @@ export interface SourcePosition {
 
 export interface DefinitionTarget extends SourceRevision, SourcePosition {}
 
+export type NavigateMode = 'auto' | 'definition' | 'references';
+
+export interface ResolvedTarget extends DefinitionTarget {
+  preview: string;
+}
+
+export interface NavigationResult {
+  kind: 'definition' | 'references';
+  targets: ResolvedTarget[];
+}
+
 export interface DiffLine {
   number: number;
   text: string;
@@ -166,6 +177,9 @@ export const api = {
   },
   findDefinition(repoId: string, source: SourceRevision, position: SourcePosition) {
     return request<DefinitionTarget[]>('definition', repoId, {}, { ...source, position });
+  },
+  navigate(repoId: string, source: SourceRevision, position: SourcePosition, mode: NavigateMode = 'auto') {
+    return request<NavigationResult>('navigate', repoId, {}, { ...source, position, mode });
   },
   warmAnalysis(repoId: string, revisions: string[]) {
     return request<{ states: AnalysisState[] }>('warm', repoId, {}, { revisions });

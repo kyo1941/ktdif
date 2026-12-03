@@ -1529,13 +1529,13 @@ input[type="search"]:hover {
   min-height: 0;
   overflow: hidden;
   background: var(--bg-subtle);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   border-left: 1px solid var(--border);
 }
 
 .inspector-header {
+  flex: none;
   min-width: 0;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -1553,8 +1553,103 @@ input[type="search"]:hover {
   gap: 8px;
 }
 
-.inspector-top > button {
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
+}
+
+.inspector-action-btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.kind-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.kind-badge.references {
+  color: var(--ren-text);
+  background: var(--ren-bg);
+}
+
+.inspector-references {
+  flex: none;
+  max-height: 36%;
+  overflow: auto;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.reference-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 11px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.reference-row:last-child {
+  border-bottom: 0;
+}
+
+.reference-row:hover {
+  background: var(--surface-raised);
+}
+
+.reference-row.active {
+  border-left-color: var(--accent);
+  background: var(--surface-active);
+}
+
+.reference-loc {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.reference-file {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.reference-line {
+  font: 11px var(--mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.reference-dir {
+  font: 11px var(--mono);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.reference-preview {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inspector-nav {
@@ -1632,6 +1727,8 @@ input[type="search"]:hover {
 }
 
 .inspector-body {
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   background: var(--bg);
@@ -1708,6 +1805,7 @@ input[type="search"]:hover {
 }
 
 .inspector-footer {
+  flex: none;
   padding: 6px 12px;
   border-top: 1px solid var(--border);
   background: var(--surface);

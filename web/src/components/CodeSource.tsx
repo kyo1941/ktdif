@@ -70,7 +70,7 @@ export const CodeSource = memo(function CodeSource({
             className={token.kind === 'type' ? 'symbol tok-type' : 'symbol'}
             role="link"
             tabIndex={0}
-            title={`定義を開く (${token.text})`}
+            title={`定義 / 参照元を開く (${token.text})`}
             onClick={event => {
               event.stopPropagation();
               if (!window.getSelection()?.toString() && source && onSymbolClick) {

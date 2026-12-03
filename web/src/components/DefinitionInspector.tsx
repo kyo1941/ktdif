@@ -1,15 +1,16 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import type { AnalysisState, DefinitionTarget } from '../api';
+import type { AnalysisState, ResolvedTarget } from '../api';
 import { baseName, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon } from './Icons';
 
 export interface InspectorEntry {
+  kind: 'definition' | 'references';
   side: 'before' | 'after' | '';
   symbol: string;
   sourceRevision: string;
-  targets: DefinitionTarget[];
+  targets: ResolvedTarget[];
   selectedTarget: number;
   lines: string[];
   from: number;
@@ -33,6 +34,7 @@ interface DefinitionInspectorProps {
   onForward: () => void;
   onClose: () => void;
   onSelectCandidate: (candidateIndex: number) => void;
+  onFindReferences: () => void;
   onExpandEarlier: () => void;
   onExpandLater: () => void;
   onSymbolClick: SymbolSelectHandler;
@@ -55,6 +57,11 @@ function scrollBodyToTarget(body: HTMLElement | null) {
   body.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
 }
 
+function dirPart(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash >= 0 ? path.slice(0, slash) : '';
+}
+
 export function DefinitionInspector({
   loading,
   pending,
@@ -65,6 +72,7 @@ export function DefinitionInspector({
   onForward,
   onClose,
   onSelectCandidate,
+  onFindReferences,
   onExpandEarlier,
   onExpandLater,
   onSymbolClick,
@@ -90,17 +98,18 @@ export function DefinitionInspector({
   const badgeSide = loading ? pending?.side : entry?.side;
   const revSha = loading ? pending?.sourceRevision : activeTarget?.revision;
   const pendingStatus = pending ? analysisStates[pending.sourceRevision]?.status : undefined;
+  const isReferences = !loading && entry?.kind === 'references';
 
   return (
-    <aside className="inspector" aria-label="Kotlin 定義インスペクタ">
+    <aside className="inspector" aria-label="Kotlin 定義・参照インスペクタ">
       <header className="inspector-header">
         <div className="inspector-top">
           <div className="inspector-nav">
             <button
               type="button"
               className="icon-btn"
-              title="前の定義に戻る"
-              aria-label="前の定義に戻る"
+              title="前の履歴に戻る"
+              aria-label="前の履歴に戻る"
               disabled={index <= 0}
               onClick={onBack}
             >
@@ -109,8 +118,8 @@ export function DefinitionInspector({
             <button
               type="button"
               className="icon-btn"
-              title="次の定義に進む"
-              aria-label="次の定義に進む"
+              title="次の履歴に進む"
+              aria-label="次の履歴に進む"
               disabled={index < 0 || index >= entries.length - 1}
               onClick={onForward}
             >
@@ -121,17 +130,35 @@ export function DefinitionInspector({
                 {badgeSide === 'before' ? '変更前' : '変更後'}
               </span>
             )}
+            {isReferences && (
+              <span className="kind-badge references">
+                参照元 · {entry.targets.length}件
+              </span>
+            )}
             {revSha && <code className="sha-pill subtle">{shortSha(revSha)}</code>}
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            title="定義ペインを閉じる (Esc)"
-            aria-label="定義ペインを閉じる"
-            onClick={onClose}
-          >
-            <CloseIcon />
-          </button>
+
+          <div className="inspector-actions">
+            {!loading && entry?.kind === 'definition' && activeTarget && (
+              <button
+                type="button"
+                className="ghost-btn inspector-action-btn"
+                title="この定義の参照元を検索"
+                onClick={onFindReferences}
+              >
+                参照元
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              title="ペインを閉じる (Esc)"
+              aria-label="ペインを閉じる"
+              onClick={onClose}
+            >
+              <CloseIcon />
+            </button>
+          </div>
         </div>
 
         <div className="inspector-path-row">
@@ -145,7 +172,7 @@ export function DefinitionInspector({
           )}
         </div>
 
-        {!loading && entry && entry.targets.length > 1 && (
+        {!loading && entry?.kind === 'definition' && entry.targets.length > 1 && (
           <div className="inspector-candidates">
             {entry.targets.map((target, idx) => (
               <button
@@ -162,9 +189,36 @@ export function DefinitionInspector({
         )}
       </header>
 
+      {isReferences && entry.targets.length > 1 && (
+        <div className="inspector-references" role="listbox" aria-label="参照元一覧">
+          {entry.targets.map((target, idx) => {
+            const active = idx === entry.selectedTarget;
+            const dir = dirPart(target.path);
+            return (
+              <button
+                key={`${target.path}:${target.line}:${target.character}:${idx}`}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`reference-row${active ? ' active' : ''}`}
+                title={`${target.path}:${target.line + 1}`}
+                onClick={() => onSelectCandidate(idx)}
+              >
+                <div className="reference-loc">
+                  <span className="reference-file">{baseName(target.path)}</span>
+                  <span className="reference-line">:{target.line + 1}</span>
+                  {dir && <span className="reference-dir">{dir}</span>}
+                </div>
+                {target.preview && <code className="reference-preview">{target.preview}</code>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div ref={bodyRef} className="inspector-body" tabIndex={0}>
         {loading ? (
-          <div className="inspector-skeleton" aria-busy="true" aria-label="定義を読み込み中">
+          <div className="inspector-skeleton" aria-busy="true" aria-label="読み込み中">
             {skeletonPattern.map(([indent, width], idx) => (
               <div key={idx} className="skeleton-row">
                 <span className="skeleton-num" />
@@ -226,9 +280,9 @@ export function DefinitionInspector({
 
       <footer className="inspector-footer">
         {loading
-          ? (pendingStatus === 'ready' ? '' : 'Gradle の取り込み完了後に定義を表示します')
+          ? (pendingStatus === 'ready' ? '' : 'Gradle の取り込み完了後に表示します')
           : activeTarget
-            ? `commit ${activeTarget.revision} · 定義内のシンボルもクリックできます`
+            ? `commit ${activeTarget.revision} · 定義をクリックで参照元、参照をクリックで定義へ`
             : ''}
       </footer>
     </aside>

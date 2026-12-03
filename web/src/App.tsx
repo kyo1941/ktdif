@@ -7,6 +7,7 @@ import type {
   Comparison,
   DiffLayout,
   GitRef,
+  NavigateMode,
   PrTab,
   RepoSession,
   ReviewMode,
@@ -489,10 +490,11 @@ export function App() {
     resetScope(repo.root, `pr:${comparison.mergeBase}..${comparison.head.revision}`, comparison.files);
   }, [comparison, repo, resetScope]);
 
-  const openDefinition = useCallback(async (
+  const navigateSymbol = useCallback(async (
     source: SourceRevision,
     position: SourcePosition,
     meta: { side: 'before' | 'after' | ''; symbol: string },
+    navMode: NavigateMode = 'auto',
   ) => {
     if (!repo || !kotlinPath(source.path)) return;
     const req = ++inspectorReqRef.current;
@@ -512,32 +514,38 @@ export function App() {
     }, isWarm ? 180 : 120);
 
     if (!isWarm) {
-      analysis.markRevisionStatus(source.revision, 'preparing', 'Kotlin の定義を解決中…');
+      analysis.markRevisionStatus(source.revision, 'preparing', 'Kotlin の定義・参照を解決中…');
     }
     analysis.refreshStatusSoon(400);
 
     try {
-      const targets = await api.findDefinition(repo.id, source, position);
+      const result = await api.navigate(repo.id, source, position, navMode);
       analysis.markRevisionStatus(source.revision, 'ready', '');
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
-      if (!targets.length) {
+      if (!result.targets.length) {
         stopInspectorLoading();
-        showStatus('このリビジョン内で定義を解決できませんでした。');
+        showStatus(
+          result.kind === 'references'
+            ? 'このリビジョン内で参照元は見つかりませんでした。'
+            : 'このリビジョン内で定義を解決できませんでした。',
+        );
         return;
       }
-      const file = await api.getFile(repo.id, targets[0].revision, targets[0].path);
+      const first = result.targets[0];
+      const file = await api.getFile(repo.id, first.revision, first.path);
       if (req !== inspectorReqRef.current) return;
-      if (file.text === null) throw new Error('定義ファイルをテキストとして表示できません。');
+      if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
       const lines = file.text.split(/\r?\n/);
       clearInspectorTimer();
       const entry: InspectorEntry = {
+        kind: result.kind,
         ...pending,
-        targets,
+        targets: result.targets,
         selectedTarget: 0,
         lines,
-        from: Math.max(0, targets[0].line - 40),
-        to: Math.min(lines.length, targets[0].line + 45),
+        from: Math.max(0, first.line - 40),
+        to: Math.min(lines.length, first.line + 45),
         scrollVersion: Date.now(),
       };
       setInspectorEntries(prev => [...prev.slice(0, inspectorStateRef.current.index + 1), entry]);
@@ -553,6 +561,26 @@ export function App() {
       showStatus(error instanceof Error ? error.message : String(error), true);
     }
   }, [analysis, clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
+
+  const openDefinition = useCallback((
+    source: SourceRevision,
+    position: SourcePosition,
+    meta: { side: 'before' | 'after' | ''; symbol: string },
+  ) => {
+    void navigateSymbol(source, position, meta, 'auto');
+  }, [navigateSymbol]);
+
+  const handleFindReferencesForCurrent = useCallback(() => {
+    const entry = inspectorStateRef.current.entries[inspectorStateRef.current.index];
+    const target = entry?.targets[entry.selectedTarget];
+    if (!entry || !target) return;
+    void navigateSymbol(
+      { revision: target.revision, path: target.path },
+      { line: target.line, character: target.character },
+      { side: entry.side, symbol: entry.symbol },
+      'references',
+    );
+  }, [navigateSymbol]);
 
   const handleSelectCandidate = useCallback(async (candidateIdx: number) => {
     if (!repo) return;
@@ -811,6 +839,7 @@ export function App() {
               onForward={handleInspectorForward}
               onClose={handleCloseInspector}
               onSelectCandidate={idx => void handleSelectCandidate(idx)}
+              onFindReferences={handleFindReferencesForCurrent}
               onExpandEarlier={handleExpandEarlier}
               onExpandLater={handleExpandLater}
               onSymbolClick={openDefinition}
