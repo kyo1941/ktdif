@@ -14,7 +14,7 @@ npm run dev
 
 Kotlin の定義ジャンプには [JetBrains のスタンドアロン Kotlin LSP](https://github.com/Kotlin/kotlin-lsp#install-kotlin-lsp-cli) が必要です。サーバーの実行ファイルを指定するには `KTDIF_KOTLIN_LSP` に絶対パスを設定します。未指定の場合は `.local/kotlin-lsp/bin/intellij-server`、次に PATH 上の `kotlin-lsp` を探します。
 
-解析の初回には、対象コミットの一時クローンで Gradle を取り込みます。自分で信頼できるリポジトリで使用してください。Android プロジェクトでは `ANDROID_HOME` と、対象コミットの Gradle 構成が必要とする SDK・JDK が使用されます。解析が終わるまで Git の履歴と差分は閲覧できます。
+解析の初回には、対象コミットの一時クローンで Gradle を取り込みます。自分で信頼できるリポジトリで使用してください。Kotlin ファイルを含む PR やコミットを開くと、デフォルトでは裏側で変更後→変更前の順に自動解析が始まり、ヘッダー右上のステータス表示から進捗確認や自動解析の ON/OFF 切替ができます。Android プロジェクトでは `ANDROID_HOME` と、対象コミットの Gradle 構成が必要とする SDK・JDK が使用されます。解析が終わるまで Git の履歴と差分は閲覧できます。
 
 ## 解析の確認
 

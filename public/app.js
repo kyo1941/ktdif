@@ -11,7 +11,8 @@ import { installReviewDividers } from './resize.js';
 
 const byId = id => document.getElementById(id);
 const dom = Object.fromEntries([
-  'repo-name', 'mode-switch', 'mode-pr', 'mode-commit', 'kotlin-tip',
+  'repo-name', 'mode-switch', 'mode-pr', 'mode-commit',
+  'analysis-control', 'analysis-pill', 'analysis-indicator', 'analysis-label', 'analysis-auto-toggle',
   'pr-header', 'pr-compare-bar', 'base-ref', 'head-ref', 'swap-refs', 'compare-range', 'pr-total-stat',
   'commit-summary-bar', 'commit-sha', 'commit-title', 'commit-meta', 'commit-total-stat',
   'pr-tabs', 'tab-files', 'tab-commits', 'tab-files-count', 'tab-commits-count',
@@ -30,6 +31,7 @@ const dom = Object.fromEntries([
 
 const reviewKey = 'ktdif.lastReview';
 const layoutKey = 'ktdif.diffLayout';
+const autoWarmKey = 'ktdif.autoWarm';
 const viewedPrefix = 'ktdif.viewed:';
 
 const state = {
@@ -38,6 +40,8 @@ const state = {
   mode: 'pr', // 'pr' | 'commit'
   prTab: 'files', // 'files' | 'commits'
   layout: localStorage.getItem(layoutKey) === 'unified' ? 'unified' : 'split',
+  autoWarm: localStorage.getItem(autoWarmKey) !== 'false',
+  analysisStates: new Map(), // revision -> { status, detail }
   baseRef: '',
   headRef: '',
   comparison: null,
@@ -65,6 +69,9 @@ let reviewRequest = 0;
 let historyRequest = 0;
 let loadingHistoryRequest = null;
 let inspectorRequest = 0;
+let warmTimer = null;
+let pollTimer = null;
+let analysisGeneration = 0;
 let fileObserver = null;
 let activeObserver = null;
 
@@ -235,16 +242,157 @@ function updateCollapseAllButton() {
   dom['toggle-collapse-all'].disabled = files.length === 0;
 }
 
+function kotlinTargetsForView() {
+  const { leftRevision, rightRevision, files } = activeChangeSet();
+  const targets = [];
+  const hasRightKotlin = Boolean(rightRevision) && files.some(file => kotlinPath(file.after));
+  const hasLeftKotlin = Boolean(leftRevision) && leftRevision !== rightRevision && files.some(file => kotlinPath(file.before));
+  if (hasRightKotlin) targets.push({ side: 'after', label: '変更後', revision: rightRevision });
+  if (hasLeftKotlin) targets.push({ side: 'before', label: '変更前', revision: leftRevision });
+  return targets;
+}
+
+function clearAnalysisTimers() {
+  if (warmTimer) {
+    clearTimeout(warmTimer);
+    warmTimer = null;
+  }
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function renderAnalysisControl() {
+  const targets = state.repo ? kotlinTargetsForView() : [];
+  dom['analysis-control'].hidden = !targets.length;
+  if (!targets.length) return;
+
+  dom['analysis-auto-toggle'].setAttribute('aria-pressed', String(state.autoWarm));
+  dom['analysis-auto-toggle'].textContent = state.autoWarm ? '自動: ON' : '自動: OFF';
+
+  const items = targets.map(target => ({
+    ...target,
+    ...(state.analysisStates.get(target.revision) ?? { status: 'idle', detail: '' }),
+  }));
+  const active = items.filter(item => item.status === 'preparing' || item.status === 'queued');
+  const ready = items.filter(item => item.status === 'ready');
+  const errored = items.filter(item => item.status === 'error');
+
+  const tooltipLines = items.map(item => {
+    const stateText = {
+      idle: '未解析',
+      queued: '待機中',
+      preparing: item.detail || '解析中…',
+      ready: '準備完了',
+      error: item.detail || '解析エラー',
+    }[item.status];
+    return `${item.label} (${shortSha(item.revision)}): ${stateText}`;
+  });
+
+  if (active.length) {
+    dom['analysis-indicator'].className = 'analysis-dot spinning';
+    const current = active.find(item => item.status === 'preparing') ?? active[0];
+    if (ready.length) {
+      dom['analysis-label'].textContent = `${ready[0].label} 準備済 · ${current.label} 解析中`;
+    } else {
+      dom['analysis-label'].textContent = `Kotlin 解析中 (${current.label})`;
+    }
+    dom['analysis-pill'].title = tooltipLines.join('\n');
+  } else if (ready.length === items.length) {
+    dom['analysis-indicator'].className = 'analysis-dot ready';
+    dom['analysis-label'].textContent = 'Kotlin 準備完了';
+    dom['analysis-pill'].title = tooltipLines.join('\n') + '\nシンボルをクリックして定義へジャンプできます';
+  } else if (errored.length) {
+    dom['analysis-indicator'].className = 'analysis-dot error';
+    dom['analysis-label'].textContent = 'Kotlin 解析エラー · 再試行';
+    dom['analysis-pill'].title = tooltipLines.join('\n') + '\nクリックして再試行';
+  } else if (warmTimer) {
+    dom['analysis-indicator'].className = 'analysis-dot';
+    dom['analysis-label'].textContent = 'Kotlin 解析を準備中…';
+    dom['analysis-pill'].title = tooltipLines.join('\n');
+  } else {
+    dom['analysis-indicator'].className = 'analysis-dot';
+    dom['analysis-label'].textContent = 'Kotlin 未解析 · 今すぐ解析';
+    dom['analysis-pill'].title = tooltipLines.join('\n') + '\nクリックしてバックグラウンド解析を開始';
+  }
+}
+
+function applyAnalysisStates(states) {
+  for (const item of states ?? []) {
+    state.analysisStates.set(item.revision, { status: item.status, detail: item.detail ?? '' });
+  }
+  renderAnalysisControl();
+}
+
+async function pollAnalysisStatus(generation, revisions) {
+  if (generation !== analysisGeneration || !state.repo || !revisions.length) return;
+  try {
+    const { states } = await api('analysis', { revisions: revisions.join(',') });
+    if (generation !== analysisGeneration) return;
+    applyAnalysisStates(states);
+    if (states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+      pollTimer = setTimeout(() => void pollAnalysisStatus(generation, revisions), 1_500);
+    }
+  } catch {
+    // Stop polling quietly on transient errors.
+  }
+}
+
+async function triggerWarmNow(revisions) {
+  const generation = ++analysisGeneration;
+  clearAnalysisTimers();
+  if (!state.repo || !revisions.length) return;
+  try {
+    const { states } = await api('warm', {}, { revisions });
+    if (generation !== analysisGeneration) return;
+    applyAnalysisStates(states);
+    if (states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+      pollTimer = setTimeout(() => void pollAnalysisStatus(generation, revisions), 1_500);
+    }
+  } catch {
+    // Warm is best-effort; explicit definition clicks still report full errors.
+  }
+}
+
+function scheduleAnalysisForCurrentView() {
+  const generation = ++analysisGeneration;
+  clearAnalysisTimers();
+  const targets = kotlinTargetsForView();
+  if (!state.repo || !targets.length) {
+    renderAnalysisControl();
+    return;
+  }
+  const revisions = targets.map(target => target.revision);
+  void api('analysis', { revisions: revisions.join(',') }).then(({ states }) => {
+    if (generation !== analysisGeneration) return;
+    applyAnalysisStates(states);
+    const inFlight = states.some(item => item.status === 'queued' || item.status === 'preparing');
+    if (inFlight) {
+      pollTimer = setTimeout(() => void pollAnalysisStatus(generation, revisions), 1_500);
+      return;
+    }
+    const needsWarm = states.some(item => item.status === 'idle');
+    if (state.autoWarm && needsWarm) {
+      warmTimer = setTimeout(() => {
+        warmTimer = null;
+        void triggerWarmNow(revisions);
+      }, 900);
+      renderAnalysisControl();
+    }
+  }).catch(() => {});
+}
+
 function renderHeader() {
   const hasRepo = Boolean(state.repo);
   dom['mode-switch'].hidden = !hasRepo;
   dom['pr-header'].hidden = !hasRepo;
   dom.sidebar.hidden = !hasRepo;
   dom['sidebar-divider'].hidden = !hasRepo;
-  dom['kotlin-tip'].hidden = !hasRepo;
   dom.empty.hidden = hasRepo;
   dom.workspace.classList.toggle('has-repo', hasRepo);
   dom.workspace.dataset.mode = state.mode;
+  renderAnalysisControl();
 
   if (!hasRepo) {
     renderEmptyRecent();
@@ -698,6 +846,7 @@ function renderReviewArea() {
   renderDiffStream();
   if (state.mode === 'pr') renderPrCommits();
   dom['main-pane'].scrollTop = 0;
+  scheduleAnalysisForCurrentView();
 }
 
 // ─── Right Definition Inspector ───
@@ -867,8 +1016,15 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
   state.inspector.index = nextEntries.length - 1;
   renderInspector();
 
+  const targetsForPoll = kotlinTargetsForView().map(target => target.revision);
+  if (targetsForPoll.length && !pollTimer) {
+    const gen = analysisGeneration;
+    pollTimer = setTimeout(() => void pollAnalysisStatus(gen, targetsForPoll), 400);
+  }
+
   try {
     const targets = await api('definition', {}, { ...source, position });
+    if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
     if (!targets.length) {
       state.inspector.entries.pop();
@@ -1037,6 +1193,9 @@ async function openRepository(path, previous = {}) {
   state.prCommit = null;
   state.commit = null;
   state.history = [];
+  state.analysisStates.clear();
+  clearAnalysisTimers();
+  ++analysisGeneration;
   state.fileFilter = '';
   dom['file-filter'].value = '';
   state.collapsedDirs.clear();
@@ -1091,6 +1250,38 @@ installReviewDividers();
 
 dom['mode-pr'].onclick = () => void switchMode('pr');
 dom['mode-commit'].onclick = () => void switchMode('commit');
+
+dom['analysis-pill'].onclick = () => {
+  const revisions = kotlinTargetsForView().map(target => target.revision);
+  if (!revisions.length) return;
+  const anyActive = revisions.some(rev => {
+    const st = state.analysisStates.get(rev)?.status;
+    return st === 'preparing' || st === 'queued';
+  });
+  if (!anyActive) void triggerWarmNow(revisions);
+};
+
+dom['analysis-auto-toggle'].onclick = async () => {
+  state.autoWarm = !state.autoWarm;
+  localStorage.setItem(autoWarmKey, String(state.autoWarm));
+  if (state.autoWarm) {
+    const revisions = kotlinTargetsForView().map(target => target.revision);
+    if (revisions.length) void triggerWarmNow(revisions);
+    else renderAnalysisControl();
+  } else {
+    ++analysisGeneration;
+    clearAnalysisTimers();
+    if (state.repo) {
+      await api('warm/cancel', {}, {}).catch(() => {});
+      const revisions = kotlinTargetsForView().map(target => target.revision);
+      if (revisions.length) {
+        const { states } = await api('analysis', { revisions: revisions.join(',') }).catch(() => ({ states: [] }));
+        applyAnalysisStates(states);
+      }
+    }
+    renderAnalysisControl();
+  }
+};
 
 dom['base-ref'].onchange = () => void loadComparison(dom['base-ref'].value, dom['head-ref'].value);
 dom['head-ref'].onchange = () => void loadComparison(dom['base-ref'].value, dom['head-ref'].value);

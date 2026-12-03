@@ -35,7 +35,13 @@
     </div>
 
     <div class="topbar-right">
-      <span id="kotlin-tip" class="topbar-tip" hidden>Kotlin シンボルをクリックで定義を表示</span>
+      <div id="analysis-control" class="analysis-control" hidden>
+        <button id="analysis-pill" type="button" class="analysis-pill" title="Kotlin / Gradle 解析ステータス">
+          <span id="analysis-indicator" class="analysis-dot" aria-hidden="true"></span>
+          <span id="analysis-label">Kotlin 解析待機中</span>
+        </button>
+        <button id="analysis-auto-toggle" type="button" class="analysis-toggle" aria-pressed="true" title="PR・コミット表示時に裏で Kotlin / Gradle を自動解析する">自動: ON</button>
+      </div>
     </div>
   </header>
 
