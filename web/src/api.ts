@@ -38,6 +38,7 @@ export interface Change {
   after: string | null;
   additions: number | null;
   deletions: number | null;
+  diffHash?: string;
 }
 
 export interface CommitDetail extends CommitEntry {

@@ -281,11 +281,13 @@ function codeFenceLanguage(path: string): string {
   return map[ext] ?? '';
 }
 
-export function formatReviewForAI(
-  threads: ReviewThread[],
-  options: { decision: ReviewDecision; summary?: string; scopeLabel?: string },
-): string {
-  const pendingThreads = threads
+export interface PendingReviewGroup {
+  thread: ReviewThread;
+  messages: CommentMessage[];
+}
+
+export function collectPendingReviewGroups(threads: ReviewThread[]): PendingReviewGroup[] {
+  return threads
     .filter(thread => thread.status === 'open')
     .map(thread => ({
       thread,
@@ -298,6 +300,13 @@ export function formatReviewForAI(
       a.thread.endLine - b.thread.endLine ||
       a.thread.side.localeCompare(b.thread.side) ||
       a.thread.createdAt.localeCompare(b.thread.createdAt));
+}
+
+export function formatReviewForAI(
+  threads: ReviewThread[],
+  options: { decision: ReviewDecision; summary?: string; scopeLabel?: string },
+): string {
+  const pendingThreads = collectPendingReviewGroups(threads);
 
   const decisionLabel = options.decision === 'request_changes' ? 'Request changes' : 'Comment';
   const summary = options.summary?.trim() ?? '';

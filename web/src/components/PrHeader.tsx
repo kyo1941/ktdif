@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
-import type { ReviewDecision } from '../lib/comments';
-import { computeTotals, shortSha } from '../lib/diff';
+import { collectPendingReviewGroups, formatLineRange } from '../lib/comments';
+import type { ReviewDecision, ReviewThread } from '../lib/comments';
+import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
 import { CaretDownIcon, CommentIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
 
@@ -25,7 +26,7 @@ interface PrHeaderProps {
   allCollapsed: boolean;
   openCommentCount: number;
   pendingCommentCount: number;
-  totalCommentCount: number;
+  threads: ReviewThread[];
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onRefreshRepo: () => void;
@@ -40,6 +41,7 @@ interface PrHeaderProps {
   onSubmitReview: (decision: ReviewDecision, summary: string) => Promise<boolean>;
   onCloseAllComments: () => void;
   onDeleteAllComments: () => void;
+  onJumpToFilePath: (path: string) => void;
 }
 
 function RefOptions({ refs }: { refs: GitRef[] }) {
@@ -87,7 +89,7 @@ export function PrHeader({
   allCollapsed,
   openCommentCount,
   pendingCommentCount,
-  totalCommentCount,
+  threads,
   onToggleSidebar,
   onToggleInspector,
   onRefreshRepo,
@@ -102,6 +104,7 @@ export function PrHeader({
   onSubmitReview,
   onCloseAllComments,
   onDeleteAllComments,
+  onJumpToFilePath,
 }: PrHeaderProps) {
   const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
   const [decision, setDecision] = useState<ReviewDecision>('comment');
@@ -132,6 +135,8 @@ export function PrHeader({
   const totals = computeTotals(files);
   const viewedCount = files.filter(f => viewedFiles.has(f.after ?? f.before ?? '')).length;
   const showDiffControls = mode === 'commit' || prTab === 'files';
+  const pendingGroups = useMemo(() => collectPendingReviewGroups(threads), [threads]);
+  const totalCommentCount = threads.length;
 
   const handleSubmit = async () => {
     const ok = await onSubmitReview(decision, summary);
@@ -337,6 +342,45 @@ export function PrHeader({
                         Submit &amp; コピー
                       </button>
                     </div>
+
+                    {pendingGroups.length > 0 && (
+                      <div className="review-pending-section">
+                        <div className="review-pending-heading">
+                          送信対象のコメント ({pendingCommentCount}件)
+                        </div>
+                        <div className="review-pending-list">
+                          {pendingGroups.map(({ thread, messages }) => (
+                            <button
+                              key={thread.id}
+                              type="button"
+                              className="review-pending-item"
+                              title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}`}
+                              onClick={() => {
+                                setReviewMenuOpen(false);
+                                onJumpToFilePath(thread.path);
+                              }}
+                            >
+                              <div className="review-pending-item-head">
+                                <span className="review-pending-file">{baseName(thread.path)}</span>
+                                <code className="review-pending-line">
+                                  {formatLineRange(thread.startLine, thread.endLine)}
+                                </code>
+                                <span className={`side-badge ${thread.side}`}>
+                                  {thread.side === 'before' ? '変更前' : '変更後'}
+                                </span>
+                              </div>
+                              <div className="review-pending-bodies">
+                                {messages.map(message => (
+                                  <div key={message.id} className="review-pending-body">
+                                    {message.body}
+                                  </div>
+                                ))}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -347,10 +391,11 @@ export function PrHeader({
                     type="button"
                     className="ghost-btn comment-bulk-btn"
                     disabled={openCommentCount === 0}
-                    title="すべての Open コメントを Close にする"
+                    title={`Open スレッド ${openCommentCount} 件をすべて Close にする`}
                     onClick={onCloseAllComments}
                   >
-                    すべてClose
+                    <span>すべてClose</span>
+                    <span className="count-pill comment-bulk-count">{openCommentCount}</span>
                   </button>
                   <button
                     type="button"

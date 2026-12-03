@@ -243,12 +243,12 @@ export function App() {
     }
   }, [clearInspectorTimer]);
 
-  const resetScope = useCallback((repoRoot: string, scopeKey: string, files: Change[]) => {
+  const resetScope = useCallback((repoRoot: string, viewedScopeKey: string, files: Change[]) => {
     diffLoadingRef.current.clear();
     cardNodesRef.current.clear();
     setDiffCache({});
     setActiveFileIndex(files.length ? 0 : null);
-    const viewed = loadViewedFiles(repoRoot, scopeKey);
+    const { viewed, invalidatedCount } = loadViewedFiles(repoRoot, viewedScopeKey, files);
     setViewedFiles(viewed);
     const collapsed = new Set<number>();
     files.forEach((file, idx) => {
@@ -256,6 +256,7 @@ export function App() {
     });
     setCollapsedFiles(collapsed);
     if (mainPaneRef.current) mainPaneRef.current.scrollTop = 0;
+    return invalidatedCount;
   }, []);
 
   const loadComparison = useCallback(async (activeRepo: RepoSession, nextBase: string, nextHead: string) => {
@@ -278,7 +279,7 @@ export function App() {
       const cmp = await api.compare(activeRepo.id, nextBase, nextHead);
       if (req !== reviewReqRef.current) return;
       setComparison(cmp);
-      resetScope(activeRepo.root, `pr:${cmp.mergeBase}..${cmp.head.revision}`, cmp.files);
+      resetScope(activeRepo.root, `pr:${cmp.base.ref}..${cmp.head.ref}`, cmp.files);
       showStatus('');
     } catch (error) {
       if (req !== reviewReqRef.current) return;
@@ -514,6 +515,11 @@ export function App() {
     });
   }, [ensureDiff, mode, prTab]);
 
+  const jumpToFilePath = useCallback((filePath: string) => {
+    const idx = activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === filePath);
+    if (idx >= 0) jumpToFile(idx);
+  }, [activeSet.files, jumpToFile]);
+
   const handleToggleCollapse = useCallback((index: number) => {
     setCollapsedFiles(prev => {
       const next = new Set(prev);
@@ -532,7 +538,7 @@ export function App() {
       const next = new Set(prev);
       if (checked) next.add(filePath);
       else next.delete(filePath);
-      if (repo) saveViewedFiles(repo.root, activeSet.scopeKey, next);
+      if (repo) saveViewedFiles(repo.root, activeSet.commentScopeKey, next, activeSet.files);
       return next;
     });
     setCollapsedFiles(prev => {
@@ -544,7 +550,7 @@ export function App() {
       }
       return next;
     });
-  }, [activeSet.scopeKey, ensureDiff, repo]);
+  }, [activeSet.commentScopeKey, activeSet.files, ensureDiff, repo]);
 
   const allCollapsed = activeSet.files.length > 0 && collapsedFiles.size >= activeSet.files.length;
 
@@ -616,7 +622,7 @@ export function App() {
     if (!repo || !comparison) return;
     setPrCommit(null);
     setPrTab('files');
-    resetScope(repo.root, `pr:${comparison.mergeBase}..${comparison.head.revision}`, comparison.files);
+    resetScope(repo.root, `pr:${comparison.base.ref}..${comparison.head.ref}`, comparison.files);
   }, [comparison, repo, resetScope]);
 
   const handleRefreshRepo = useCallback(async () => {
@@ -637,11 +643,15 @@ export function App() {
         const added = computeNewRevisions(prevShas, cmp.commits);
         setComparison(cmp);
         setNewPrCommitRevisions(added);
+        let invalidated = 0;
         if (!prCommit) {
-          resetScope(repo.root, `pr:${cmp.mergeBase}..${cmp.head.revision}`, cmp.files);
+          invalidated = resetScope(repo.root, `pr:${cmp.base.ref}..${cmp.head.ref}`, cmp.files);
         }
-        showStatus(added.size > 0
-          ? `最新の状態に更新しました（新規コミット ${added.size} 件）。`
+        const details: string[] = [];
+        if (added.size > 0) details.push(`新規コミット ${added.size} 件`);
+        if (invalidated > 0) details.push(`差分変更により ${invalidated} 件の確認済みを解除`);
+        showStatus(details.length > 0
+          ? `最新の状態に更新しました（${details.join(' · ')}）。`
           : '最新の状態に更新しました。');
       } else {
         const prevShas = new Set(history.map(c => c.revision));
@@ -952,7 +962,7 @@ export function App() {
           allCollapsed={allCollapsed}
           openCommentCount={openCommentCount}
           pendingCommentCount={pendingCommentCount}
-          totalCommentCount={threads.length}
+          threads={threads}
           onToggleSidebar={handleToggleSidebar}
           onToggleInspector={handleToggleInspector}
           onRefreshRepo={() => void handleRefreshRepo()}
@@ -969,6 +979,7 @@ export function App() {
           onSubmitReview={handleSubmitReview}
           onCloseAllComments={handleCloseAllComments}
           onDeleteAllComments={handleDeleteAllComments}
+          onJumpToFilePath={jumpToFilePath}
         />
       )}
 

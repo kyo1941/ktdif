@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { rememberRepository } from '../web/src/lib/storage.ts';
+import { loadViewedFiles, rememberRepository, saveViewedFiles } from '../web/src/lib/storage.ts';
 import { browseDirectories } from '../src/infrastructure/directories.ts';
 
 test('folder picker lists ordinary folders and recognizes Git roots and linked worktrees', async () => {
@@ -34,4 +34,30 @@ test('recent repositories are unique, newest first, and capped at five', () => {
   assert.deepEqual(JSON.parse(values.get('ktdif.recentRepositories')!), ['/new', '/legacy']);
   for (const path of ['/a', '/b', '/c', '/d', '/e', '/b']) rememberRepository(path, storage);
   assert.deepEqual(JSON.parse(values.get('ktdif.recentRepositories')!), ['/b', '/e', '/d', '/c', '/a']);
+});
+
+test('viewed files persist across reloads and auto-uncheck only when file diffHash changes', () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key), setItem: (key: string, value: string) => { values.set(key, value); } };
+
+  const initialFiles = [
+    { status: 'M', before: 'src/A.kt', after: 'src/A.kt', additions: 3, deletions: 1, diffHash: 'M:111:222:src/A.kt:src/A.kt' },
+    { status: 'M', before: 'src/B.kt', after: 'src/B.kt', additions: 1, deletions: 0, diffHash: 'M:333:444:src/B.kt:src/B.kt' },
+  ];
+
+  saveViewedFiles('/repo', 'pr:main..feat', new Set(['src/A.kt', 'src/B.kt']), initialFiles, storage);
+
+  // Plain reload with identical diffHashes keeps both checked
+  const reloaded = loadViewedFiles('/repo', 'pr:main..feat', initialFiles, storage);
+  assert.deepEqual([...reloaded.viewed], ['src/A.kt', 'src/B.kt']);
+  assert.equal(reloaded.invalidatedCount, 0);
+
+  // New commit modifies src/B.kt while leaving src/A.kt untouched -> only src/B.kt is unchecked
+  const updatedFiles = [
+    { status: 'M', before: 'src/A.kt', after: 'src/A.kt', additions: 3, deletions: 1, diffHash: 'M:111:222:src/A.kt:src/A.kt' },
+    { status: 'M', before: 'src/B.kt', after: 'src/B.kt', additions: 2, deletions: 0, diffHash: 'M:333:555:src/B.kt:src/B.kt' },
+  ];
+  const afterCommit = loadViewedFiles('/repo', 'pr:main..feat', updatedFiles, storage);
+  assert.deepEqual([...afterCommit.viewed], ['src/A.kt']);
+  assert.equal(afterCommit.invalidatedCount, 1);
 });

@@ -54,7 +54,12 @@ test('diff sides retain their commit, path, and line through a rename', async ()
     const filtered = await app.commits(root, 0, 'refs/heads/old-review');
     assert.deepEqual(filtered.entries.map(entry => entry.revision), [parent]);
     const snapshot = await app.commit(root, revision);
-    assert.deepEqual(snapshot.files, [{ status: 'R', before, after, additions: 1, deletions: 1 }]);
+    assert.equal(snapshot.files.length, 1);
+    assert.deepEqual(
+      { status: snapshot.files[0].status, before: snapshot.files[0].before, after: snapshot.files[0].after, additions: snapshot.files[0].additions, deletions: snapshot.files[0].deletions },
+      { status: 'R', before, after, additions: 1, deletions: 1 },
+    );
+    assert.ok(snapshot.files[0].diffHash?.startsWith('R:'));
 
     const diff = await app.diff(root, revision, 0);
     assert.deepEqual(diff.left, { revision: parent, path: before });
@@ -119,10 +124,14 @@ test('PR comparison uses merge-base for three-dot diff, commits, stats, and defa
     assert.equal(comparison.mergeBase, mergeBase);
     assert.equal(comparison.head.revision, prCommit2);
     assert.deepEqual(comparison.commits.map(c => c.revision), [prCommit2, prCommit1]);
-    assert.deepEqual(comparison.files, [
-      { status: 'A', before: null, after: 'src/Added.kt', additions: 2, deletions: 0 },
-      { status: 'M', before: 'src/Feature.kt', after: 'src/Feature.kt', additions: 2, deletions: 1 },
-    ]);
+    assert.deepEqual(
+      comparison.files.map(({ status, before, after, additions, deletions }) => ({ status, before, after, additions, deletions })),
+      [
+        { status: 'A', before: null, after: 'src/Added.kt', additions: 2, deletions: 0 },
+        { status: 'M', before: 'src/Feature.kt', after: 'src/Feature.kt', additions: 2, deletions: 1 },
+      ],
+    );
+    assert.ok(comparison.files.every(file => typeof file.diffHash === 'string' && file.diffHash.length > 0));
 
     const fileDiff = await app.fileDiff(
       root,

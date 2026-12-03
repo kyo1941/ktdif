@@ -204,24 +204,39 @@ function parseNumstat(output: string) {
   return stats;
 }
 
-function parseChanges(output: string, stats: Map<string, { additions: number | null; deletions: number | null }>): Change[] {
+function parseRawChanges(output: string, stats: Map<string, { additions: number | null; deletions: number | null }>): Change[] {
   const fields = output.split('\0');
   const changes: Change[] = [];
   for (let index = 0; index < fields.length - 1;) {
-    const status = fields[index++][0];
+    const meta = fields[index++];
+    if (!meta.startsWith(':')) continue;
+    const parts = meta.slice(1).split(' ');
+    if (parts.length < 5) continue;
+    const [, , srcSha, dstSha, rawStatus] = parts;
+    const status = rawStatus[0];
     const path = fields[index++];
     if (status === 'R' || status === 'C') {
       const after = fields[index++];
       const stat = stats.get(path + '\0' + after);
-      changes.push({ status, before: path, after, additions: stat?.additions ?? null, deletions: stat?.deletions ?? null });
+      changes.push({
+        status,
+        before: path,
+        after,
+        additions: stat?.additions ?? null,
+        deletions: stat?.deletions ?? null,
+        diffHash: `${status}:${srcSha}:${dstSha}:${path}:${after}`,
+      });
     } else {
+      const before = status === 'A' ? null : path;
+      const after = status === 'D' ? null : path;
       const stat = stats.get(path);
       changes.push({
         status,
-        before: status === 'A' ? null : path,
-        after: status === 'D' ? null : path,
+        before,
+        after,
         additions: stat?.additions ?? null,
         deletions: stat?.deletions ?? null,
+        diffHash: `${status}:${srcSha}:${dstSha}:${before ?? ''}:${after ?? ''}`,
       });
     }
   }
@@ -230,16 +245,16 @@ function parseChanges(output: string, stats: Map<string, { additions: number | n
 
 async function listChanges(root: string, parent: string | null, revision: string): Promise<Change[]> {
   const common = ['-z', '--find-renames', '--no-ext-diff'];
-  const [nameStatus, numstat] = parent
+  const [raw, numstat] = parent
     ? await Promise.all([
-      gitText(root, 'diff', '--name-status', ...common, parent, revision, '--'),
+      gitText(root, 'diff', '--raw', '--full-index', ...common, parent, revision, '--'),
       gitText(root, 'diff', '--numstat', ...common, parent, revision, '--'),
     ])
     : await Promise.all([
-      gitText(root, 'diff-tree', '--name-status', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
+      gitText(root, 'diff-tree', '--raw', '--full-index', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
       gitText(root, 'diff-tree', '--numstat', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
     ]);
-  return parseChanges(nameStatus, parseNumstat(numstat));
+  return parseRawChanges(raw, parseNumstat(numstat));
 }
 
 export async function getCommit(root: string, ref: string) {

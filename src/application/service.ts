@@ -10,6 +10,7 @@ export type Change = {
   after: string | null;
   additions: number | null;
   deletions: number | null;
+  diffHash?: string;
 };
 export type CommitDecoration = {
   name: string;

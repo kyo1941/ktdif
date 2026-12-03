@@ -2364,6 +2364,14 @@ dialog::backdrop {
 .comment-bulk-btn {
   padding: 4px 8px;
   font-size: 11.5px;
+  gap: 5px;
+}
+
+.comment-bulk-count {
+  min-width: 17px;
+  height: 16px;
+  padding: 0 5px;
+  font-size: 10.5px;
 }
 
 .comment-bulk-btn.danger {
@@ -2476,7 +2484,8 @@ dialog::backdrop {
   top: calc(100% + 6px);
   right: 0;
   z-index: 40;
-  width: 340px;
+  width: 400px;
+  max-width: calc(100vw - 24px);
   padding: 12px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -2485,6 +2494,95 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.review-pending-section {
+  border-top: 1px solid var(--border);
+  padding-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.review-pending-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.review-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.review-pending-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--mod-text);
+  background: var(--bg-subtle);
+  text-align: left;
+  cursor: pointer;
+}
+
+.review-pending-item:hover {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
+  border-left-color: var(--mod-text);
+}
+
+.review-pending-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.review-pending-file {
+  font: 600 11.5px var(--mono);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.review-pending-line {
+  font: 11px var(--mono);
+  color: var(--accent);
+  flex: none;
+}
+
+.review-pending-item-head .side-badge {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.review-pending-bodies {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.review-pending-body {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .review-popover-title {

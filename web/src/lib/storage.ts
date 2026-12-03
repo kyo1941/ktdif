@@ -58,20 +58,109 @@ export function saveLastReview(state: SavedReviewState, storage: StorageLike = l
   storage.setItem(reviewKey, JSON.stringify(state));
 }
 
-export function loadViewedFiles(repoRoot: string, scopeKey: string, storage: StorageLike = localStorage): Set<string> {
-  if (!repoRoot || !scopeKey) return new Set();
+export interface ViewedFileLike {
+  status: string;
+  before: string | null;
+  after: string | null;
+  additions?: number | null;
+  deletions?: number | null;
+  diffHash?: string;
+}
+
+export function fileDiffSignature(file: ViewedFileLike): string {
+  if (file.diffHash) return file.diffHash;
+  return `${file.status}:${file.additions ?? ''}:${file.deletions ?? ''}:${file.before ?? ''}:${file.after ?? ''}`;
+}
+
+export function loadViewedFiles(
+  repoRoot: string,
+  scopeKey: string,
+  files: ReadonlyArray<ViewedFileLike>,
+  storage: StorageLike = localStorage,
+): { viewed: Set<string>; invalidatedCount: number } {
+  if (!repoRoot || !scopeKey) return { viewed: new Set(), invalidatedCount: 0 };
+  const key = viewedPrefix + repoRoot + ':' + scopeKey;
   try {
-    const parsed = JSON.parse(storage.getItem(viewedPrefix + repoRoot + ':' + scopeKey) || '[]');
-    if (Array.isArray(parsed)) return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+    const parsed = JSON.parse(storage.getItem(key) || 'null');
+    if (!parsed) return { viewed: new Set(), invalidatedCount: 0 };
+
+    const sigByPath = new Map<string, string>();
+    for (const file of files) {
+      const path = file.after ?? file.before ?? '';
+      if (path) sigByPath.set(path, fileDiffSignature(file));
+    }
+
+    // Legacy array format: migrate to signature map on read.
+    if (Array.isArray(parsed)) {
+      const viewed = new Set<string>();
+      const migrated: Record<string, string> = {};
+      for (const item of parsed) {
+        if (typeof item === 'string' && sigByPath.has(item)) {
+          viewed.add(item);
+          migrated[item] = sigByPath.get(item)!;
+        }
+      }
+      storage.setItem(key, JSON.stringify(migrated));
+      return { viewed, invalidatedCount: 0 };
+    }
+
+    if (typeof parsed === 'object') {
+      const viewed = new Set<string>();
+      const nextMap: Record<string, string> = {};
+      let invalidatedCount = 0;
+      let changed = false;
+
+      for (const [path, savedSig] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof savedSig !== 'string') {
+          changed = true;
+          continue;
+        }
+        const currentSig = sigByPath.get(path);
+        if (currentSig === undefined) {
+          // File is no longer part of this diff.
+          changed = true;
+          continue;
+        }
+        if (currentSig === savedSig) {
+          viewed.add(path);
+          nextMap[path] = savedSig;
+        } else {
+          // File's diff changed in a newer commit -> uncheck automatically.
+          invalidatedCount++;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        storage.setItem(key, JSON.stringify(nextMap));
+      }
+      return { viewed, invalidatedCount };
+    }
   } catch {
     // Ignore corrupted viewed data.
   }
-  return new Set();
+  return { viewed: new Set(), invalidatedCount: 0 };
 }
 
-export function saveViewedFiles(repoRoot: string, scopeKey: string, viewed: Set<string>, storage: StorageLike = localStorage) {
+export function saveViewedFiles(
+  repoRoot: string,
+  scopeKey: string,
+  viewed: Set<string>,
+  files: ReadonlyArray<ViewedFileLike>,
+  storage: StorageLike = localStorage,
+) {
   if (!repoRoot || !scopeKey) return;
-  storage.setItem(viewedPrefix + repoRoot + ':' + scopeKey, JSON.stringify([...viewed]));
+  const sigByPath = new Map<string, string>();
+  for (const file of files) {
+    const path = file.after ?? file.before ?? '';
+    if (path) sigByPath.set(path, fileDiffSignature(file));
+  }
+  const map: Record<string, string> = {};
+  for (const path of viewed) {
+    const sig = sigByPath.get(path);
+    if (sig !== undefined) map[path] = sig;
+  }
+  storage.setItem(viewedPrefix + repoRoot + ':' + scopeKey, JSON.stringify(map));
 }
 
 export function loadTheme(storage: StorageLike = localStorage): ThemeChoice {
