@@ -1521,13 +1521,16 @@ input[type="search"]:hover {
 .inspector {
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--bg-subtle);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   border-left: 1px solid var(--border);
 }
 
 .inspector-header {
+  min-width: 0;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 8px 12px;
@@ -1537,10 +1540,15 @@ input[type="search"]:hover {
 }
 
 .inspector-top {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.inspector-top > button {
+  flex: none;
 }
 
 .inspector-nav {
@@ -1548,6 +1556,7 @@ input[type="search"]:hover {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .side-badge {
@@ -1555,6 +1564,8 @@ input[type="search"]:hover {
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .side-badge.before {
@@ -1576,6 +1587,8 @@ input[type="search"]:hover {
 }
 
 .inspector-path {
+  min-width: 0;
+  flex: 1;
   font: 500 12px var(--mono);
   color: var(--text);
   overflow: hidden;
