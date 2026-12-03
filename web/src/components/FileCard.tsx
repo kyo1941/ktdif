@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff } from '../api';
+import type { Change, DiffHunk, DiffLayout, DiffLine, DiffRow, FileDiff } from '../api';
 import type { CommentSide, QuoteLineKind, ReviewThread } from '../lib/comments';
 import { inlineDiffRanges, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
@@ -249,6 +249,23 @@ function SplitThreadRow({
   );
 }
 
+interface SplitRowChunk {
+  kind: 'rows';
+  key: string;
+  rows: Array<{ row: DiffRow; rowIndex: number }>;
+}
+
+interface SplitThreadChunk {
+  kind: 'thread';
+  key: string;
+  leftThreads: ReviewThread[];
+  rightThreads: ReviewThread[];
+  leftComposer: ComposerRange | null;
+  rightComposer: ComposerRange | null;
+}
+
+type SplitChunk = SplitRowChunk | SplitThreadChunk;
+
 function SplitDiff({
   data,
   filePath,
@@ -275,6 +292,22 @@ function SplitDiff({
   onSymbolClick: SymbolSelectHandler;
 }) {
   const { left, right, hunks } = data;
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const syncingRef = useRef(false);
+
+  const syncSideScroll = useCallback((side: 'left' | 'right', sourceEl: HTMLDivElement) => {
+    if (syncingRef.current || !gridRef.current) return;
+    syncingRef.current = true;
+    const targetLeft = sourceEl.scrollLeft;
+    const peers = gridRef.current.querySelectorAll<HTMLDivElement>(`.split-col.${side}`);
+    for (const peer of peers) {
+      if (peer !== sourceEl && peer.scrollLeft !== targetLeft) {
+        peer.scrollLeft = targetLeft;
+      }
+    }
+    syncingRef.current = false;
+  }, []);
+
   return (
     <>
       <div className="diff-versions-bar">
@@ -287,108 +320,166 @@ function SplitDiff({
           {right ? <code>{shortSha(right.revision)}</code> : <span>なし</span>}
         </div>
       </div>
-      <div className="diff-grid">
-        {hunks.map((hunk: DiffHunk, hunkIndex: number) => (
-          <div key={hunkIndex} style={{ display: 'contents' }}>
-            {hunk.header && <div className="hunk-row">{hunk.header}</div>}
-            {hunk.rows.map((row, rowIndex) => {
-              const inline = row.left?.kind === 'deletion' && row.right?.kind === 'addition'
-                ? inlineDiffRanges(row.left.text, row.right.text)
-                : null;
-              const leftThreads = row.left ? (threadsByAnchor.get(`before:${row.left.number}`) ?? []) : [];
-              const rightThreads = row.right ? (threadsByAnchor.get(`after:${row.right.number}`) ?? []) : [];
-              const leftComposer = composer && composer.side === 'before' && row.left?.number === composer.endLine
-                ? composer
-                : null;
-              const rightComposer = composer && composer.side === 'after' && row.right?.number === composer.endLine
-                ? composer
-                : null;
-              const leftSelected = row.left ? isLineInRange('before', row.left.number, activeRange) : false;
-              const rightSelected = row.right ? isLineInRange('after', row.right.number, activeRange) : false;
+      <div ref={gridRef} className="diff-split">
+        {hunks.map((hunk: DiffHunk, hunkIndex: number) => {
+          const chunks: SplitChunk[] = [];
+          let currentRows: Array<{ row: DiffRow; rowIndex: number }> = [];
+          const flushRows = (suffix: string) => {
+            if (!currentRows.length) return;
+            chunks.push({ kind: 'rows', key: `rows-${hunkIndex}-${suffix}`, rows: currentRows });
+            currentRows = [];
+          };
 
-              return (
-                <div key={rowIndex} style={{ display: 'contents' }}>
-                  <div
-                    className={`code-line ${row.left?.kind ?? 'blank'}${leftSelected ? ' range-selected' : ''}`}
-                    onMouseEnter={() => {
-                      if (row.left) onHoverLineDrag('before', row.left.number);
-                    }}
-                  >
-                    {row.left && (
-                      <>
-                        <span
-                          className="line-num commentable"
-                          title={`クリックまたはドラッグで行範囲にコメント (変更前 L${row.left.number})`}
-                          onMouseDown={event => {
-                            if (event.button !== 0) return;
-                            event.preventDefault();
-                            onStartLineDrag('before', row.left!.number);
-                          }}
-                        >
-                          <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
-                          <span className="line-num-text">{row.left.number}</span>
-                        </span>
-                        <span className="line-sign">{row.left.kind === 'deletion' ? '−' : ''}</span>
-                        <CodeSource
-                          text={row.left.text}
-                          source={left}
-                          lineNumber={row.left.number}
-                          range={inline?.left ?? null}
-                          markClass={row.left.kind === 'deletion' ? 'word-del' : ''}
-                          side="before"
-                          onSymbolClick={onSymbolClick}
-                        />
-                      </>
-                    )}
+          hunk.rows.forEach((row, rowIndex) => {
+            currentRows.push({ row, rowIndex });
+            const leftThreads = row.left ? (threadsByAnchor.get(`before:${row.left.number}`) ?? []) : [];
+            const rightThreads = row.right ? (threadsByAnchor.get(`after:${row.right.number}`) ?? []) : [];
+            const leftComposer = composer && composer.side === 'before' && row.left?.number === composer.endLine
+              ? composer
+              : null;
+            const rightComposer = composer && composer.side === 'after' && row.right?.number === composer.endLine
+              ? composer
+              : null;
+            if (leftThreads.length || rightThreads.length || leftComposer || rightComposer) {
+              flushRows(String(rowIndex));
+              chunks.push({
+                kind: 'thread',
+                key: `thread-${hunkIndex}-${rowIndex}`,
+                leftThreads,
+                rightThreads,
+                leftComposer,
+                rightComposer,
+              });
+            }
+          });
+          flushRows('end');
+
+          return (
+            <div key={hunkIndex} className="split-hunk">
+              {hunk.header && <div className="hunk-row">{hunk.header}</div>}
+              {chunks.map(chunk => {
+                if (chunk.kind === 'thread') {
+                  return (
+                    <div key={chunk.key} className="split-thread-grid">
+                      <SplitThreadRow
+                        leftThreads={chunk.leftThreads}
+                        rightThreads={chunk.rightThreads}
+                        leftComposer={chunk.leftComposer}
+                        rightComposer={chunk.rightComposer}
+                        filePath={filePath}
+                        lineLookup={lineLookup}
+                        commentActions={commentActions}
+                        onCloseComposer={onCloseComposer}
+                      />
+                    </div>
+                  );
+                }
+
+                const pairedInlines = chunk.rows.map(({ row }) =>
+                  row.left?.kind === 'deletion' && row.right?.kind === 'addition'
+                    ? inlineDiffRanges(row.left.text, row.right.text)
+                    : null);
+
+                return (
+                  <div key={chunk.key} className="split-chunk">
+                    <div
+                      className="split-col left"
+                      onScroll={event => syncSideScroll('left', event.currentTarget)}
+                    >
+                      <div className="split-col-inner">
+                        {chunk.rows.map(({ row, rowIndex }, idx) => {
+                          const leftSelected = row.left ? isLineInRange('before', row.left.number, activeRange) : false;
+                          return (
+                            <div
+                              key={rowIndex}
+                              className={`code-line ${row.left?.kind ?? 'blank'}${leftSelected ? ' range-selected' : ''}`}
+                              onMouseEnter={() => {
+                                if (row.left) onHoverLineDrag('before', row.left.number);
+                              }}
+                            >
+                              {row.left && (
+                                <>
+                                  <span
+                                    className="line-num commentable"
+                                    title={`クリックまたはドラッグで行範囲にコメント (変更前 L${row.left.number})`}
+                                    onMouseDown={event => {
+                                      if (event.button !== 0) return;
+                                      event.preventDefault();
+                                      onStartLineDrag('before', row.left!.number);
+                                    }}
+                                  >
+                                    <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                                    <span className="line-num-text">{row.left.number}</span>
+                                  </span>
+                                  <span className="line-sign">{row.left.kind === 'deletion' ? '−' : ''}</span>
+                                  <CodeSource
+                                    text={row.left.text}
+                                    source={left}
+                                    lineNumber={row.left.number}
+                                    range={pairedInlines[idx]?.left ?? null}
+                                    markClass={row.left.kind === 'deletion' ? 'word-del' : ''}
+                                    side="before"
+                                    onSymbolClick={onSymbolClick}
+                                  />
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div
+                      className="split-col right"
+                      onScroll={event => syncSideScroll('right', event.currentTarget)}
+                    >
+                      <div className="split-col-inner">
+                        {chunk.rows.map(({ row, rowIndex }, idx) => {
+                          const rightSelected = row.right ? isLineInRange('after', row.right.number, activeRange) : false;
+                          return (
+                            <div
+                              key={rowIndex}
+                              className={`code-line ${row.right?.kind ?? 'blank'}${rightSelected ? ' range-selected' : ''}`}
+                              onMouseEnter={() => {
+                                if (row.right) onHoverLineDrag('after', row.right.number);
+                              }}
+                            >
+                              {row.right && (
+                                <>
+                                  <span
+                                    className="line-num commentable"
+                                    title={`クリックまたはドラッグで行範囲にコメント (変更後 L${row.right.number})`}
+                                    onMouseDown={event => {
+                                      if (event.button !== 0) return;
+                                      event.preventDefault();
+                                      onStartLineDrag('after', row.right!.number);
+                                    }}
+                                  >
+                                    <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                                    <span className="line-num-text">{row.right.number}</span>
+                                  </span>
+                                  <span className="line-sign">{row.right.kind === 'addition' ? '+' : ''}</span>
+                                  <CodeSource
+                                    text={row.right.text}
+                                    source={right}
+                                    lineNumber={row.right.number}
+                                    range={pairedInlines[idx]?.right ?? null}
+                                    markClass={row.right.kind === 'addition' ? 'word-add' : ''}
+                                    side="after"
+                                    onSymbolClick={onSymbolClick}
+                                  />
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
-                  <div
-                    className={`code-line right-side ${row.right?.kind ?? 'blank'}${rightSelected ? ' range-selected' : ''}`}
-                    onMouseEnter={() => {
-                      if (row.right) onHoverLineDrag('after', row.right.number);
-                    }}
-                  >
-                    {row.right && (
-                      <>
-                        <span
-                          className="line-num commentable"
-                          title={`クリックまたはドラッグで行範囲にコメント (変更後 L${row.right.number})`}
-                          onMouseDown={event => {
-                            if (event.button !== 0) return;
-                            event.preventDefault();
-                            onStartLineDrag('after', row.right!.number);
-                          }}
-                        >
-                          <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
-                          <span className="line-num-text">{row.right.number}</span>
-                        </span>
-                        <span className="line-sign">{row.right.kind === 'addition' ? '+' : ''}</span>
-                        <CodeSource
-                          text={row.right.text}
-                          source={right}
-                          lineNumber={row.right.number}
-                          range={inline?.right ?? null}
-                          markClass={row.right.kind === 'addition' ? 'word-add' : ''}
-                          side="after"
-                          onSymbolClick={onSymbolClick}
-                        />
-                      </>
-                    )}
-                  </div>
-                  <SplitThreadRow
-                    leftThreads={leftThreads}
-                    rightThreads={rightThreads}
-                    leftComposer={leftComposer}
-                    rightComposer={rightComposer}
-                    filePath={filePath}
-                    lineLookup={lineLookup}
-                    commentActions={commentActions}
-                    onCloseComposer={onCloseComposer}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        ))}
+                );
+              })}
+            </div>
+          );
+        })}
       </div>
     </>
   );
@@ -459,74 +550,76 @@ function UnifiedDiff({
   const { left, right, hunks } = data;
   return (
     <div className="diff-unified">
-      {hunks.map((hunk, hunkIndex) => (
-        <div key={hunkIndex}>
-          {hunk.header && <div className="hunk-row">{hunk.header}</div>}
-          {buildUnifiedRows(hunk).map((item, idx) => {
-            const leftThreads = item.leftNum !== null ? (threadsByAnchor.get(`before:${item.leftNum}`) ?? []) : [];
-            const rightThreads = item.rightNum !== null ? (threadsByAnchor.get(`after:${item.rightNum}`) ?? []) : [];
-            const rowThreads = [...leftThreads, ...rightThreads];
-            const rowComposer = composer && (
-              (composer.side === 'before' && item.leftNum === composer.endLine && item.side === 'before') ||
-              (composer.side === 'after' && item.rightNum === composer.endLine && item.side === 'after')
-            ) ? composer : null;
-            const selected = isLineInRange(item.side, item.line.number, activeRange);
+      <div className="diff-unified-inner">
+        {hunks.map((hunk, hunkIndex) => (
+          <div key={hunkIndex}>
+            {hunk.header && <div className="hunk-row">{hunk.header}</div>}
+            {buildUnifiedRows(hunk).map((item, idx) => {
+              const leftThreads = item.leftNum !== null ? (threadsByAnchor.get(`before:${item.leftNum}`) ?? []) : [];
+              const rightThreads = item.rightNum !== null ? (threadsByAnchor.get(`after:${item.rightNum}`) ?? []) : [];
+              const rowThreads = [...leftThreads, ...rightThreads];
+              const rowComposer = composer && (
+                (composer.side === 'before' && item.leftNum === composer.endLine && item.side === 'before') ||
+                (composer.side === 'after' && item.rightNum === composer.endLine && item.side === 'after')
+              ) ? composer : null;
+              const selected = isLineInRange(item.side, item.line.number, activeRange);
 
-            return (
-              <div key={idx}>
-                <div
-                  className={`code-line ${item.line.kind}${selected ? ' range-selected' : ''}`}
-                  onMouseEnter={() => onHoverLineDrag(item.side, item.line.number)}
-                >
-                  <span
-                    className="line-num commentable"
-                    title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
-                    onMouseDown={event => {
-                      if (event.button !== 0) return;
-                      event.preventDefault();
-                      onStartLineDrag(item.side, item.line.number);
-                    }}
+              return (
+                <div key={idx}>
+                  <div
+                    className={`code-line ${item.line.kind}${selected ? ' range-selected' : ''}`}
+                    onMouseEnter={() => onHoverLineDrag(item.side, item.line.number)}
                   >
-                    <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
-                    <span className="line-num-text">{item.leftNum ?? ''}</span>
-                  </span>
-                  <span
-                    className="line-num commentable"
-                    title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
-                    onMouseDown={event => {
-                      if (event.button !== 0) return;
-                      event.preventDefault();
-                      onStartLineDrag(item.side, item.line.number);
-                    }}
-                  >
-                    {item.rightNum ?? ''}
-                  </span>
-                  <span className="line-sign">
-                    {item.line.kind === 'addition' ? '+' : item.line.kind === 'deletion' ? '−' : ''}
-                  </span>
-                  <CodeSource
-                    text={item.line.text}
-                    source={item.side === 'before' ? left : right}
-                    lineNumber={item.line.number}
-                    range={item.range}
-                    markClass={item.line.kind === 'addition' ? 'word-add' : item.line.kind === 'deletion' ? 'word-del' : ''}
-                    side={item.side}
-                    onSymbolClick={onSymbolClick}
+                    <span
+                      className="line-num commentable"
+                      title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
+                      onMouseDown={event => {
+                        if (event.button !== 0) return;
+                        event.preventDefault();
+                        onStartLineDrag(item.side, item.line.number);
+                      }}
+                    >
+                      <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                      <span className="line-num-text">{item.leftNum ?? ''}</span>
+                    </span>
+                    <span
+                      className="line-num commentable"
+                      title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
+                      onMouseDown={event => {
+                        if (event.button !== 0) return;
+                        event.preventDefault();
+                        onStartLineDrag(item.side, item.line.number);
+                      }}
+                    >
+                      {item.rightNum ?? ''}
+                    </span>
+                    <span className="line-sign">
+                      {item.line.kind === 'addition' ? '+' : item.line.kind === 'deletion' ? '−' : ''}
+                    </span>
+                    <CodeSource
+                      text={item.line.text}
+                      source={item.side === 'before' ? left : right}
+                      lineNumber={item.line.number}
+                      range={item.range}
+                      markClass={item.line.kind === 'addition' ? 'word-add' : item.line.kind === 'deletion' ? 'word-del' : ''}
+                      side={item.side}
+                      onSymbolClick={onSymbolClick}
+                    />
+                  </div>
+                  <ThreadSlot
+                    threads={rowThreads}
+                    composer={rowComposer}
+                    filePath={filePath}
+                    lineLookup={lineLookup}
+                    commentActions={commentActions}
+                    onCloseComposer={onCloseComposer}
                   />
                 </div>
-                <ThreadSlot
-                  threads={rowThreads}
-                  composer={rowComposer}
-                  filePath={filePath}
-                  lineLookup={lineLookup}
-                  commentActions={commentActions}
-                  onCloseComposer={onCloseComposer}
-                />
-              </div>
-            );
-          })}
-        </div>
-      ))}
+              );
+            })}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

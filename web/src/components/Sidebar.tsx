@@ -123,23 +123,25 @@ export function Sidebar({
             </div>
             <div className="scroll-list">
               {historyTab === 'list' ? (
-                entries.map(entry => (
-                  <button
-                    key={entry.revision}
-                    type="button"
-                    className="list-button"
-                    title={entry.subject}
-                    aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
-                    onClick={() => onSelectCommit(entry.revision)}
-                  >
-                    <span className="entry-subject">{entry.subject || '件名なし'}</span>
-                    <span className="entry-meta">
-                      <code>{shortSha(entry.revision)}</code>
-                      <span>{entry.date.slice(0, 10)}</span>
-                      <span>{entry.author}</span>
-                    </span>
-                  </button>
-                ))
+                <div className="history-list-inner">
+                  {entries.map(entry => (
+                    <button
+                      key={entry.revision}
+                      type="button"
+                      className="list-button"
+                      title={entry.subject}
+                      aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
+                      onClick={() => onSelectCommit(entry.revision)}
+                    >
+                      <span className="entry-subject">{entry.subject || '件名なし'}</span>
+                      <span className="entry-meta">
+                        <code>{shortSha(entry.revision)}</code>
+                        <span>{entry.date.slice(0, 10)}</span>
+                        <span>{entry.author}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
               ) : (
                 <GitGraphView
                   commits={entries}

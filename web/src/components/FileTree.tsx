@@ -95,5 +95,5 @@ export function FileTree({ files, activeFileIndex, viewedFiles, openCommentCount
       );
     });
 
-  return <>{renderNodes(tree, 0)}</>;
+  return <div className="file-tree-inner">{renderNodes(tree, 0)}</div>;
 }

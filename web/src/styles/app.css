@@ -940,6 +940,11 @@ input[type="search"]:hover {
 }
 
 /* ─── Commit History List (Sidebar) ─── */
+.history-list-inner {
+  width: max-content;
+  min-width: 100%;
+}
+
 .list-button {
   display: block;
   width: 100%;
@@ -965,8 +970,6 @@ input[type="search"]:hover {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -976,6 +979,7 @@ input[type="search"]:hover {
   color: var(--text-muted);
   font-size: 11px;
   margin-top: 2px;
+  white-space: nowrap;
 }
 
 .entry-meta code { color: var(--accent); }
@@ -993,18 +997,24 @@ input[type="search"]:hover {
   padding: 2px 4px 12px;
 }
 
+.file-tree-inner {
+  width: max-content;
+  min-width: 100%;
+}
+
 .tree-dir-row {
   display: flex;
   align-items: center;
   gap: 5px;
   width: 100%;
-  padding: 4px 6px;
+  padding: 4px 8px 4px 6px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
   text-align: left;
+  white-space: nowrap;
 }
 
 .tree-dir-row:hover {
@@ -1025,8 +1035,6 @@ input[type="search"]:hover {
 }
 
 .tree-dir-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1035,13 +1043,14 @@ input[type="search"]:hover {
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 7px;
+  padding: 5px 8px 5px 7px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   font-size: 12.5px;
   text-align: left;
+  white-space: nowrap;
 }
 
 .tree-file-row:hover {
@@ -1057,10 +1066,7 @@ input[type="search"]:hover {
 }
 
 .tree-file-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 1 0 auto;
   white-space: nowrap;
 }
 
@@ -1391,13 +1397,49 @@ input[type="search"]:hover {
 }
 
 /* ─── Diff Lines (Split & Unified) ─── */
-.diff-grid {
+.diff-split {
+  display: flex;
+  flex-direction: column;
+}
+
+.split-hunk {
+  display: flex;
+  flex-direction: column;
+}
+
+.split-chunk {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: stretch;
 }
 
+.split-col {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.split-col.right {
+  border-left: 1px solid var(--border);
+}
+
+.split-col-inner {
+  width: max-content;
+  min-width: 100%;
+}
+
+.split-thread-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
 .diff-unified {
+  overflow-x: auto;
+}
+
+.diff-unified-inner {
+  width: max-content;
+  min-width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -1409,9 +1451,11 @@ input[type="search"]:hover {
   color: var(--hunk-text);
   border-block: 1px solid var(--border);
   font: 11.5px/1.65 var(--mono);
+  white-space: nowrap;
 }
 
-.hunk-row:first-child {
+.split-hunk:first-child > .hunk-row:first-child,
+.diff-unified-inner > div:first-child > .hunk-row:first-child {
   border-top: 0;
 }
 
@@ -1421,6 +1465,11 @@ input[type="search"]:hover {
   min-height: 21px;
   font: 12.5px/1.62 var(--mono);
   font-variant-numeric: tabular-nums;
+}
+
+.split-col .code-line {
+  height: 21px;
+  line-height: 21px;
 }
 
 .diff-unified .code-line {
@@ -1493,9 +1542,8 @@ input[type="search"]:hover {
 }
 
 .line-code {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 0 10px 0 4px;
+  white-space: pre;
+  padding: 0 14px 0 4px;
   tab-size: 4;
 }
 
@@ -1833,14 +1881,16 @@ input[type="search"]:hover {
   flex: none;
 }
 
+.inspector-references-inner {
+  width: max-content;
+  min-width: 100%;
+}
+
 .ref-group-dir {
   font: 11px var(--mono);
   color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
-  flex: 1;
+  flex: 1 0 auto;
 }
 
 .ref-group-count {
@@ -1937,12 +1987,9 @@ input[type="search"]:hover {
 }
 
 .ref-usage-code {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 auto;
   font-size: 11.5px;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2075,6 +2122,11 @@ input[type="search"]:hover {
   background: var(--bg);
 }
 
+.inspector-code {
+  width: max-content;
+  min-width: 100%;
+}
+
 .inspector-code .code-line {
   grid-template-columns: 44px 10px minmax(0, 1fr);
 }
@@ -2135,9 +2187,11 @@ input[type="search"]:hover {
 }
 
 .inspector-more {
-  display: block;
-  width: calc(100% - 16px);
+  position: sticky;
+  left: 8px;
+  display: inline-flex;
   margin: 8px;
+  padding: 5px 14px;
   justify-content: center;
   background: var(--surface);
   border-color: var(--border);
@@ -2386,6 +2440,11 @@ dialog::backdrop {
   border-radius: var(--radius-sm);
 }
 
+.comment-code-quote-inner {
+  width: max-content;
+  min-width: 100%;
+}
+
 .comment-quote-row {
   display: grid;
   grid-template-columns: 44px 18px minmax(0, 1fr);
@@ -2407,9 +2466,8 @@ dialog::backdrop {
 }
 
 .comment-quote-code {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 0 10px 0 3px;
+  white-space: pre;
+  padding: 0 14px 0 3px;
   tab-size: 4;
   color: var(--text);
 }
@@ -2553,6 +2611,12 @@ dialog::backdrop {
 
 .diff-thread-slot.split-cell.right-side {
   border-left: 1px solid var(--border);
+}
+
+.diff-unified .diff-thread-slot {
+  position: sticky;
+  left: 0;
+  max-width: 760px;
 }
 
 .diff-thread-slot.split-cell.empty-cell {
@@ -2830,6 +2894,8 @@ dialog::backdrop {
 }
 
 .sidebar-git-graph {
+  width: max-content;
+  min-width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -2840,13 +2906,12 @@ dialog::backdrop {
   gap: 6px;
   width: 100%;
   height: 44px;
-  padding: 0 8px 0 2px;
+  padding: 0 10px 0 2px;
   border: 0;
   border-radius: 0;
   border-left: 2px solid transparent;
   background: transparent;
   text-align: left;
-  min-width: 0;
   transition: background 90ms ease;
 }
 
@@ -2871,20 +2936,16 @@ dialog::backdrop {
 }
 
 .graph-body {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  overflow: hidden;
 }
 
 .graph-subject {
   font-size: 12px;
   line-height: 1.3;
   color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2896,17 +2957,14 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 5px;
-  min-width: 0;
-  overflow: hidden;
+  white-space: nowrap;
 }
 
 .graph-refs {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  min-width: 0;
-  overflow: hidden;
-  flex: 0 1 auto;
+  flex: none;
 }
 
 .graph-ref-badge {
@@ -2917,9 +2975,6 @@ dialog::backdrop {
   border-radius: 999px;
   font: 600 10px/1.5 var(--mono);
   white-space: nowrap;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   border: 1px solid var(--border-strong);
   background: var(--surface-raised);
   color: var(--text-secondary);

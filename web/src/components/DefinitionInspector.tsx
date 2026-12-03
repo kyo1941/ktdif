@@ -330,61 +330,63 @@ export function DefinitionInspector({
               {!grouped.groups.length ? (
                 <div className="references-empty">一致する項目はありません。</div>
               ) : (
-                grouped.groups.map(group => {
-                  const collapsed = collapsedGroups.has(group.path);
-                  return (
-                    <div key={group.path} className="ref-group">
-                      <button
-                        type="button"
-                        className="ref-group-header"
-                        aria-expanded={!collapsed}
-                        title={group.path}
-                        onClick={() => toggleGroup(group.path)}
-                      >
-                        <ChevronIcon />
-                        <span className="ref-group-file">{group.name}</span>
-                        {group.dir && <span className="ref-group-dir">{group.dir}</span>}
-                        <span className="count-pill ref-group-count">{group.items.length}</span>
-                      </button>
+                <div className="inspector-references-inner">
+                  {grouped.groups.map(group => {
+                    const collapsed = collapsedGroups.has(group.path);
+                    return (
+                      <div key={group.path} className="ref-group">
+                        <button
+                          type="button"
+                          className="ref-group-header"
+                          aria-expanded={!collapsed}
+                          title={group.path}
+                          onClick={() => toggleGroup(group.path)}
+                        >
+                          <ChevronIcon />
+                          <span className="ref-group-file">{group.name}</span>
+                          {group.dir && <span className="ref-group-dir">{group.dir}</span>}
+                          <span className="count-pill ref-group-count">{group.items.length}</span>
+                        </button>
 
-                      {!collapsed && (
-                        <div className="ref-group-items">
-                          {group.items.map(item => {
-                            const active = activeTarget?.path === item.target.path &&
-                              activeTarget?.line === item.target.line;
-                            return (
-                              <button
-                                key={`${item.target.path}:${item.target.line}`}
-                                type="button"
-                                role="option"
-                                aria-selected={active}
-                                className={`ref-usage-row${active ? ' active' : ''}${item.isImport ? ' is-import' : ''}`}
-                                title={isReferences
-                                  ? `${item.target.path}:${item.target.line + 1} (${item.isImport ? 'import' : item.access === 'write' ? '書き込み' : '読み取り'})`
-                                  : `${item.target.path}:${item.target.line + 1}`}
-                                onClick={() => onSelectCandidate(item.targetIndex)}
-                              >
-                                {isReferences && (
-                                  <span
-                                    className={`ref-access-icon ${item.isImport ? 'import' : item.access}`}
-                                    aria-label={item.isImport ? 'import' : item.access === 'write' ? '書き込み' : '読み取り'}
-                                  >
-                                    {item.access === 'write' ? <WriteUsageIcon /> : <ReadUsageIcon />}
-                                  </span>
-                                )}
-                                <span className="ref-usage-line">{item.target.line + 1}</span>
-                                <code className="ref-usage-code">
-                                  {highlightSymbolInPreview(item.target.preview, entry.symbol)}
-                                </code>
-                                {item.count > 1 && <span className="ref-multi-badge">×{item.count}</span>}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
+                        {!collapsed && (
+                          <div className="ref-group-items">
+                            {group.items.map(item => {
+                              const active = activeTarget?.path === item.target.path &&
+                                activeTarget?.line === item.target.line;
+                              return (
+                                <button
+                                  key={`${item.target.path}:${item.target.line}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={active}
+                                  className={`ref-usage-row${active ? ' active' : ''}${item.isImport ? ' is-import' : ''}`}
+                                  title={isReferences
+                                    ? `${item.target.path}:${item.target.line + 1} (${item.isImport ? 'import' : item.access === 'write' ? '書き込み' : '読み取り'})`
+                                    : `${item.target.path}:${item.target.line + 1}`}
+                                  onClick={() => onSelectCandidate(item.targetIndex)}
+                                >
+                                  {isReferences && (
+                                    <span
+                                      className={`ref-access-icon ${item.isImport ? 'import' : item.access}`}
+                                      aria-label={item.isImport ? 'import' : item.access === 'write' ? '書き込み' : '読み取り'}
+                                    >
+                                      {item.access === 'write' ? <WriteUsageIcon /> : <ReadUsageIcon />}
+                                    </span>
+                                  )}
+                                  <span className="ref-usage-line">{item.target.line + 1}</span>
+                                  <code className="ref-usage-code">
+                                    {highlightSymbolInPreview(item.target.preview, entry.symbol)}
+                                  </code>
+                                  {item.count > 1 && <span className="ref-multi-badge">×{item.count}</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}

@@ -54,17 +54,19 @@ function SelectedCodePreview({
   const isKotlin = kotlinPath(path);
   return (
     <div className="comment-code-quote" aria-label="選択したコード">
-      {codeLines.map((line, idx) => {
-        const kind: QuoteLineKind = codeLineKinds?.[idx] ?? 'context';
-        const sign = kind === 'addition' ? '+' : kind === 'deletion' ? '−' : '';
-        return (
-          <div key={idx} className={`comment-quote-row ${kind}`}>
-            <span className="comment-quote-num">{startLine + idx}</span>
-            <span className="comment-quote-sign" aria-hidden="true">{sign}</span>
-            <HighlightedQuoteCode text={line} isKotlin={isKotlin} />
-          </div>
-        );
-      })}
+      <div className="comment-code-quote-inner">
+        {codeLines.map((line, idx) => {
+          const kind: QuoteLineKind = codeLineKinds?.[idx] ?? 'context';
+          const sign = kind === 'addition' ? '+' : kind === 'deletion' ? '−' : '';
+          return (
+            <div key={idx} className={`comment-quote-row ${kind}`}>
+              <span className="comment-quote-num">{startLine + idx}</span>
+              <span className="comment-quote-sign" aria-hidden="true">{sign}</span>
+              <HighlightedQuoteCode text={line} isKotlin={isKotlin} />
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
