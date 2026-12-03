@@ -43,8 +43,17 @@ export interface RepositoryPort {
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
 }
 
+export type AnalysisState = {
+  revision: string;
+  status: 'idle' | 'queued' | 'preparing' | 'ready' | 'error';
+  detail?: string;
+};
+
 export interface DefinitionPort {
   find(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
+  warm?(root: string, revisions: string[]): void;
+  status?(root: string, revisions: string[]): AnalysisState[];
+  cancelWarm?(root?: string): void;
 }
 
 export function review(repository: RepositoryPort, definitions: DefinitionPort) {
@@ -75,6 +84,24 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return { left: validatedOld, right: validatedNew, binary, hunks };
   }
 
+  function normalizeRevisions(revisions: string[]): string[] {
+    const unique: string[] = [];
+    for (const rev of revisions) {
+      const valid = requireRevision(rev);
+      if (!unique.includes(valid)) unique.push(valid);
+      if (unique.length >= 2) break;
+    }
+    return unique;
+  }
+
+  function analysisStatus(root: string, revisions: string[]): AnalysisState[] {
+    const unique = normalizeRevisions(revisions);
+    if (!unique.length) return [];
+    return definitions.status
+      ? definitions.status(root, unique)
+      : unique.map(revision => ({ revision, status: 'idle' }));
+  }
+
   return {
     open: repository.open,
     defaults: repository.defaults,
@@ -84,6 +111,15 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     compare: repository.compare,
     file,
     fileDiff,
+    warm(root: string, revisions: string[]) {
+      const unique = normalizeRevisions(revisions);
+      if (unique.length) definitions.warm?.(root, unique);
+      return analysisStatus(root, unique);
+    },
+    analysisStatus,
+    cancelWarm(root?: string) {
+      definitions.cancelWarm?.(root);
+    },
     async diff(root: string, commitId: string, index: number) {
       const commit = await repository.commit(root, requireRevision(commitId));
       const change = commit.files[index];

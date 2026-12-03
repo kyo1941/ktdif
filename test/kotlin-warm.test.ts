@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import test from 'node:test';
+import { KotlinDefinitions } from '../src/infrastructure/kotlin.ts';
+import type { Session, SessionFactory } from '../src/infrastructure/kotlin.ts';
+
+const revA = 'a'.repeat(40);
+const revB = 'b'.repeat(40);
+const revC = 'c'.repeat(40);
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function fakeSession(root: string, readyGate: Promise<void>, signal: AbortSignal, onDispose?: () => void): Session {
+  let disposed = false;
+  return {
+    root,
+    client: {
+      get alive() { return !disposed && !signal.aborted; },
+      notify() {},
+      async request() {
+        return { uri: pathToFileURL(root + '/src/Target.kt').href, range: { start: { line: 2, character: 4 } } };
+      },
+    },
+    opened: new Set(),
+    async ready() {
+      await readyGate;
+      signal.throwIfAborted();
+    },
+    async dispose() {
+      disposed = true;
+      onDispose?.();
+    },
+  };
+}
+
+test('warm prepares revisions serially and find reuses the in-flight session', async () => {
+  const started: string[] = [];
+  const gates = new Map<string, ReturnType<typeof deferred>>();
+  const factory: SessionFactory = async (_repo, commit, signal, onProgress) => {
+    started.push(commit);
+    onProgress('Gradle 取り込み中: ' + commit.slice(0, 4));
+    const gate = deferred();
+    gates.set(commit, gate);
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), gate.promise, signal);
+  };
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    defs.warm('/repo', [revA, revB]);
+    // Wait a microtask so revA enters startSession while revB stays queued.
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.deepEqual(started, [revA]);
+    const mid = defs.status('/repo', [revA, revB]);
+    assert.equal(mid[0].status, 'preparing');
+    assert.match(mid[0].detail ?? '', /Gradle/);
+    assert.equal(mid[1].status, 'queued');
+
+    // Explicit find() on revA must join the in-flight warm without creating a second session.
+    const lookup = defs.find('/repo', { revision: revA, path: 'src/Main.kt' }, { line: 0, character: 0 }, 'fun main() {}');
+    gates.get(revA)!.resolve();
+    const targets = await lookup;
+    assert.deepEqual(targets, [{ revision: revA, path: 'src/Target.kt', line: 2, character: 4 }]);
+    assert.equal(started.filter(rev => rev === revA).length, 1);
+
+    // revB should now start automatically after revA finished.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, [revA, revB]);
+    gates.get(revB)!.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.deepEqual(defs.status('/repo', [revA, revB]), [
+      { revision: revA, status: 'ready' },
+      { revision: revB, status: 'ready' },
+    ]);
+  } finally {
+    await defs.close();
+  }
+});
+
+test('switching PR cancels stale background warms and cancelWarm respects active find', async () => {
+  const aborted: string[] = [];
+  const gates = new Map<string, ReturnType<typeof deferred>>();
+  const factory: SessionFactory = async (_repo, commit, signal) => {
+    const gate = deferred();
+    gates.set(commit, gate);
+    signal.addEventListener('abort', () => {
+      aborted.push(commit);
+      gate.reject(new Error('aborted'));
+    }, { once: true });
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), gate.promise, signal);
+  };
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    defs.warm('/repo', [revA, revB]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    // Switch to revC before revA finishes: revA is aborted, revB never even starts.
+    defs.warm('/repo', [revC]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(aborted, [revA]);
+    assert.equal(gates.has(revB), false);
+    assert.equal(defs.status('/repo', [revC])[0].status, 'preparing');
+
+    // Promote revC to user find(); cancelWarm must NOT abort it.
+    const lookup = defs.find('/repo', { revision: revC, path: 'src/Main.kt' }, { line: 0, character: 0 }, 'fun main() {}');
+    defs.cancelWarm('/repo');
+    assert.deepEqual(aborted, [revA]);
+    gates.get(revC)!.resolve();
+    const targets = await lookup;
+    assert.equal(targets.length, 1);
+  } finally {
+    await defs.close();
+  }
+});
+
+test('failed warm reports error status and recovers on retry', async () => {
+  let attempt = 0;
+  const factory: SessionFactory = async (_repo, commit, signal) => {
+    attempt++;
+    if (attempt === 1) throw new Error('Gradle daemon failed');
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal);
+  };
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    defs.warm('/repo', [revA]);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const failed = defs.status('/repo', [revA]);
+    assert.equal(failed[0].status, 'error');
+    assert.match(failed[0].detail ?? '', /Gradle daemon failed/);
+
+    // Retry via warm().
+    defs.warm('/repo', [revA]);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.deepEqual(defs.status('/repo', [revA]), [{ revision: revA, status: 'ready' }]);
+  } finally {
+    await defs.close();
+  }
+});

@@ -3,21 +3,39 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { DefinitionPort } from '../application/service.ts';
+import type { AnalysisState, DefinitionPort } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
 import { git } from './git.ts';
 import { RpcClient } from './rpc.ts';
 
-type Session = {
+export type Session = {
   root: string;
-  client: RpcClient;
+  client: Pick<RpcClient, 'alive' | 'notify' | 'request'>;
   opened: Set<string>;
   ready(): Promise<void>;
   dispose(): Promise<void>;
 };
 
-type Entry = { session: Promise<Session>; users: number };
+export type SessionFactory = (
+  repo: string,
+  commit: string,
+  signal: AbortSignal,
+  onProgress: (detail: string) => void,
+) => Promise<Session>;
+
+type EntryStatus = 'queued' | 'preparing' | 'ready' | 'error';
+
+type Entry = {
+  repo: string;
+  revision: string;
+  session: Promise<Session>;
+  users: number;
+  warm: boolean;
+  controller: AbortController;
+  status: EntryStatus;
+  detail: string;
+};
 type ImportPhase = 'IN_PROGRESS' | 'FINISHED' | 'FAILED' | 'CANCELLED';
 
 const bundled = fileURLToPath(new URL('../../.local/kotlin-lsp/bin/intellij-server', import.meta.url));
@@ -33,7 +51,13 @@ async function androidSdk() {
   }
 }
 
-async function createSession(repo: string, commit: string, signal: AbortSignal): Promise<Session> {
+async function createSession(
+  repo: string,
+  commit: string,
+  signal: AbortSignal,
+  onProgress: (detail: string) => void,
+): Promise<Session> {
+  onProgress('一時 worktree を準備中…');
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'ktdif-')));
   let client: RpcClient | undefined;
   const closeClient = () => { void client?.close(); };
@@ -55,9 +79,13 @@ async function createSession(repo: string, commit: string, signal: AbortSignal):
     const progress = new Set<string>();
     const command = await executable();
     signal.throwIfAborted();
+    onProgress('Kotlin LSP を起動中…');
     const connection = new RpcClient(command,
       ['--stdio', '--system-path=' + join(directory, 'system'), '--data-sharing=none'], root, env, (method, params) => {
-        if (method === 'intellij/workspaceImportState') phase = params?.phase;
+        if (method === 'intellij/workspaceImportState') {
+          phase = params?.phase;
+          if (phase === 'IN_PROGRESS') onProgress('Gradle プロジェクトを取り込み中…');
+        }
         if (method === 'intellij/importLog') {
           lastActivity = Date.now();
           if (params?.failed) failure = params.message || 'Gradle project import failed.';
@@ -65,8 +93,13 @@ async function createSession(repo: string, commit: string, signal: AbortSignal):
         }
         if (method === '$/progress') {
           lastActivity = Date.now();
-          if (params?.value?.kind === 'begin') progress.add(String(params.token));
-          if (params?.value?.kind === 'end') progress.delete(String(params.token));
+          const value = params?.value;
+          if (value?.kind === 'begin') progress.add(String(params.token));
+          if (value?.kind === 'end') progress.delete(String(params.token));
+          if (value?.kind === 'begin' || value?.kind === 'report') {
+            const label = [value.title, value.message].filter(Boolean).join(': ');
+            if (label) onProgress(label);
+          }
         }
         if (process.env.KTDIF_LSP_TRACE && /import|progress|logMessage/i.test(method)) {
           process.stderr.write(method + ' ' + JSON.stringify(params) + '\n');
@@ -155,36 +188,147 @@ export class KotlinDefinitions implements DefinitionPort {
   private shutdown = new AbortController();
   private retired = new Set<Promise<void>>();
   private preparation = Promise.resolve();
+  private startSession: SessionFactory;
 
-  private prepare(repo: string, revision: string) {
+  constructor(startSession: SessionFactory = createSession) {
+    this.startSession = startSession;
+  }
+
+  private key(repo: string, revision: string) {
+    return JSON.stringify([repo, revision]);
+  }
+
+  private prepare(entry: Entry): Promise<Session> {
+    const combinedSignal = AbortSignal.any([this.shutdown.signal, entry.controller.signal]);
     // Reuse both diff sides while avoiding two simultaneous cold Gradle imports.
     const result = this.preparation.then(async () => {
       if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
-      const session = await createSession(repo, revision, this.shutdown.signal);
+      if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+      entry.status = 'preparing';
+      entry.detail = 'Gradle / Kotlin LSP を準備中…';
+      const session = await this.startSession(entry.repo, entry.revision, combinedSignal, detail => {
+        if (entry.status === 'preparing') entry.detail = detail;
+      });
       try {
         await session.ready();
+        if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+        entry.status = 'ready';
+        entry.detail = '';
         return session;
       } catch (error) {
         await session.dispose();
         throw error;
       }
+    }).catch(error => {
+      const entryKey = this.key(entry.repo, entry.revision);
+      if (combinedSignal.aborted) {
+        if (this.entries.get(entryKey) === entry) this.entries.delete(entryKey);
+      } else {
+        entry.status = 'error';
+        entry.detail = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
     });
+    // Prevent unhandled rejections for background warm entries.
+    result.catch(() => {});
     this.preparation = result.then(() => undefined, () => undefined);
     return result;
   }
 
+  private evictOne(keepKeys?: Set<string>): boolean {
+    const idle = [...this.entries].filter(([key, value]) => value.users === 0 && !keepKeys?.has(key));
+    const candidate = idle.find(([, value]) => value.status === 'error') ?? idle[0];
+    if (!candidate) return false;
+    const [key, entry] = candidate;
+    this.entries.delete(key);
+    entry.controller.abort();
+    this.retire(entry);
+    return true;
+  }
+
+  private createEntry(repo: string, revision: string, warm: boolean): Entry {
+    const entry: Entry = {
+      repo,
+      revision,
+      session: Promise.resolve(undefined as unknown as Session),
+      users: 0,
+      warm,
+      controller: new AbortController(),
+      status: 'queued',
+      detail: '解析の順番を待機中…',
+    };
+    entry.session = this.prepare(entry);
+    return entry;
+  }
+
+  warm(repo: string, revisions: string[]) {
+    if (this.shutdown.signal.aborted || !revisions.length) return;
+    const targets = revisions.slice(0, 2);
+    const wantedKeys = new Set(targets.map(rev => this.key(repo, rev)));
+
+    // Abort stale background-only preparations so rapid PR/commit switches stay responsive.
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.warm && entry.users === 0 && (entry.status === 'queued' || entry.status === 'preparing') && !wantedKeys.has(key)) {
+        this.entries.delete(key);
+        entry.controller.abort();
+        this.retire(entry);
+      }
+    }
+
+    for (const revision of targets) {
+      const key = this.key(repo, revision);
+      const existing = this.entries.get(key);
+      if (existing) {
+        if (existing.status === 'error' && existing.users === 0) {
+          this.entries.delete(key);
+        } else {
+          this.entries.delete(key);
+          this.entries.set(key, existing);
+          continue;
+        }
+      }
+      if (this.entries.size >= 2 && !this.evictOne(wantedKeys)) break;
+      const entry = this.createEntry(repo, revision, true);
+      this.entries.set(key, entry);
+    }
+  }
+
+  cancelWarm(repo?: string) {
+    for (const [key, entry] of [...this.entries]) {
+      if ((!repo || entry.repo === repo) && entry.warm && entry.users === 0 &&
+          (entry.status === 'queued' || entry.status === 'preparing')) {
+        this.entries.delete(key);
+        entry.controller.abort();
+        this.retire(entry);
+      }
+    }
+  }
+
+  status(repo: string, revisions: string[]): AnalysisState[] {
+    return revisions.map(revision => {
+      const entry = this.entries.get(this.key(repo, revision));
+      if (!entry) return { revision, status: 'idle' };
+      return entry.detail
+        ? { revision, status: entry.status, detail: entry.detail }
+        : { revision, status: entry.status };
+    });
+  }
+
   async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
     if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
-    const key = JSON.stringify([repo, source.revision]);
+    const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
+    if (entry && entry.status === 'error' && entry.users === 0) {
+      this.entries.delete(key);
+      entry = undefined;
+    }
     if (!entry) {
-      if (this.entries.size >= 2) {
-        const idle = [...this.entries].find(([, value]) => value.users === 0);
-        if (!idle) throw new ReviewError('Two revisions are already being analyzed. Try again shortly.', 503);
-        this.entries.delete(idle[0]);
-        this.retire(idle[1]);
+      if (this.entries.size >= 2 && !this.evictOne()) {
+        throw new ReviewError('Two revisions are already being analyzed. Try again shortly.', 503);
       }
-      entry = { session: this.prepare(repo, source.revision), users: 0 };
+      entry = this.createEntry(repo, source.revision, false);
+    } else {
+      entry.warm = false;
     }
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -205,7 +349,7 @@ export class KotlinDefinitions implements DefinitionPort {
       const targets = locations.map(location => targetFromLocation(session!.root, source.revision, location));
       return targets.filter(target => target !== null);
     } catch (error) {
-      if (!session?.client.alive && this.entries.get(key) === entry) {
+      if (session && !session.client.alive && this.entries.get(key) === entry) {
         this.entries.delete(key);
         this.retire(entry);
       }
@@ -225,7 +369,10 @@ export class KotlinDefinitions implements DefinitionPort {
 
   async close() {
     this.shutdown.abort(new ReviewError('Kotlin analysis is shutting down.', 503));
-    for (const entry of this.entries.values()) this.retire(entry);
+    for (const entry of this.entries.values()) {
+      entry.controller.abort();
+      this.retire(entry);
+    }
     this.entries.clear();
     await Promise.all(this.retired);
   }

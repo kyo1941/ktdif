@@ -127,6 +127,19 @@ export function createReviewServer(service: ReturnType<typeof review>) {
           revision: string(input.revision, 'commit'),
           path: string(input.path, 'file path'),
         }, input.position);
+      } else if (request.method === 'POST' && url.pathname === '/api/warm') {
+        const input = await body(request);
+        if (!Array.isArray(input.revisions)) throw new ReviewError('Expected an array of revisions.');
+        const revisions = input.revisions.map(rev => string(rev, 'commit'));
+        result = { states: service.warm(root, revisions) };
+      } else if (request.method === 'POST' && url.pathname === '/api/warm/cancel') {
+        await body(request);
+        service.cancelWarm(root);
+        result = { ok: true };
+      } else if (request.method === 'GET' && url.pathname === '/api/analysis') {
+        const raw = query.get('revisions') ?? '';
+        const revisions = raw ? raw.split(',').filter(Boolean).map(rev => string(rev, 'commit')) : [];
+        result = { states: service.analysisStatus(root, revisions) };
       } else {
         throw new ReviewError('Page not found.', 404);
       }
