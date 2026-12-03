@@ -2,7 +2,13 @@ import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
 import { requirePath, requirePosition, requireRevision, ReviewError } from './review.ts';
 import type { Position, Revision, Target } from './review.ts';
 
-export type Change = { status: string; before: string | null; after: string | null };
+export type Change = {
+  status: string;
+  before: string | null;
+  after: string | null;
+  additions: number | null;
+  deletions: number | null;
+};
 export type CommitEntry = {
   revision: string;
   parents: string[];
@@ -11,15 +17,28 @@ export type CommitEntry = {
   subject: string;
 };
 
-export type GitRef = { id: string; name: string; kind: 'local' | 'remote' | 'tag' };
+export type GitRef = { id: string; name: string; kind: 'local' | 'remote' | 'tag'; current?: boolean };
 
 export type Commit = CommitEntry & { parent: string | null; files: Change[] };
 
+export type RepoDefaults = { currentRef: string | null; defaultBase: string | null };
+
+export type Comparison = {
+  base: { ref: string; revision: string };
+  head: { ref: string; revision: string };
+  mergeBase: string;
+  commits: CommitEntry[];
+  moreCommits: boolean;
+  files: Change[];
+};
+
 export interface RepositoryPort {
   open(root: string): Promise<string>;
+  defaults(root: string): Promise<RepoDefaults>;
   refs(root: string): Promise<GitRef[]>;
   commits(root: string, offset: number, ref?: string): Promise<{ entries: CommitEntry[]; more: boolean }>;
   commit(root: string, ref: string): Promise<Commit>;
+  compare(root: string, base: string, head: string): Promise<Comparison>;
   blob(root: string, revision: string, path: string): Promise<Buffer>;
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
 }
@@ -34,12 +53,37 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return { ...source, text };
   }
 
+  async function fileDiff(root: string, oldSource: Revision | null, newSource: Revision | null) {
+    if (!oldSource && !newSource) throw new ReviewError('Specify at least one file revision.');
+    const validatedOld = oldSource ? { revision: requireRevision(oldSource.revision), path: requirePath(oldSource.path) } : null;
+    const validatedNew = newSource ? { revision: requireRevision(newSource.revision), path: requirePath(newSource.path) } : null;
+    const [left, right] = await Promise.all([
+      validatedOld ? file(root, validatedOld) : null,
+      validatedNew ? file(root, validatedNew) : null,
+    ]);
+    let hunks = [];
+    const binary = left?.text === null || right?.text === null;
+    if (!binary) {
+      if (left && right) {
+        hunks = parseHunks(await repository.diff(root, left.revision, left.path, right.revision, right.path));
+      } else if (left) {
+        hunks = oneSided(left.text!, 'left');
+      } else if (right) {
+        hunks = oneSided(right.text!, 'right');
+      }
+    }
+    return { left: validatedOld, right: validatedNew, binary, hunks };
+  }
+
   return {
     open: repository.open,
+    defaults: repository.defaults,
     refs: repository.refs,
     commits: repository.commits,
     commit: repository.commit,
+    compare: repository.compare,
     file,
+    fileDiff,
     async diff(root: string, commitId: string, index: number) {
       const commit = await repository.commit(root, requireRevision(commitId));
       const change = commit.files[index];
@@ -47,22 +91,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
 
       const oldSource = commit.parent && change.before ? { revision: commit.parent, path: change.before } : null;
       const newSource = change.after ? { revision: commit.revision, path: change.after } : null;
-      const [left, right] = await Promise.all([
-        oldSource ? file(root, oldSource) : null,
-        newSource ? file(root, newSource) : null,
-      ]);
-      let hunks = [];
-      const binary = left?.text === null || right?.text === null;
-      if (!binary) {
-        if (left && right) {
-          hunks = parseHunks(await repository.diff(root, left.revision, left.path, right.revision, right.path));
-        } else if (left) {
-          hunks = oneSided(left.text!, 'left');
-        } else if (right) {
-          hunks = oneSided(right.text!, 'right');
-        }
-      }
-      return { left: oldSource, right: newSource, binary, hunks };
+      return fileDiff(root, oldSource, newSource);
     },
     async definition(root: string, source: Revision, input: unknown) {
       if (!source.path.endsWith('.kt') && !source.path.endsWith('.kts')) {

@@ -9,6 +9,7 @@ import { browseDirectories } from '../infrastructure/directories.ts';
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/diff-view.js', ['diff-view.js', 'text/javascript; charset=utf-8']],
   ['/repository-picker.js', ['repository-picker.js', 'text/javascript; charset=utf-8']],
   ['/resize.js', ['resize.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -88,7 +89,8 @@ export function createReviewServer(service: ReturnType<typeof review>) {
         const root = await service.open(string(input.path, 'repository path'));
         const id = [...repositories].find(([, path]) => path === root)?.[0] ?? randomUUID();
         repositories.set(id, root);
-        json(response, 200, { id, root });
+        const defaults = await service.defaults(root);
+        json(response, 200, { id, root, ...defaults });
         return;
       }
       const root = repositories.get(query.get('repo') ?? '');
@@ -101,8 +103,22 @@ export function createReviewServer(service: ReturnType<typeof review>) {
         result = await service.commits(root, integer(query.get('offset') ?? '0', 'history offset'), query.get('ref') || undefined);
       } else if (request.method === 'GET' && url.pathname === '/api/commit') {
         result = await service.commit(root, string(query.get('ref'), 'commit'));
+      } else if (request.method === 'GET' && url.pathname === '/api/compare') {
+        result = await service.compare(root, string(query.get('base'), 'base ref'), string(query.get('head'), 'head ref'));
       } else if (request.method === 'GET' && url.pathname === '/api/diff') {
         result = await service.diff(root, string(query.get('revision'), 'commit'), integer(query.get('index'), 'file index'));
+      } else if (request.method === 'GET' && url.pathname === '/api/file-diff') {
+        const leftRevision = query.get('leftRevision');
+        const leftPath = query.get('leftPath');
+        const rightRevision = query.get('rightRevision');
+        const rightPath = query.get('rightPath');
+        const left = leftRevision || leftPath
+          ? { revision: string(leftRevision, 'left commit'), path: string(leftPath, 'left path') }
+          : null;
+        const right = rightRevision || rightPath
+          ? { revision: string(rightRevision, 'right commit'), path: string(rightPath, 'right path') }
+          : null;
+        result = await service.fileDiff(root, left, right);
       } else if (request.method === 'GET' && url.pathname === '/api/file') {
         result = await service.file(root, { revision: string(query.get('revision'), 'commit'), path: string(query.get('path'), 'file path') });
       } else if (request.method === 'POST' && url.pathname === '/api/definition') {

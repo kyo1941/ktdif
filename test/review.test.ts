@@ -54,7 +54,7 @@ test('diff sides retain their commit, path, and line through a rename', async ()
     const filtered = await app.commits(root, 0, 'refs/heads/old-review');
     assert.deepEqual(filtered.entries.map(entry => entry.revision), [parent]);
     const snapshot = await app.commit(root, revision);
-    assert.deepEqual(snapshot.files, [{ status: 'R', before, after }]);
+    assert.deepEqual(snapshot.files, [{ status: 'R', before, after, additions: 1, deletions: 1 }]);
 
     const diff = await app.diff(root, revision, 0);
     assert.deepEqual(diff.left, { revision: parent, path: before });
@@ -75,6 +75,64 @@ test('diff sides retain their commit, path, and line through a rename', async ()
     assert.equal(added.left, null);
     assert.deepEqual(added.right, { revision: parent, path: before });
     assert.equal(added.hunks[0].rows[4].right?.text, 'fun greeting() = oldName()');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('PR comparison uses merge-base for three-dot diff, commits, stats, and defaults', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-compare-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(subject: string) {
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString().trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/Base.kt'), 'package demo\nfun base() = 1\n');
+    await writeFile(join(root, 'src/Feature.kt'), 'package demo\nfun feat() = "v1"\n');
+    const mergeBase = await commit('Base commit');
+
+    await run('checkout', '-qb', 'feature/pr-view');
+    await writeFile(join(root, 'src/Feature.kt'), 'package demo\nfun feat() = "v2"\nfun extra() = true\n');
+    const prCommit1 = await commit('Update feature');
+    await writeFile(join(root, 'src/Added.kt'), 'package demo\nval added = 42\n');
+    const prCommit2 = await commit('Add file');
+
+    // Advance main independently after branching; three-dot diff must ignore this change.
+    await run('checkout', '-q', 'main');
+    await writeFile(join(root, 'src/Base.kt'), 'package demo\nfun base() = 2\n');
+    await commit('Advance main');
+
+    await run('checkout', '-q', 'feature/pr-view');
+
+    const app = review(repository, { async find() { return []; } });
+    const defaults = await app.defaults(root);
+    assert.equal(defaults.defaultBase, 'refs/heads/main');
+    assert.equal(defaults.currentRef, 'refs/heads/feature/pr-view');
+
+    const comparison = await app.compare(root, 'refs/heads/main', 'refs/heads/feature/pr-view');
+    assert.equal(comparison.mergeBase, mergeBase);
+    assert.equal(comparison.head.revision, prCommit2);
+    assert.deepEqual(comparison.commits.map(c => c.revision), [prCommit2, prCommit1]);
+    assert.deepEqual(comparison.files, [
+      { status: 'A', before: null, after: 'src/Added.kt', additions: 2, deletions: 0 },
+      { status: 'M', before: 'src/Feature.kt', after: 'src/Feature.kt', additions: 2, deletions: 1 },
+    ]);
+
+    const fileDiff = await app.fileDiff(
+      root,
+      { revision: comparison.mergeBase, path: 'src/Feature.kt' },
+      { revision: comparison.head.revision, path: 'src/Feature.kt' },
+    );
+    assert.equal(fileDiff.left?.revision, mergeBase);
+    assert.equal(fileDiff.right?.revision, prCommit2);
+    assert.equal(fileDiff.binary, false);
+    assert.ok(fileDiff.hunks.length > 0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

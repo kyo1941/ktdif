@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { requirePath, requireRevision, ReviewError } from '../application/review.ts';
 
-import type { Change, CommitEntry, GitRef } from '../application/service.ts';
+import type { Change, CommitEntry, Comparison, GitRef, RepoDefaults } from '../application/service.ts';
 
 const exec = promisify(execFile);
 
@@ -47,16 +47,55 @@ function parseLog(text: string): CommitEntry[] {
   return commits;
 }
 
+async function symbolicRef(root: string, name: string): Promise<string | null> {
+  try {
+    return (await gitText(root, 'symbolic-ref', '-q', name)).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function listRefs(root: string): Promise<GitRef[]> {
-  const text = await gitText(root, 'for-each-ref', '--format=%(refname)%09%(symref)',
-    'refs/heads', 'refs/remotes', 'refs/tags');
+  const [text, current] = await Promise.all([
+    gitText(root, 'for-each-ref', '--format=%(refname)%09%(symref)', 'refs/heads', 'refs/remotes', 'refs/tags'),
+    symbolicRef(root, 'HEAD'),
+  ]);
   const kinds = { heads: 'local', remotes: 'remote', tags: 'tag' } as const;
   return text.split('\n').filter(Boolean).flatMap(line => {
     const [id, symbolic] = line.split('\t');
     const [, namespace, ...name] = id.split('/');
     if (symbolic || !(namespace in kinds)) return [];
-    return [{ id, name: name.join('/'), kind: kinds[namespace as keyof typeof kinds] }];
+    const entry: GitRef = { id, name: name.join('/'), kind: kinds[namespace as keyof typeof kinds] };
+    if (id === current) entry.current = true;
+    return [entry];
   });
+}
+
+export async function repoDefaults(root: string): Promise<RepoDefaults> {
+  const [refs, currentRef, originHead] = await Promise.all([
+    listRefs(root),
+    symbolicRef(root, 'HEAD'),
+    symbolicRef(root, 'refs/remotes/origin/HEAD'),
+  ]);
+  const ids = new Set(refs.map(ref => ref.id));
+  const candidates: string[] = [];
+  if (originHead?.startsWith('refs/remotes/origin/')) {
+    const shortName = originHead.slice('refs/remotes/origin/'.length);
+    candidates.push('refs/heads/' + shortName, originHead);
+  }
+  candidates.push(
+    'refs/heads/main',
+    'refs/heads/master',
+    'refs/heads/develop',
+    'refs/remotes/origin/main',
+    'refs/remotes/origin/master',
+  );
+  const defaultBase =
+    candidates.find(id => ids.has(id)) ??
+    refs.find(ref => ref.kind === 'local')?.id ??
+    refs[0]?.id ??
+    null;
+  return { currentRef: currentRef && ids.has(currentRef) ? currentRef : null, defaultBase };
 }
 
 export async function listCommits(root: string, offset: number, ref?: string) {
@@ -70,7 +109,7 @@ export async function listCommits(root: string, offset: number, ref?: string) {
   return { entries: entries.slice(0, 40), more: entries.length > 40 };
 }
 
-export async function getCommit(root: string, ref: string) {
+async function resolveCommit(root: string, ref: string): Promise<string> {
   if (!ref || ref.length > 250 || ref.includes('\0')) throw new ReviewError('Enter a commit, branch, or tag.');
   let revision: string;
   try {
@@ -78,29 +117,115 @@ export async function getCommit(root: string, ref: string) {
   } catch {
     throw new ReviewError('Commit or ref not found.', 404);
   }
-  requireRevision(revision);
-  const [entry] = parseLog(await gitText(root, 'log', '-1', '-z', '--format=' + logFormat, revision));
-  const [parent] = entry.parents;
-  const args = ['--name-status', '-z', '--find-renames', '--no-ext-diff'];
-  const output = parent
-    ? await gitText(root, 'diff', ...args, parent, revision, '--')
-    : await gitText(root, 'diff-tree', ...args, '--root', '--no-commit-id', '-r', revision, '--');
-  return { ...entry, parent: parent ?? null, files: parseChanges(output) };
+  return requireRevision(revision);
 }
 
-function parseChanges(output: string): Change[] {
+function parseNumstat(output: string) {
+  const stats = new Map<string, { additions: number | null; deletions: number | null }>();
+  const fields = output.split('\0');
+  for (let index = 0; index < fields.length - 1;) {
+    const entry = fields[index++];
+    if (!entry) continue;
+    const firstTab = entry.indexOf('\t');
+    const secondTab = entry.indexOf('\t', firstTab + 1);
+    if (firstTab < 0 || secondTab < 0) continue;
+    const add = entry.slice(0, firstTab);
+    const del = entry.slice(firstTab + 1, secondTab);
+    const path = entry.slice(secondTab + 1);
+    const value = {
+      additions: add === '-' ? null : Number(add),
+      deletions: del === '-' ? null : Number(del),
+    };
+    if (path === '') {
+      const before = fields[index++];
+      const after = fields[index++];
+      stats.set(before + '\0' + after, value);
+    } else {
+      stats.set(path, value);
+    }
+  }
+  return stats;
+}
+
+function parseChanges(output: string, stats: Map<string, { additions: number | null; deletions: number | null }>): Change[] {
   const fields = output.split('\0');
   const changes: Change[] = [];
   for (let index = 0; index < fields.length - 1;) {
     const status = fields[index++][0];
     const path = fields[index++];
     if (status === 'R' || status === 'C') {
-      changes.push({ status, before: path, after: fields[index++] });
+      const after = fields[index++];
+      const stat = stats.get(path + '\0' + after);
+      changes.push({ status, before: path, after, additions: stat?.additions ?? null, deletions: stat?.deletions ?? null });
     } else {
-      changes.push({ status, before: status === 'A' ? null : path, after: status === 'D' ? null : path });
+      const stat = stats.get(path);
+      changes.push({
+        status,
+        before: status === 'A' ? null : path,
+        after: status === 'D' ? null : path,
+        additions: stat?.additions ?? null,
+        deletions: stat?.deletions ?? null,
+      });
     }
   }
   return changes;
+}
+
+async function listChanges(root: string, parent: string | null, revision: string): Promise<Change[]> {
+  const common = ['-z', '--find-renames', '--no-ext-diff'];
+  const [nameStatus, numstat] = parent
+    ? await Promise.all([
+      gitText(root, 'diff', '--name-status', ...common, parent, revision, '--'),
+      gitText(root, 'diff', '--numstat', ...common, parent, revision, '--'),
+    ])
+    : await Promise.all([
+      gitText(root, 'diff-tree', '--name-status', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
+      gitText(root, 'diff-tree', '--numstat', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
+    ]);
+  return parseChanges(nameStatus, parseNumstat(numstat));
+}
+
+export async function getCommit(root: string, ref: string) {
+  const revision = await resolveCommit(root, ref);
+  const [entry] = parseLog(await gitText(root, 'log', '-1', '-z', '--format=' + logFormat, revision));
+  const [parent] = entry.parents;
+  return { ...entry, parent: parent ?? null, files: await listChanges(root, parent ?? null, revision) };
+}
+
+export async function compareRefs(root: string, base: string, head: string): Promise<Comparison> {
+  const [baseRevision, headRevision] = await Promise.all([
+    resolveCommit(root, base),
+    resolveCommit(root, head),
+  ]);
+  let mergeBase: string;
+  try {
+    mergeBase = requireRevision((await gitText(root, 'merge-base', '--', baseRevision, headRevision)).trim());
+  } catch {
+    throw new ReviewError('比較元と比較先に共通の祖先が見つかりません。', 422);
+  }
+  if (mergeBase === headRevision) {
+    return {
+      base: { ref: base, revision: baseRevision },
+      head: { ref: head, revision: headRevision },
+      mergeBase,
+      commits: [],
+      moreCommits: false,
+      files: [],
+    };
+  }
+  const [files, logText] = await Promise.all([
+    listChanges(root, mergeBase, headRevision),
+    gitText(root, 'log', '--date-order', '-z', '--format=' + logFormat, '--max-count=201', mergeBase + '..' + headRevision, '--'),
+  ]);
+  const commits = parseLog(logText);
+  return {
+    base: { ref: base, revision: baseRevision },
+    head: { ref: head, revision: headRevision },
+    mergeBase,
+    commits: commits.slice(0, 200),
+    moreCommits: commits.length > 200,
+    files,
+  };
 }
 
 export async function readBlob(root: string, revision: string, path: string): Promise<Buffer> {
