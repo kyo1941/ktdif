@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { rememberRepository } from '../public/repository-picker.js';
+import { rememberRepository } from '../web/src/lib/storage.ts';
 import { browseDirectories } from '../src/infrastructure/directories.ts';
 
 test('folder picker lists ordinary folders and recognizes Git roots and linked worktrees', async () => {

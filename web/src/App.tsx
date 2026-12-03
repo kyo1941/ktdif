@@ -1,0 +1,836 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api';
+import type {
+  Change,
+  CommitDetail,
+  CommitEntry,
+  Comparison,
+  DiffLayout,
+  GitRef,
+  PrTab,
+  RepoSession,
+  ReviewMode,
+  SourcePosition,
+  SourceRevision,
+} from './api';
+import { DefinitionInspector } from './components/DefinitionInspector';
+import type { InspectorEntry, InspectorPending } from './components/DefinitionInspector';
+import { DiffStream } from './components/DiffStream';
+import { EmptyState } from './components/EmptyState';
+import type { DiffCacheEntry } from './components/FileCard';
+import { PrCommitsView } from './components/PrCommitsView';
+import { PrHeader } from './components/PrHeader';
+import { RepositoryPicker } from './components/RepositoryPicker';
+import { Sidebar } from './components/Sidebar';
+import { Topbar } from './components/Topbar';
+import { useAnalysis } from './hooks/useAnalysis';
+import { usePaneSizes } from './hooks/usePaneSizes';
+import { useTheme } from './hooks/useTheme';
+import { kotlinPath } from './lib/diff';
+import {
+  loadDiffLayout,
+  loadLastReview,
+  loadViewedFiles,
+  recentRepositories,
+  rememberRepository,
+  saveDiffLayout,
+  saveLastReview,
+  saveViewedFiles,
+} from './lib/storage';
+import type { SavedReviewState } from './lib/storage';
+
+interface ToastState {
+  message: string;
+  error: boolean;
+}
+
+export function App() {
+  const { theme, setTheme } = useTheme();
+
+  const [repo, setRepo] = useState<RepoSession | null>(null);
+  const [refs, setRefs] = useState<GitRef[]>([]);
+  const [recentPaths, setRecentPaths] = useState<string[]>(() => recentRepositories());
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  const [mode, setMode] = useState<ReviewMode>('pr');
+  const [prTab, setPrTab] = useState<PrTab>('files');
+  const [layout, setLayoutState] = useState<DiffLayout>(() => loadDiffLayout());
+
+  const [baseRef, setBaseRef] = useState('');
+  const [headRef, setHeadRef] = useState('');
+  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [prCommit, setPrCommit] = useState<CommitDetail | null>(null);
+
+  const [historyRef, setHistoryRef] = useState('');
+  const [history, setHistory] = useState<CommitEntry[]>([]);
+  const [moreHistory, setMoreHistory] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [commit, setCommit] = useState<CommitDetail | null>(null);
+
+  const [fileFilter, setFileFilter] = useState('');
+  const [activeFileIndex, setActiveFileIndex] = useState<number | null>(null);
+  const [collapsedFiles, setCollapsedFiles] = useState<Set<number>>(() => new Set());
+  const [viewedFiles, setViewedFiles] = useState<Set<string>>(() => new Set());
+  const [diffCache, setDiffCache] = useState<Record<number, DiffCacheEntry>>({});
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorLoading, setInspectorLoading] = useState(false);
+  const [inspectorPending, setInspectorPending] = useState<InspectorPending | null>(null);
+  const [inspectorEntries, setInspectorEntries] = useState<InspectorEntry[]>([]);
+  const [inspectorIndex, setInspectorIndex] = useState(-1);
+
+  const [toast, setToast] = useState<ToastState>({ message: '', error: false });
+
+  const workspaceRef = useRef<HTMLElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const mainPaneRef = useRef<HTMLElement | null>(null);
+  const cardNodesRef = useRef<Map<number, HTMLElement>>(new Map());
+
+  const repoReqRef = useRef(0);
+  const reviewReqRef = useRef(0);
+  const historyReqRef = useRef(0);
+  const inspectorReqRef = useRef(0);
+  const inspectorTimerRef = useRef<number | null>(null);
+  const diffLoadingRef = useRef<Set<number>>(new Set());
+  const historyLoadingRef = useRef(false);
+  const inspectorStateRef = useRef({ open: false, entries: inspectorEntries, index: inspectorIndex });
+  inspectorStateRef.current = { open: inspectorOpen, entries: inspectorEntries, index: inspectorIndex };
+
+  const activeSet = useMemo(() => {
+    if (mode === 'pr') {
+      if (prCommit) {
+        return {
+          scopeKey: `commit:${prCommit.revision}`,
+          leftRevision: prCommit.parent,
+          rightRevision: prCommit.revision,
+          files: prCommit.files,
+        };
+      }
+      if (comparison) {
+        return {
+          scopeKey: `pr:${comparison.mergeBase}..${comparison.head.revision}`,
+          leftRevision: comparison.mergeBase,
+          rightRevision: comparison.head.revision,
+          files: comparison.files,
+        };
+      }
+      return { scopeKey: '', leftRevision: null as string | null, rightRevision: null as string | null, files: [] as Change[] };
+    }
+    if (commit) {
+      return {
+        scopeKey: `commit:${commit.revision}`,
+        leftRevision: commit.parent,
+        rightRevision: commit.revision,
+        files: commit.files,
+      };
+    }
+    return { scopeKey: '', leftRevision: null as string | null, rightRevision: null as string | null, files: [] as Change[] };
+  }, [commit, comparison, mode, prCommit]);
+
+  const analysis = useAnalysis(repo?.id ?? null, activeSet.leftRevision, activeSet.rightRevision, activeSet.files);
+  const panes = usePaneSizes(workspaceRef, sidebarRef, Boolean(repo && sidebarOpen), Boolean(repo && inspectorOpen));
+
+  const showStatus = useCallback((message = '', error = false) => {
+    setToast({ message, error });
+  }, []);
+
+  const clearInspectorTimer = useCallback(() => {
+    if (inspectorTimerRef.current !== null) {
+      window.clearTimeout(inspectorTimerRef.current);
+      inspectorTimerRef.current = null;
+    }
+  }, []);
+
+  const stopInspectorLoading = useCallback(() => {
+    clearInspectorTimer();
+    setInspectorLoading(false);
+    setInspectorPending(null);
+    const { open, entries, index } = inspectorStateRef.current;
+    if (open && !entries[index]) {
+      setInspectorOpen(false);
+    }
+  }, [clearInspectorTimer]);
+
+  const resetScope = useCallback((repoRoot: string, scopeKey: string, files: Change[]) => {
+    diffLoadingRef.current.clear();
+    cardNodesRef.current.clear();
+    setDiffCache({});
+    setActiveFileIndex(files.length ? 0 : null);
+    const viewed = loadViewedFiles(repoRoot, scopeKey);
+    setViewedFiles(viewed);
+    const collapsed = new Set<number>();
+    files.forEach((file, idx) => {
+      if (viewed.has(file.after ?? file.before ?? '')) collapsed.add(idx);
+    });
+    setCollapsedFiles(collapsed);
+    if (mainPaneRef.current) mainPaneRef.current.scrollTop = 0;
+  }, []);
+
+  const loadComparison = useCallback(async (activeRepo: RepoSession, nextBase: string, nextHead: string) => {
+    const req = ++reviewReqRef.current;
+    setBaseRef(nextBase);
+    setHeadRef(nextHead);
+    setPrCommit(null);
+    setPrTab('files');
+    saveLastReview({
+      path: activeRepo.root,
+      mode: 'pr',
+      baseRef: nextBase,
+      headRef: nextHead,
+      historyRef,
+      commit: commit?.revision,
+    });
+    showStatus('PR 差分を読み込み中…');
+    try {
+      const cmp = await api.compare(activeRepo.id, nextBase, nextHead);
+      if (req !== reviewReqRef.current) return;
+      setComparison(cmp);
+      resetScope(activeRepo.root, `pr:${cmp.mergeBase}..${cmp.head.revision}`, cmp.files);
+      showStatus('');
+    } catch (error) {
+      if (req !== reviewReqRef.current) return;
+      setComparison(null);
+      resetScope(activeRepo.root, '', []);
+      showStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [commit?.revision, historyRef, resetScope, showStatus]);
+
+  const openPrCommit = useCallback(async (revision: string) => {
+    if (!repo) return;
+    const req = ++reviewReqRef.current;
+    showStatus('コミットの差分を読み込み中…');
+    try {
+      const detail = await api.getCommit(repo.id, revision);
+      if (req !== reviewReqRef.current) return;
+      setPrCommit(detail);
+      setPrTab('files');
+      resetScope(repo.root, `commit:${detail.revision}`, detail.files);
+      showStatus('');
+    } catch (error) {
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [repo, resetScope, showStatus]);
+
+  const selectStandaloneCommit = useCallback(async (activeRepo: RepoSession, ref: string, currentHistoryRef: string) => {
+    const req = ++reviewReqRef.current;
+    showStatus('コミットを読み込み中…');
+    try {
+      const detail = await api.getCommit(activeRepo.id, ref);
+      if (req !== reviewReqRef.current) return false;
+      setCommit(detail);
+      resetScope(activeRepo.root, `commit:${detail.revision}`, detail.files);
+      saveLastReview({
+        path: activeRepo.root,
+        mode: 'commit',
+        baseRef,
+        headRef,
+        historyRef: currentHistoryRef,
+        commit: detail.revision,
+      });
+      showStatus('');
+      return true;
+    } catch (error) {
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      return false;
+    }
+  }, [baseRef, headRef, resetScope, showStatus]);
+
+  const changeHistory = useCallback(async (activeRepo: RepoSession, nextRef: string, preferredCommit?: string) => {
+    const req = ++historyReqRef.current;
+    const revReq = ++reviewReqRef.current;
+    historyLoadingRef.current = true;
+    setLoadingHistory(true);
+    setHistoryRef(nextRef);
+    setHistory([]);
+    setMoreHistory(false);
+    setCommit(null);
+    resetScope(activeRepo.root, '', []);
+    showStatus('コミットを読み込み中…');
+    try {
+      const { entries, more } = await api.listCommits(activeRepo.id, 0, nextRef || undefined);
+      if (req !== historyReqRef.current || revReq !== reviewReqRef.current) return;
+      setHistory(entries);
+      setMoreHistory(more);
+      historyLoadingRef.current = false;
+      setLoadingHistory(false);
+      if (preferredCommit) {
+        const ok = await selectStandaloneCommit(activeRepo, preferredCommit, nextRef);
+        if (ok || req !== historyReqRef.current) return;
+      }
+      if (entries.length) {
+        await selectStandaloneCommit(activeRepo, nextRef ? entries[0].revision : 'HEAD', nextRef);
+      } else {
+        saveLastReview({
+          path: activeRepo.root,
+          mode: 'commit',
+          baseRef,
+          headRef,
+          historyRef: nextRef,
+        });
+        showStatus('この履歴にはコミットがありません。');
+      }
+    } catch (error) {
+      if (req === historyReqRef.current) {
+        historyLoadingRef.current = false;
+        setLoadingHistory(false);
+        showStatus(error instanceof Error ? error.message : String(error), true);
+      }
+    }
+  }, [baseRef, headRef, resetScope, selectStandaloneCommit, showStatus]);
+
+  const loadMoreHistory = useCallback(async () => {
+    if (!repo || historyLoadingRef.current) return;
+    const req = historyReqRef.current;
+    historyLoadingRef.current = true;
+    setLoadingHistory(true);
+    try {
+      const { entries, more } = await api.listCommits(repo.id, history.length, historyRef || undefined);
+      if (req !== historyReqRef.current) return;
+      setHistory(prev => [...prev, ...entries]);
+      setMoreHistory(more);
+    } catch (error) {
+      if (req === historyReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      if (req === historyReqRef.current) {
+        historyLoadingRef.current = false;
+        setLoadingHistory(false);
+      }
+    }
+  }, [history.length, historyRef, repo, showStatus]);
+
+  const openRepository = useCallback(async (path: string, previous: SavedReviewState = {}) => {
+    const req = ++repoReqRef.current;
+    const opened = await api.openRepository(path);
+    if (req !== repoReqRef.current) return;
+
+    clearInspectorTimer();
+    ++inspectorReqRef.current;
+    setInspectorOpen(false);
+    setInspectorLoading(false);
+    setInspectorPending(null);
+    setInspectorEntries([]);
+    setInspectorIndex(-1);
+    setSidebarOpen(true);
+    setFileFilter('');
+    setComparison(null);
+    setPrCommit(null);
+    setCommit(null);
+    setHistory([]);
+    analysis.resetForRepo();
+
+    setRepo(opened);
+    setRecentPaths(rememberRepository(opened.root));
+
+    const loadedRefs = await api.listRefs(opened.id).catch(() => [] as GitRef[]);
+    if (req !== repoReqRef.current) return;
+    setRefs(loadedRefs);
+
+    const hasRef = (id?: string) => Boolean(id) && loadedRefs.some(r => r.id === id);
+    const defaultBase = hasRef(previous.baseRef) ? previous.baseRef! : (opened.defaultBase ?? loadedRefs[0]?.id ?? '');
+    const defaultHead = hasRef(previous.headRef)
+      ? previous.headRef!
+      : (opened.currentRef ?? loadedRefs.find(r => r.id !== defaultBase)?.id ?? defaultBase);
+    const nextHistoryRef = hasRef(previous.historyRef) ? previous.historyRef! : '';
+
+    setBaseRef(defaultBase);
+    setHeadRef(defaultHead);
+    setHistoryRef(nextHistoryRef);
+
+    const preferredMode: ReviewMode = previous.mode === 'pr' || previous.mode === 'commit'
+      ? previous.mode
+      : (defaultBase && defaultHead && defaultBase !== defaultHead ? 'pr' : 'commit');
+
+    if (preferredMode === 'pr' && defaultBase && defaultHead) {
+      setMode('pr');
+      await loadComparison(opened, defaultBase, defaultHead);
+    } else {
+      setMode('commit');
+      await changeHistory(opened, nextHistoryRef, previous.commit);
+    }
+  }, [analysis, changeHistory, clearInspectorTimer, loadComparison]);
+
+  useEffect(() => {
+    const previous = loadLastReview();
+    const initialPath = typeof previous?.path === 'string' ? previous.path : recentRepositories()[0];
+    if (initialPath) {
+      void openRepository(initialPath, previous ?? {}).catch(error => {
+        showStatus(error instanceof Error ? error.message : String(error), true);
+      });
+    }
+    // Run only once on initial mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const ensureDiff = useCallback((index: number) => {
+    if (!repo) return;
+    const file = activeSet.files[index];
+    if (!file || diffLoadingRef.current.has(index)) return;
+    if (diffCache[index]?.status === 'loaded') return;
+
+    diffLoadingRef.current.add(index);
+    const req = reviewReqRef.current;
+    setDiffCache(prev => ({ ...prev, [index]: { status: 'loading' } }));
+
+    const left = activeSet.leftRevision && file.before
+      ? { revision: activeSet.leftRevision, path: file.before }
+      : null;
+    const right = activeSet.rightRevision && file.after
+      ? { revision: activeSet.rightRevision, path: file.after }
+      : null;
+
+    void api.fileDiff(repo.id, left, right).then(data => {
+      diffLoadingRef.current.delete(index);
+      if (req !== reviewReqRef.current) return;
+      setDiffCache(prev => ({ ...prev, [index]: { status: 'loaded', data } }));
+    }).catch(error => {
+      diffLoadingRef.current.delete(index);
+      if (req !== reviewReqRef.current) return;
+      setDiffCache(prev => ({
+        ...prev,
+        [index]: { status: 'error', error: error instanceof Error ? error.message : String(error) },
+      }));
+    });
+  }, [activeSet.files, activeSet.leftRevision, activeSet.rightRevision, diffCache, repo]);
+
+  const registerCardNode = useCallback((index: number, node: HTMLElement | null) => {
+    if (node) cardNodesRef.current.set(index, node);
+    else cardNodesRef.current.delete(index);
+  }, []);
+
+  const jumpToFile = useCallback((index: number) => {
+    if (mode === 'pr' && prTab !== 'files') setPrTab('files');
+    setCollapsedFiles(prev => {
+      if (!prev.has(index)) return prev;
+      const next = new Set(prev);
+      next.delete(index);
+      return next;
+    });
+    ensureDiff(index);
+    setActiveFileIndex(index);
+    window.requestAnimationFrame(() => {
+      const container = mainPaneRef.current;
+      const card = cardNodesRef.current.get(index);
+      if (!container || !card) return;
+      const containerRect = container.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const top = cardRect.top - containerRect.top + container.scrollTop - 12;
+      container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
+  }, [ensureDiff, mode, prTab]);
+
+  const handleToggleCollapse = useCallback((index: number) => {
+    setCollapsedFiles(prev => {
+      const next = new Set(prev);
+      if (next.has(index)) {
+        next.delete(index);
+        ensureDiff(index);
+      } else {
+        next.add(index);
+      }
+      return next;
+    });
+  }, [ensureDiff]);
+
+  const handleToggleViewed = useCallback((index: number, filePath: string, checked: boolean) => {
+    setViewedFiles(prev => {
+      const next = new Set(prev);
+      if (checked) next.add(filePath);
+      else next.delete(filePath);
+      if (repo) saveViewedFiles(repo.root, activeSet.scopeKey, next);
+      return next;
+    });
+    setCollapsedFiles(prev => {
+      const next = new Set(prev);
+      if (checked) next.add(index);
+      else {
+        next.delete(index);
+        ensureDiff(index);
+      }
+      return next;
+    });
+  }, [activeSet.scopeKey, ensureDiff, repo]);
+
+  const allCollapsed = activeSet.files.length > 0 && collapsedFiles.size >= activeSet.files.length;
+
+  const handleToggleCollapseAll = useCallback(() => {
+    if (allCollapsed) {
+      setCollapsedFiles(new Set());
+      for (let i = 0; i < Math.min(12, activeSet.files.length); i++) ensureDiff(i);
+    } else {
+      setCollapsedFiles(new Set(activeSet.files.map((_, idx) => idx)));
+    }
+  }, [activeSet.files, allCollapsed, ensureDiff]);
+
+  const handleLayoutChange = useCallback((next: DiffLayout) => {
+    saveDiffLayout(next);
+    setLayoutState(next);
+  }, []);
+
+  const handleModeChange = useCallback(async (nextMode: ReviewMode) => {
+    if (!repo || mode === nextMode) return;
+    setMode(nextMode);
+    setFileFilter('');
+    if (nextMode === 'pr') {
+      if (baseRef && headRef) {
+        await loadComparison(repo, baseRef, headRef);
+      } else {
+        resetScope(repo.root, '', []);
+      }
+    } else {
+      await changeHistory(repo, historyRef, commit?.revision);
+    }
+  }, [baseRef, changeHistory, commit?.revision, headRef, historyRef, loadComparison, mode, repo, resetScope]);
+
+  const handleResetPrCommit = useCallback(() => {
+    if (!repo || !comparison) return;
+    setPrCommit(null);
+    setPrTab('files');
+    resetScope(repo.root, `pr:${comparison.mergeBase}..${comparison.head.revision}`, comparison.files);
+  }, [comparison, repo, resetScope]);
+
+  const openDefinition = useCallback(async (
+    source: SourceRevision,
+    position: SourcePosition,
+    meta: { side: 'before' | 'after' | ''; symbol: string },
+  ) => {
+    if (!repo || !kotlinPath(source.path)) return;
+    const req = ++inspectorReqRef.current;
+    clearInspectorTimer();
+    const pending: InspectorPending = {
+      side: meta.side,
+      symbol: meta.symbol,
+      sourceRevision: source.revision,
+    };
+    const isWarm = analysis.states[source.revision]?.status === 'ready';
+    inspectorTimerRef.current = window.setTimeout(() => {
+      inspectorTimerRef.current = null;
+      if (req !== inspectorReqRef.current) return;
+      setInspectorPending(pending);
+      setInspectorLoading(true);
+      setInspectorOpen(true);
+    }, isWarm ? 180 : 120);
+
+    if (!isWarm) {
+      analysis.markRevisionStatus(source.revision, 'preparing', 'Kotlin の定義を解決中…');
+    }
+    analysis.refreshStatusSoon(400);
+
+    try {
+      const targets = await api.findDefinition(repo.id, source, position);
+      analysis.markRevisionStatus(source.revision, 'ready', '');
+      analysis.refreshStatusSoon(0);
+      if (req !== inspectorReqRef.current) return;
+      if (!targets.length) {
+        stopInspectorLoading();
+        showStatus('このリビジョン内で定義を解決できませんでした。');
+        return;
+      }
+      const file = await api.getFile(repo.id, targets[0].revision, targets[0].path);
+      if (req !== inspectorReqRef.current) return;
+      if (file.text === null) throw new Error('定義ファイルをテキストとして表示できません。');
+      const lines = file.text.split(/\r?\n/);
+      clearInspectorTimer();
+      const entry: InspectorEntry = {
+        ...pending,
+        targets,
+        selectedTarget: 0,
+        lines,
+        from: Math.max(0, targets[0].line - 40),
+        to: Math.min(lines.length, targets[0].line + 45),
+        scrollVersion: Date.now(),
+      };
+      setInspectorEntries(prev => [...prev.slice(0, inspectorStateRef.current.index + 1), entry]);
+      setInspectorIndex(inspectorStateRef.current.index + 1);
+      setInspectorLoading(false);
+      setInspectorPending(null);
+      setInspectorOpen(true);
+      showStatus('');
+    } catch (error) {
+      analysis.refreshStatusSoon(0);
+      if (req !== inspectorReqRef.current) return;
+      stopInspectorLoading();
+      showStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [analysis, clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
+
+  const handleSelectCandidate = useCallback(async (candidateIdx: number) => {
+    if (!repo) return;
+    const entry = inspectorStateRef.current.entries[inspectorStateRef.current.index];
+    if (!entry) return;
+    const target = entry.targets[candidateIdx];
+    if (!target) return;
+    const req = ++inspectorReqRef.current;
+    clearInspectorTimer();
+    inspectorTimerRef.current = window.setTimeout(() => {
+      inspectorTimerRef.current = null;
+      if (req !== inspectorReqRef.current) return;
+      setInspectorPending({ side: entry.side, symbol: target.path, sourceRevision: target.revision });
+      setInspectorLoading(true);
+    }, 180);
+
+    try {
+      const file = await api.getFile(repo.id, target.revision, target.path);
+      if (req !== inspectorReqRef.current) return;
+      if (file.text === null) throw new Error('定義ファイルをテキストとして表示できません。');
+      const lines = file.text.split(/\r?\n/);
+      clearInspectorTimer();
+      setInspectorEntries(prev => prev.map((item, idx) => (idx === inspectorStateRef.current.index
+        ? {
+          ...item,
+          selectedTarget: candidateIdx,
+          lines,
+          from: Math.max(0, target.line - 40),
+          to: Math.min(lines.length, target.line + 45),
+          scrollVersion: Date.now(),
+        }
+        : item)));
+      setInspectorLoading(false);
+      setInspectorPending(null);
+    } catch (error) {
+      if (req !== inspectorReqRef.current) return;
+      stopInspectorLoading();
+      showStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
+
+  const handleCloseInspector = useCallback(() => {
+    ++inspectorReqRef.current;
+    clearInspectorTimer();
+    setInspectorLoading(false);
+    setInspectorPending(null);
+    setInspectorOpen(false);
+  }, [clearInspectorTimer]);
+
+  const handleInspectorBack = useCallback(() => {
+    if (inspectorStateRef.current.index <= 0) return;
+    ++inspectorReqRef.current;
+    clearInspectorTimer();
+    setInspectorLoading(false);
+    setInspectorPending(null);
+    setInspectorIndex(prev => Math.max(0, prev - 1));
+  }, [clearInspectorTimer]);
+
+  const handleInspectorForward = useCallback(() => {
+    const { entries, index } = inspectorStateRef.current;
+    if (index >= entries.length - 1) return;
+    ++inspectorReqRef.current;
+    clearInspectorTimer();
+    setInspectorLoading(false);
+    setInspectorPending(null);
+    setInspectorIndex(prev => Math.min(entries.length - 1, prev + 1));
+  }, [clearInspectorTimer]);
+
+  const handleExpandEarlier = useCallback(() => {
+    setInspectorEntries(prev => prev.map((item, idx) => (idx === inspectorStateRef.current.index
+      ? { ...item, from: Math.max(0, item.from - 120) }
+      : item)));
+  }, []);
+
+  const handleExpandLater = useCallback(() => {
+    setInspectorEntries(prev => prev.map((item, idx) => (idx === inspectorStateRef.current.index
+      ? { ...item, to: Math.min(item.lines.length, item.to + 120) }
+      : item)));
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      if (inspectorStateRef.current.open) {
+        handleCloseInspector();
+      } else {
+        showStatus('');
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [handleCloseInspector, showStatus]);
+
+  const showSidebar = Boolean(repo && sidebarOpen);
+  const showInspector = Boolean(repo && inspectorOpen);
+  const workspaceClasses = [
+    'workspace',
+    repo ? 'has-repo' : '',
+    showSidebar ? 'sidebar-open' : '',
+    showInspector ? 'inspector-open' : '',
+  ].filter(Boolean).join(' ');
+
+  return (
+    <>
+      <Topbar
+        repo={repo}
+        mode={mode}
+        sidebarOpen={showSidebar}
+        theme={theme}
+        analysisTargets={analysis.targets}
+        analysisStates={analysis.states}
+        autoWarm={analysis.autoWarm}
+        analysisApiError={analysis.apiError}
+        warmPending={analysis.warmPending}
+        onToggleSidebar={() => setSidebarOpen(prev => !prev)}
+        onOpenRepoPicker={() => setPickerOpen(true)}
+        onModeChange={nextMode => void handleModeChange(nextMode)}
+        onWarmNow={() => void analysis.warmNow()}
+        onToggleAutoWarm={() => void analysis.toggleAutoWarm()}
+        onThemeChange={setTheme}
+      />
+
+      {repo && (
+        <PrHeader
+          mode={mode}
+          refs={refs}
+          baseRef={baseRef}
+          headRef={headRef}
+          comparison={comparison}
+          prCommit={prCommit}
+          prTab={prTab}
+          commit={commit}
+          files={activeSet.files}
+          viewedFiles={viewedFiles}
+          layout={layout}
+          allCollapsed={allCollapsed}
+          onBaseChange={next => void loadComparison(repo, next, headRef)}
+          onHeadChange={next => void loadComparison(repo, baseRef, next)}
+          onSwapRefs={() => {
+            if (baseRef && headRef) void loadComparison(repo, headRef, baseRef);
+          }}
+          onPrTabChange={setPrTab}
+          onResetPrCommit={handleResetPrCommit}
+          onLayoutChange={handleLayoutChange}
+          onToggleCollapseAll={handleToggleCollapseAll}
+        />
+      )}
+
+      <main
+        ref={workspaceRef}
+        className={workspaceClasses}
+        data-mode={mode}
+        style={{
+          '--sidebar-width': `${panes.sidebarWidth}px`,
+          '--inspector-width': `${panes.inspectorWidth}px`,
+        } as React.CSSProperties}
+      >
+        {showSidebar && (
+          <>
+            <Sidebar
+              sidebarRef={sidebarRef}
+              mode={mode}
+              refs={refs}
+              historyRef={historyRef}
+              history={history}
+              moreHistory={moreHistory}
+              loadingHistory={loadingHistory}
+              selectedCommit={commit}
+              historyHeight={panes.historyHeight}
+              draggingHistory={panes.dragging === 'history'}
+              historyDividerProps={panes.historyDividerProps}
+              files={activeSet.files}
+              activeFileIndex={activeFileIndex}
+              viewedFiles={viewedFiles}
+              fileFilter={fileFilter}
+              onHistoryRefChange={nextRef => {
+                if (repo) void changeHistory(repo, nextRef);
+              }}
+              onSelectCommit={rev => {
+                if (repo) void selectStandaloneCommit(repo, rev, historyRef);
+              }}
+              onLoadMoreHistory={() => void loadMoreHistory()}
+              onFileFilterChange={setFileFilter}
+              onSelectFile={jumpToFile}
+            />
+
+            <div
+              className={`resize-divider vertical${panes.dragging === 'sidebar' ? ' resizing' : ''}`}
+              role="separator"
+              tabIndex={0}
+              aria-label="左サイドバーの幅"
+              aria-orientation="vertical"
+              aria-valuemin={160}
+              aria-valuemax={panes.sidebarMax}
+              aria-valuenow={panes.sidebarWidth}
+              {...panes.sidebarDividerProps}
+            />
+          </>
+        )}
+
+        <section ref={mainPaneRef} className="main-pane" aria-label="差分レビュー">
+          {!repo ? (
+            <EmptyState
+              recentPaths={recentPaths}
+              onOpenPicker={() => setPickerOpen(true)}
+              onSelectRepo={path => void openRepository(path).catch(error => showStatus(error instanceof Error ? error.message : String(error), true))}
+            />
+          ) : mode === 'pr' && prTab === 'commits' ? (
+            <PrCommitsView
+              commits={comparison?.commits ?? []}
+              moreCommits={comparison?.moreCommits ?? false}
+              onSelectCommit={rev => void openPrCommit(rev)}
+            />
+          ) : (
+            <DiffStream
+              mainPaneRef={mainPaneRef}
+              scopeKey={activeSet.scopeKey}
+              mode={mode}
+              comparison={comparison}
+              files={activeSet.files}
+              layout={layout}
+              collapsedFiles={collapsedFiles}
+              viewedFiles={viewedFiles}
+              diffCache={diffCache}
+              onEnsureDiff={ensureDiff}
+              onActiveFileChange={setActiveFileIndex}
+              onToggleCollapse={handleToggleCollapse}
+              onToggleViewed={handleToggleViewed}
+              onSymbolClick={openDefinition}
+              registerCardNode={registerCardNode}
+            />
+          )}
+        </section>
+
+        {showInspector && (
+          <>
+            <div
+              className={`resize-divider vertical${panes.dragging === 'inspector' ? ' resizing' : ''}`}
+              role="separator"
+              tabIndex={0}
+              aria-label="定義インスペクタの幅"
+              aria-orientation="vertical"
+              aria-valuemin={280}
+              aria-valuemax={panes.inspectorMax}
+              aria-valuenow={panes.inspectorWidth}
+              {...panes.inspectorDividerProps}
+            />
+
+            <DefinitionInspector
+              loading={inspectorLoading}
+              pending={inspectorPending}
+              entries={inspectorEntries}
+              index={inspectorIndex}
+              analysisStates={analysis.states}
+              onBack={handleInspectorBack}
+              onForward={handleInspectorForward}
+              onClose={handleCloseInspector}
+              onSelectCandidate={idx => void handleSelectCandidate(idx)}
+              onExpandEarlier={handleExpandEarlier}
+              onExpandLater={handleExpandLater}
+              onSymbolClick={openDefinition}
+            />
+          </>
+        )}
+      </main>
+
+      {toast.message && (
+        <div className={`status${toast.error ? ' error' : ''}`} role="status" aria-live="polite">
+          {toast.message}
+        </div>
+      )}
+
+      <RepositoryPicker
+        open={pickerOpen}
+        recentPaths={recentPaths}
+        onClose={() => setPickerOpen(false)}
+        onSelectRepository={path => openRepository(path)}
+      />
+    </>
+  );
+}

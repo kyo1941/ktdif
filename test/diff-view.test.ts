@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildFileTree, diffstatPips, inlineDiffRanges } from '../public/diff-view.js';
+import { buildFileTree, clampPaneWidths, diffstatPips, inlineDiffRanges, tokenizeKotlinLine } from '../web/src/lib/diff.ts';
 
 test('buildFileTree compacts single-child directories and sorts dirs before files', () => {
   const tree = buildFileTree([
@@ -11,7 +11,9 @@ test('buildFileTree compacts single-child directories and sorts dirs before file
   assert.equal(tree.length, 2);
   assert.equal(tree[0].kind, 'dir');
   assert.equal(tree[0].name, 'src/main/kotlin');
-  assert.deepEqual(tree[0].children.map(node => node.name), ['App.kt', 'Util.kt']);
+  if (tree[0].kind === 'dir') {
+    assert.deepEqual(tree[0].children.map(node => node.name), ['App.kt', 'Util.kt']);
+  }
   assert.equal(tree[1].kind, 'file');
   assert.equal(tree[1].name, 'README.md');
 });
@@ -26,4 +28,29 @@ test('diffstatPips represents additions and deletions across five blocks', () =>
   assert.deepEqual(diffstatPips(10, 0), ['add', 'add', 'add', 'add', 'add']);
   assert.deepEqual(diffstatPips(0, 2), ['del', 'del', 'neutral', 'neutral', 'neutral']);
   assert.deepEqual(diffstatPips(100, 1), ['add', 'add', 'add', 'add', 'del']);
+});
+
+test('tokenizeKotlinLine classifies keywords, types, symbols, strings, and comments', () => {
+  const tokens = tokenizeKotlinLine('fun greet(name: String) = "hi" // note', true);
+  assert.deepEqual(
+    tokens.filter(t => t.kind !== 'plain').map(t => [t.kind, t.text]),
+    [
+      ['keyword', 'fun'],
+      ['symbol', 'greet'],
+      ['symbol', 'name'],
+      ['type', 'String'],
+      ['literal', '"hi"'],
+      ['comment', '// note'],
+    ],
+  );
+});
+
+test('clampPaneWidths preserves center pane space when both side panes are open', () => {
+  const narrow = clampPaneWidths(1000, 300, 500, true, true);
+  assert.ok(narrow.sidebar + narrow.inspector <= 1000 - 330 + 160);
+  assert.ok(narrow.sidebar >= 160 && narrow.inspector >= 280);
+
+  const wide = clampPaneWidths(1600, 216, 420, true, true);
+  assert.equal(wide.sidebar, 216);
+  assert.equal(wide.inspector, 420);
 });
