@@ -58,7 +58,6 @@ const state = {
   viewedFiles: new Set(),
   diffCache: new Map(), // index -> Promise/data
   sidebarOpen: true,
-  sidebarHiddenByInspector: false,
   inspector: {
     open: false,
     loading: false,
@@ -80,6 +79,7 @@ let pollTimer = null;
 let analysisGeneration = 0;
 let fileObserver = null;
 let activeObserver = null;
+let reclampDividers = () => {};
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -442,6 +442,7 @@ function applyPaneVisibility() {
   dom.workspace.classList.toggle('has-repo', hasRepo);
   dom.workspace.classList.toggle('sidebar-open', showSidebar);
   dom.workspace.classList.toggle('inspector-open', showInspector);
+  reclampDividers();
 }
 
 function renderHeader() {
@@ -945,19 +946,7 @@ function renderInspectorSkeleton() {
 }
 
 function setInspectorOpen(open) {
-  const wasOpen = state.inspector.open;
   state.inspector.open = open;
-  if (open && !wasOpen) {
-    if (state.sidebarOpen) {
-      state.sidebarOpen = false;
-      state.sidebarHiddenByInspector = true;
-    }
-  } else if (!open && wasOpen) {
-    if (state.sidebarHiddenByInspector) {
-      state.sidebarOpen = true;
-      state.sidebarHiddenByInspector = false;
-    }
-  }
   applyPaneVisibility();
 }
 
@@ -1333,7 +1322,6 @@ async function openRepository(path, previous = {}) {
   state.inspector.loading = false;
   state.inspector.pending = null;
   state.sidebarOpen = true;
-  state.sidebarHiddenByInspector = false;
   setInspectorOpen(false);
   state.inspector.entries = [];
   state.inspector.index = -1;
@@ -1381,11 +1369,10 @@ async function openRepository(path, previous = {}) {
 // ─── Event Wiring ───
 
 installRepositoryPicker(openRepository);
-installReviewDividers();
+reclampDividers = installReviewDividers();
 
 dom['toggle-sidebar'].onclick = () => {
   state.sidebarOpen = !state.sidebarOpen;
-  state.sidebarHiddenByInspector = false;
   applyPaneVisibility();
 };
 

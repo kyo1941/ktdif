@@ -50,13 +50,14 @@ function resize({ handle, container, key, variable, initial, range, position, un
   };
   new ResizeObserver(() => apply(preference)).observe(layout);
   apply(preference);
+  return () => apply(preference);
 }
 
 export function installReviewDividers(environment = globalThis) {
   const numericProperty = (layout, name) => Number.parseInt(layout.style?.getPropertyValue?.(name) || '', 10) || 0;
-  resize({
+  const clampSidebar = resize({
     handle: 'sidebar-divider', container: 'workspace', key: 'ktdif.sidebarWidth',
-    variable: '--sidebar-width', initial: 284, unit: 'px',
+    variable: '--sidebar-width', initial: 264, unit: 'px',
     range: layout => {
       const other = layout.classList?.contains('inspector-open') ? numericProperty(layout, '--inspector-width') + 10 : 5;
       const available = Math.floor(layout.clientWidth - other - 320);
@@ -66,16 +67,16 @@ export function installReviewDividers(environment = globalThis) {
     position: (event, box) => event.clientX - box.left,
     smaller: 'ArrowLeft', larger: 'ArrowRight', step: 16,
   }, environment);
-  resize({
+  const clampHistory = resize({
     handle: 'history-divider', container: 'sidebar', key: 'ktdif.historyHeight',
     variable: '--history-height', initial: 44, unit: '%',
     range: () => [20, 80],
     position: (event, box) => 100 * (event.clientY - box.top) / box.height,
     smaller: 'ArrowUp', larger: 'ArrowDown', step: 5,
   }, environment);
-  resize({
+  const clampInspector = resize({
     handle: 'inspector-divider', container: 'workspace', key: 'ktdif.inspectorWidth',
-    variable: '--inspector-width', initial: 460, unit: 'px',
+    variable: '--inspector-width', initial: 420, unit: 'px',
     range: layout => {
       const other = layout.classList?.contains('sidebar-open') ? numericProperty(layout, '--sidebar-width') + 10 : 5;
       const available = Math.floor(layout.clientWidth - other - 320);
@@ -85,4 +86,9 @@ export function installReviewDividers(environment = globalThis) {
     position: (event, box) => (box.right ?? box.left + box.width) - event.clientX,
     smaller: 'ArrowRight', larger: 'ArrowLeft', step: 20,
   }, environment);
+  return () => {
+    clampSidebar?.();
+    clampInspector?.();
+    clampHistory?.();
+  };
 }
