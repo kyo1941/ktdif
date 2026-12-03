@@ -918,6 +918,17 @@ function clearInspectorLoadingTimer() {
   }
 }
 
+function stopInspectorLoading() {
+  clearInspectorLoadingTimer();
+  state.inspector.loading = false;
+  state.inspector.pending = null;
+  if (state.inspector.entries[state.inspector.index]) {
+    if (state.inspector.open) renderInspector();
+  } else if (state.inspector.open) {
+    setInspectorOpen(false);
+  }
+}
+
 const skeletonPattern = [
   [0, 34], [0, 0], [0, 52], [2, 68], [2, 44], [4, 74], [4, 58],
   [2, 26], [0, 0], [0, 62], [2, 80], [2, 48], [2, 64], [4, 42],
@@ -1131,10 +1142,7 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
     if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
     if (!targets.length) {
-      clearInspectorLoadingTimer();
-      state.inspector.loading = false;
-      state.inspector.pending = null;
-      if (state.inspector.open && state.inspector.entries[state.inspector.index]) renderInspector();
+      stopInspectorLoading();
       status('このリビジョン内で定義を解決できませんでした。');
       return;
     }
@@ -1163,10 +1171,7 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
   } catch (error) {
     if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
-    clearInspectorLoadingTimer();
-    state.inspector.loading = false;
-    state.inspector.pending = null;
-    if (state.inspector.open && state.inspector.entries[state.inspector.index]) renderInspector();
+    stopInspectorLoading();
     status(error.message, true);
   }
 }
