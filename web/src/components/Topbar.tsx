@@ -133,8 +133,8 @@ export function Topbar({
           <button
             type="button"
             className="icon-btn sidebar-toggle"
-            title="左サイドバーを開閉"
-            aria-label="左サイドバーを開閉"
+            title="左サイドバーを開閉 (⌘B)"
+            aria-label="左サイドバーを開閉 (⌘B)"
             aria-expanded={sidebarOpen}
             onClick={onToggleSidebar}
           >

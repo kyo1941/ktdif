@@ -790,9 +790,25 @@ export function App() {
       : item)));
   }, []);
 
+  const handleToggleSidebar = useCallback(() => {
+    if (!repo) return;
+    const nextOpen = !sidebarOpen;
+    panes.adjustInspectorForSidebarToggle(nextOpen);
+    setSidebarOpen(nextOpen);
+  }, [panes, repo, sidebarOpen]);
+
   useEffect(() => {
+    const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open]')) return;
+      const modPressed = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (modPressed && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
+        if (!repo) return;
+        event.preventDefault();
+        handleToggleSidebar();
+        return;
+      }
+      if (event.key !== 'Escape') return;
       if (inspectorStateRef.current.open) {
         handleCloseInspector();
       } else {
@@ -801,7 +817,7 @@ export function App() {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [handleCloseInspector, showStatus]);
+  }, [handleCloseInspector, handleToggleSidebar, repo, showStatus]);
 
   const showSidebar = Boolean(repo && sidebarOpen);
   const showInspector = Boolean(repo && inspectorOpen);
@@ -824,7 +840,7 @@ export function App() {
         autoWarm={analysis.autoWarm}
         analysisApiError={analysis.apiError}
         warmPending={analysis.warmPending}
-        onToggleSidebar={() => setSidebarOpen(prev => !prev)}
+        onToggleSidebar={handleToggleSidebar}
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}

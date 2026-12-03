@@ -4,10 +4,12 @@ import {
   buildFileTree,
   clampPaneWidths,
   compactDirPath,
+  computeInspectorWidthForSidebarToggle,
   diffstatPips,
   firstPreferredReferenceIndex,
   groupReferences,
   inlineDiffRanges,
+  PANE_DIVIDER_WIDTH,
   tokenizeKotlinLine,
 } from '../web/src/lib/diff.ts';
 
@@ -54,7 +56,7 @@ test('tokenizeKotlinLine classifies keywords, types, symbols, strings, and comme
   );
 });
 
-test('clampPaneWidths preserves center pane space when both side panes are open', () => {
+test('clampPaneWidths preserves center pane space and allows wide inspector without fixed cap', () => {
   const narrow = clampPaneWidths(1000, 300, 500, true, true);
   assert.ok(narrow.sidebar + narrow.inspector <= 1000 - 330 + 160);
   assert.ok(narrow.sidebar >= 160 && narrow.inspector >= 280);
@@ -62,6 +64,29 @@ test('clampPaneWidths preserves center pane space when both side panes are open'
   const wide = clampPaneWidths(1600, 216, 420, true, true);
   assert.equal(wide.sidebar, 216);
   assert.equal(wide.inspector, 420);
+
+  // Inspector can grow past the old 760px cap as long as center keeps >= 330px
+  const ultraWide = clampPaneWidths(1600, 216, 1000, false, true);
+  assert.equal(ultraWide.inspector, 1000);
+});
+
+test('computeInspectorWidthForSidebarToggle keeps center pane width constant', () => {
+  const width = 1440;
+  const sidebar = 216;
+  const inspector = 700;
+  const centerBefore = width - sidebar - PANE_DIVIDER_WIDTH - PANE_DIVIDER_WIDTH - inspector;
+
+  // Closing left sidebar expands right sidebar by sidebar + divider
+  const expanded = computeInspectorWidthForSidebarToggle(width, sidebar, inspector, false);
+  assert.equal(expanded, inspector + sidebar + PANE_DIVIDER_WIDTH);
+  const centerClosed = width - PANE_DIVIDER_WIDTH - expanded;
+  assert.equal(centerClosed, centerBefore);
+
+  // Re-opening left sidebar shrinks right sidebar back to original width
+  const restored = computeInspectorWidthForSidebarToggle(width, sidebar, expanded, true);
+  assert.equal(restored, inspector);
+  const centerReopened = width - sidebar - PANE_DIVIDER_WIDTH - PANE_DIVIDER_WIDTH - restored;
+  assert.equal(centerReopened, centerBefore);
 });
 
 test('groupReferences groups by file, deduplicates same line, and filters imports and writes', () => {

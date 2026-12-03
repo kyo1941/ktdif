@@ -279,6 +279,8 @@ export function groupReferences<T extends ReferenceTargetLike>(
   return { groups: [...groupMap.values()], totalItems, importCount, writeCount };
 }
 
+export const PANE_DIVIDER_WIDTH = 5;
+
 export function clampPaneWidths(
   containerWidth: number,
   sidebarPref: number,
@@ -287,21 +289,39 @@ export function clampPaneWidths(
   inspectorOpen: boolean,
 ): { sidebar: number; inspector: number; sidebarMax: number; inspectorMax: number } {
   const safeWidth = containerWidth > 0 ? containerWidth : 1280;
+  const minCenter = 330;
   const sidebarMaxBase = Math.max(160, Math.min(480, Math.floor(safeWidth * 0.4)));
-  const inspectorMaxBase = Math.max(280, Math.min(760, Math.floor(safeWidth * 0.55)));
+  const inspectorMaxBase = Math.max(280, Math.floor(safeWidth - minCenter));
 
   let sidebar = Math.round(Math.min(Math.max(sidebarPref, 160), sidebarMaxBase));
   let inspector = Math.round(Math.min(Math.max(inspectorPref, 280), inspectorMaxBase));
 
   const sidebarMax = inspectorOpen
-    ? Math.max(160, Math.min(sidebarMaxBase, Math.floor(safeWidth - inspector - 330)))
+    ? Math.max(160, Math.min(sidebarMaxBase, Math.floor(safeWidth - inspector - minCenter)))
     : sidebarMaxBase;
   sidebar = Math.round(Math.min(Math.max(sidebar, 160), sidebarMax));
 
   const inspectorMax = sidebarOpen
-    ? Math.max(280, Math.min(inspectorMaxBase, Math.floor(safeWidth - sidebar - 330)))
+    ? Math.max(280, Math.min(inspectorMaxBase, Math.floor(safeWidth - sidebar - minCenter)))
     : inspectorMaxBase;
   inspector = Math.round(Math.min(Math.max(inspector, 280), inspectorMax));
 
   return { sidebar, inspector, sidebarMax, inspectorMax };
+}
+
+export function computeInspectorWidthForSidebarToggle(
+  containerWidth: number,
+  sidebarPref: number,
+  inspectorPref: number,
+  nextSidebarOpen: boolean,
+): number {
+  if (!nextSidebarOpen) {
+    const current = clampPaneWidths(containerWidth, sidebarPref, inspectorPref, true, true);
+    const desired = current.inspector + current.sidebar + PANE_DIVIDER_WIDTH;
+    return clampPaneWidths(containerWidth, sidebarPref, desired, false, true).inspector;
+  }
+  const current = clampPaneWidths(containerWidth, sidebarPref, inspectorPref, false, true);
+  const targetSidebar = clampPaneWidths(containerWidth, sidebarPref, inspectorPref, true, false).sidebar;
+  const desired = current.inspector - (targetSidebar + PANE_DIVIDER_WIDTH);
+  return clampPaneWidths(containerWidth, sidebarPref, desired, true, true).inspector;
 }
