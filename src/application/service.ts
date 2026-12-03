@@ -1,3 +1,5 @@
+import { classifyReferenceAccess } from './access.ts';
+import type { ReferenceAccess } from './access.ts';
 import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
 import { requirePath, requirePosition, requireRevision, ReviewError } from './review.ts';
 import type { Position, Revision, Target } from './review.ts';
@@ -51,7 +53,7 @@ export type AnalysisState = {
 
 export type NavigateMode = 'auto' | 'definition' | 'references';
 
-export type ResolvedTarget = Target & { preview: string };
+export type ResolvedTarget = Target & { preview: string; access?: ReferenceAccess };
 
 export type NavigationResult = {
   kind: 'definition' | 'references';
@@ -125,7 +127,12 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return { position, text: text! };
   }
 
-  async function verifyTargets(root: string, expectedRevision: string, candidates: Target[]): Promise<ResolvedTarget[]> {
+  async function verifyTargets(
+    root: string,
+    expectedRevision: string,
+    candidates: Target[],
+    includeAccess = false,
+  ): Promise<ResolvedTarget[]> {
     const fileCache = new Map<string, Promise<string[] | null>>();
     const readLines = (path: string) => {
       let cached = fileCache.get(path);
@@ -151,9 +158,10 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
         seen.add(key);
         const lines = await readLines(target.path);
         const line = lines?.[target.line];
-        return line !== undefined && target.character <= line.length
-          ? { ...target, preview: line.trim() }
-          : null;
+        if (line === undefined || target.character > line.length) return null;
+        return includeAccess
+          ? { ...target, preview: line.trim(), access: classifyReferenceAccess(lines!, target.line, target.character) }
+          : { ...target, preview: line.trim() };
       } catch (error) {
         if (error instanceof ReviewError) return null;
         throw error;
@@ -180,7 +188,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     if (!definitions.references) return [];
     const candidates = await definitions.references(root, source, position, text);
     const filtered = candidates.filter(target => !isSameSymbolLocation(target, source, position));
-    const verified = await verifyTargets(root, source.revision, filtered);
+    const verified = await verifyTargets(root, source.revision, filtered, true);
     return verified.sort((a, b) =>
       a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
   }
@@ -204,7 +212,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     if ((clickedDefinition || defs.length === 0) && definitions.references) {
       const rawRefs = await definitions.references(root, source, position, text);
       const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
-      const refs = (await verifyTargets(root, source.revision, filtered))
+      const refs = (await verifyTargets(root, source.revision, filtered, true))
         .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
       if (refs.length > 0 || clickedDefinition) {
         return { kind: 'references', targets: refs };

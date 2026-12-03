@@ -193,6 +193,7 @@ export interface ReferenceTargetLike {
   line: number;
   character: number;
   preview: string;
+  access?: 'read' | 'write';
 }
 
 export interface GroupedReferenceItem<T extends ReferenceTargetLike> {
@@ -200,6 +201,7 @@ export interface GroupedReferenceItem<T extends ReferenceTargetLike> {
   targetIndex: number;
   count: number;
   isImport: boolean;
+  access: 'read' | 'write';
 }
 
 export interface ReferenceFileGroup<T extends ReferenceTargetLike> {
@@ -228,8 +230,8 @@ export function firstPreferredReferenceIndex(targets: ReferenceTargetLike[]): nu
 
 export function groupReferences<T extends ReferenceTargetLike>(
   targets: T[],
-  options: { hideImports: boolean; query: string },
-): { groups: ReferenceFileGroup<T>[]; totalItems: number; importCount: number } {
+  options: { hideImports: boolean; writesOnly?: boolean; query: string },
+): { groups: ReferenceFileGroup<T>[]; totalItems: number; importCount: number; writeCount: number } {
   const deduped: GroupedReferenceItem<T>[] = [];
   const lineIndex = new Map<string, GroupedReferenceItem<T>>();
   let importCount = 0;
@@ -237,17 +239,20 @@ export function groupReferences<T extends ReferenceTargetLike>(
   targets.forEach((target, targetIndex) => {
     const key = `${target.path}:${target.line}`;
     const existing = lineIndex.get(key);
+    const access = target.access === 'write' ? 'write' : 'read';
     if (existing) {
       existing.count++;
+      if (access === 'write') existing.access = 'write';
       return;
     }
     const isImport = isImportPreview(target.preview);
     if (isImport) importCount++;
-    const item: GroupedReferenceItem<T> = { target, targetIndex, count: 1, isImport };
+    const item: GroupedReferenceItem<T> = { target, targetIndex, count: 1, isImport, access };
     lineIndex.set(key, item);
     deduped.push(item);
   });
 
+  const writeCount = deduped.filter(item => !item.isImport && item.access === 'write').length;
   const allImports = deduped.length > 0 && importCount === deduped.length;
   const q = options.query.trim().toLowerCase();
   const groupMap = new Map<string, ReferenceFileGroup<T>>();
@@ -255,6 +260,7 @@ export function groupReferences<T extends ReferenceTargetLike>(
 
   for (const item of deduped) {
     if (options.hideImports && !allImports && item.isImport) continue;
+    if (options.writesOnly && (item.isImport || item.access !== 'write')) continue;
     if (q && !item.target.path.toLowerCase().includes(q) && !item.target.preview.toLowerCase().includes(q)) continue;
     let group = groupMap.get(item.target.path);
     if (!group) {
@@ -270,7 +276,7 @@ export function groupReferences<T extends ReferenceTargetLike>(
     totalItems++;
   }
 
-  return { groups: [...groupMap.values()], totalItems, importCount };
+  return { groups: [...groupMap.values()], totalItems, importCount, writeCount };
 }
 
 export function clampPaneWidths(

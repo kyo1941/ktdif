@@ -60,9 +60,11 @@ export interface SourcePosition {
 export interface DefinitionTarget extends SourceRevision, SourcePosition {}
 
 export type NavigateMode = 'auto' | 'definition' | 'references';
+export type ReferenceAccess = 'read' | 'write';
 
 export interface ResolvedTarget extends DefinitionTarget {
   preview: string;
+  access?: ReferenceAccess;
 }
 
 export interface NavigationResult {

@@ -4,7 +4,7 @@ import type { AnalysisState, ResolvedTarget } from '../api';
 import { baseName, compactDirPath, groupReferences, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
-import { ArrowLeftIcon, ArrowRightIcon, ChevronIcon, CloseIcon } from './Icons';
+import { ArrowLeftIcon, ArrowRightIcon, ChevronIcon, CloseIcon, ReadUsageIcon, WriteUsageIcon } from './Icons';
 
 export interface InspectorEntry {
   kind: 'definition' | 'references';
@@ -94,6 +94,7 @@ export function DefinitionInspector({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const preserveScrollRef = useRef<number | null>(null);
   const [hideImports, setHideImports] = useState(true);
+  const [writesOnly, setWritesOnly] = useState(false);
   const [refFilter, setRefFilter] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [listCollapsed, setListCollapsed] = useState(false);
@@ -103,6 +104,7 @@ export function DefinitionInspector({
 
   useEffect(() => {
     setRefFilter('');
+    setWritesOnly(false);
     setCollapsedGroups(new Set());
     setListCollapsed(false);
   }, [index, entry?.kind, entry?.symbol]);
@@ -122,10 +124,10 @@ export function DefinitionInspector({
 
   const grouped = useMemo(() => {
     if (!entry || entry.kind !== 'references') {
-      return { groups: [], totalItems: 0, importCount: 0 };
+      return { groups: [], totalItems: 0, importCount: 0, writeCount: 0 };
     }
-    return groupReferences(entry.targets, { hideImports, query: refFilter });
-  }, [entry, hideImports, refFilter]);
+    return groupReferences(entry.targets, { hideImports, writesOnly, query: refFilter });
+  }, [entry, hideImports, writesOnly, refFilter]);
 
   const toggleGroup = (path: string) => {
     setCollapsedGroups(prev => {
@@ -260,6 +262,18 @@ export function DefinitionInspector({
               value={refFilter}
               onChange={e => setRefFilter(e.target.value)}
             />
+            {grouped.writeCount > 0 && (
+              <button
+                type="button"
+                className={`ref-filter-pill write-filter${writesOnly ? ' active' : ''}`}
+                aria-pressed={writesOnly}
+                title="書き込み参照のみを表示"
+                onClick={() => setWritesOnly(prev => !prev)}
+              >
+                <WriteUsageIcon />
+                書込 ({grouped.writeCount})
+              </button>
+            )}
             {grouped.importCount > 0 && grouped.importCount < entry.targets.length && (
               <button
                 type="button"
@@ -307,9 +321,15 @@ export function DefinitionInspector({
                                 role="option"
                                 aria-selected={active}
                                 className={`ref-usage-row${active ? ' active' : ''}${item.isImport ? ' is-import' : ''}`}
-                                title={`${item.target.path}:${item.target.line + 1}`}
+                                title={`${item.target.path}:${item.target.line + 1} (${item.isImport ? 'import' : item.access === 'write' ? '書き込み' : '読み取り'})`}
                                 onClick={() => onSelectCandidate(item.targetIndex)}
                               >
+                                <span
+                                  className={`ref-access-icon ${item.isImport ? 'import' : item.access}`}
+                                  aria-label={item.isImport ? 'import' : item.access === 'write' ? '書き込み' : '読み取り'}
+                                >
+                                  {item.access === 'write' ? <WriteUsageIcon /> : <ReadUsageIcon />}
+                                </span>
                                 <span className="ref-usage-line">{item.target.line + 1}</span>
                                 <code className="ref-usage-code">
                                   {highlightSymbolInPreview(item.target.preview, entry.symbol)}

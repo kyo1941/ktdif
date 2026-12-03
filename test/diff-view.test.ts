@@ -64,22 +64,28 @@ test('clampPaneWidths preserves center pane space when both side panes are open'
   assert.equal(wide.inspector, 420);
 });
 
-test('groupReferences groups by file, deduplicates same line, and filters imports', () => {
+test('groupReferences groups by file, deduplicates same line, and filters imports and writes', () => {
   const rev = 'a'.repeat(40);
   const targets = [
-    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 6, character: 40, preview: 'import demo.AmountUnit' },
-    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 28, character: 30, preview: 'AmountUnit.entries, AmountUnit::stored' },
-    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 28, character: 50, preview: 'AmountUnit.entries, AmountUnit::stored' },
-    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 47, character: 0, preview: 'AmountUnit.PIECE -> "piece"' },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 6, character: 40, preview: 'import demo.AmountUnit', access: 'read' as const },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 28, character: 30, preview: 'unit = unit.next()', access: 'write' as const },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 28, character: 37, preview: 'unit = unit.next()', access: 'read' as const },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 47, character: 0, preview: 'AmountUnit.PIECE -> "piece"', access: 'read' as const },
   ];
   assert.equal(firstPreferredReferenceIndex(targets), 1);
   assert.equal(compactDirPath(targets[0].path), 'shared/…/a/b');
 
   const hidden = groupReferences(targets, { hideImports: true, query: '' });
   assert.equal(hidden.importCount, 1);
+  assert.equal(hidden.writeCount, 1);
   assert.equal(hidden.totalItems, 2);
   assert.equal(hidden.groups.length, 1);
   assert.equal(hidden.groups[0].items[0].count, 2);
+  assert.equal(hidden.groups[0].items[0].access, 'write');
+
+  const writesOnly = groupReferences(targets, { hideImports: true, writesOnly: true, query: '' });
+  assert.equal(writesOnly.totalItems, 1);
+  assert.equal(writesOnly.groups[0].items[0].target.line, 28);
 
   const shown = groupReferences(targets, { hideImports: false, query: 'PIECE' });
   assert.equal(shown.totalItems, 1);

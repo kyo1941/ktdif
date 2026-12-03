@@ -180,7 +180,7 @@ test('navigate switches between definition on usages and references on declarati
     const fromDecl = await app.navigate(root, { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
     assert.equal(fromDecl.kind, 'references');
     assert.deepEqual(fromDecl.targets, [
-      { revision: rev, path: 'src/Caller.kt', line: 2, character: 12, preview: 'fun run() = greet()' },
+      { revision: rev, path: 'src/Caller.kt', line: 2, character: 12, preview: 'fun run() = greet()', access: 'read' },
     ]);
 
     // Explicit references mode works from any position
