@@ -89,14 +89,16 @@ async function createSession(repo: string, commit: string): Promise<Session> {
     connection.notify('initialized', {});
     let stateRequestSupported = true;
     const ready = async () => {
-      const deadline = Date.now() + 180_000;
+      const deadline = Date.now() + 600_000;
       for (;;) {
         if (!connection.alive) throw new ReviewError('Kotlin LSP closed before the project was ready.', 503);
         if (phase === 'FAILED' || phase === 'CANCELLED') {
           throw new ReviewError(failure || 'Kotlin LSP could not import this commit.', 422);
         }
         if (phase === 'FINISHED' && progress.size === 0) return;
-        if (Date.now() >= deadline) throw new ReviewError('Kotlin LSP is still importing this commit.', 504);
+        if (Date.now() >= deadline || Date.now() - lastActivity >= 180_000) {
+          throw new ReviewError('Kotlin LSP did not finish preparing this commit.', 504);
+        }
         if (stateRequestSupported) {
           try {
             const state = await connection.request('intellij/workspaceImportState', {}, 5_000);
@@ -145,6 +147,24 @@ export class KotlinDefinitions implements DefinitionPort {
   private entries = new Map<string, Entry>();
   private stopping = false;
   private retired = new Set<Promise<void>>();
+  private preparation = Promise.resolve();
+
+  private prepare(repo: string, revision: string) {
+    // Reuse both diff sides while avoiding two simultaneous cold Gradle imports.
+    const result = this.preparation.then(async () => {
+      if (this.stopping) throw new ReviewError('Kotlin analysis is shutting down.', 503);
+      const session = await createSession(repo, revision);
+      try {
+        await session.ready();
+        return session;
+      } catch (error) {
+        await session.dispose();
+        throw error;
+      }
+    });
+    this.preparation = result.then(() => undefined, () => undefined);
+    return result;
+  }
 
   async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
     if (this.stopping) throw new ReviewError('Kotlin analysis is shutting down.', 503);
@@ -157,7 +177,7 @@ export class KotlinDefinitions implements DefinitionPort {
         this.entries.delete(idle[0]);
         this.retire(idle[1]);
       }
-      entry = { session: createSession(repo, source.revision), users: 0 };
+      entry = { session: this.prepare(repo, source.revision), users: 0 };
     }
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -165,7 +185,6 @@ export class KotlinDefinitions implements DefinitionPort {
     let session: Session | undefined;
     try {
       session = await entry.session;
-      await session.ready();
       const uri = pathToFileURL(join(session.root, source.path)).href;
       const textDocument = { uri };
       if (!session.opened.has(uri)) {
