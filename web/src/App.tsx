@@ -4,6 +4,7 @@ import type {
   Change,
   CommitDetail,
   CommitEntry,
+  CommitTab,
   Comparison,
   DiffLayout,
   GitRef,
@@ -19,6 +20,7 @@ import type { InspectorEntry, InspectorPending } from './components/DefinitionIn
 import { DiffStream } from './components/DiffStream';
 import { EmptyState } from './components/EmptyState';
 import type { DiffCacheEntry } from './components/FileCard';
+import { GitGraphView } from './components/GitGraphView';
 import { PrCommitsView } from './components/PrCommitsView';
 import { PrHeader } from './components/PrHeader';
 import { RepositoryPicker } from './components/RepositoryPicker';
@@ -71,6 +73,7 @@ export function App() {
 
   const [mode, setMode] = useState<ReviewMode>('pr');
   const [prTab, setPrTab] = useState<PrTab>('files');
+  const [commitTab, setCommitTab] = useState<CommitTab>('files');
   const [layout, setLayoutState] = useState<DiffLayout>(() => loadDiffLayout());
 
   const [baseRef, setBaseRef] = useState('');
@@ -238,7 +241,7 @@ export function App() {
     }
   }, [clearInspectorTimer]);
 
-  const resetScope = useCallback((repoRoot: string, scopeKey: string, files: Change[]) => {
+  const resetScope = useCallback((repoRoot: string, scopeKey: string, files: Change[], preserveScroll = false) => {
     diffLoadingRef.current.clear();
     cardNodesRef.current.clear();
     setDiffCache({});
@@ -250,7 +253,7 @@ export function App() {
       if (viewed.has(file.after ?? file.before ?? '')) collapsed.add(idx);
     });
     setCollapsedFiles(collapsed);
-    if (mainPaneRef.current) mainPaneRef.current.scrollTop = 0;
+    if (!preserveScroll && mainPaneRef.current) mainPaneRef.current.scrollTop = 0;
   }, []);
 
   const loadComparison = useCallback(async (activeRepo: RepoSession, nextBase: string, nextHead: string) => {
@@ -298,14 +301,19 @@ export function App() {
     }
   }, [repo, resetScope, showStatus]);
 
-  const selectStandaloneCommit = useCallback(async (activeRepo: RepoSession, ref: string, currentHistoryRef: string) => {
+  const selectStandaloneCommit = useCallback(async (
+    activeRepo: RepoSession,
+    ref: string,
+    currentHistoryRef: string,
+    preserveScroll = false,
+  ) => {
     const req = ++reviewReqRef.current;
     showStatus('コミットを読み込み中…');
     try {
       const detail = await api.getCommit(activeRepo.id, ref);
       if (req !== reviewReqRef.current) return false;
       setCommit(detail);
-      resetScope(activeRepo.root, `commit:${detail.revision}`, detail.files);
+      resetScope(activeRepo.root, `commit:${detail.revision}`, detail.files, preserveScroll);
       saveLastReview({
         path: activeRepo.root,
         mode: 'commit',
@@ -486,6 +494,7 @@ export function App() {
 
   const jumpToFile = useCallback((index: number) => {
     if (mode === 'pr' && prTab !== 'files') setPrTab('files');
+    if (mode === 'commit' && commitTab !== 'files') setCommitTab('files');
     setCollapsedFiles(prev => {
       if (!prev.has(index)) return prev;
       const next = new Set(prev);
@@ -503,7 +512,7 @@ export function App() {
       const top = cardRect.top - containerRect.top + container.scrollTop - 12;
       container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
     });
-  }, [ensureDiff, mode, prTab]);
+  }, [commitTab, ensureDiff, mode, prTab]);
 
   const handleToggleCollapse = useCallback((index: number) => {
     setCollapsedFiles(prev => {
@@ -854,6 +863,9 @@ export function App() {
           comparison={comparison}
           prCommit={prCommit}
           prTab={prTab}
+          commitTab={commitTab}
+          historyCount={history.length}
+          moreHistory={moreHistory}
           commit={commit}
           files={activeSet.files}
           viewedFiles={viewedFiles}
@@ -869,6 +881,10 @@ export function App() {
             if (baseRef && headRef) void loadComparison(repo, headRef, baseRef);
           }}
           onPrTabChange={setPrTab}
+          onCommitTabChange={tab => {
+            setCommitTab(tab);
+            if (mainPaneRef.current) mainPaneRef.current.scrollTop = 0;
+          }}
           onResetPrCommit={handleResetPrCommit}
           onLayoutChange={handleLayoutChange}
           onToggleCollapseAll={handleToggleCollapseAll}
@@ -910,7 +926,7 @@ export function App() {
                 if (repo) void changeHistory(repo, nextRef);
               }}
               onSelectCommit={rev => {
-                if (repo) void selectStandaloneCommit(repo, rev, historyRef);
+                if (repo) void selectStandaloneCommit(repo, rev, historyRef, commitTab === 'graph');
               }}
               onLoadMoreHistory={() => void loadMoreHistory()}
               onFileFilterChange={setFileFilter}
@@ -943,6 +959,30 @@ export function App() {
               commits={comparison?.commits ?? []}
               moreCommits={comparison?.moreCommits ?? false}
               onSelectCommit={rev => void openPrCommit(rev)}
+            />
+          ) : mode === 'commit' && commitTab === 'graph' ? (
+            <GitGraphView
+              commits={history}
+              selectedRevision={commit?.revision ?? null}
+              refs={refs}
+              historyRef={historyRef}
+              moreHistory={moreHistory}
+              loadingHistory={loadingHistory}
+              onHistoryRefChange={nextRef => {
+                if (repo) void changeHistory(repo, nextRef);
+              }}
+              onSelectCommit={rev => {
+                if (repo) void selectStandaloneCommit(repo, rev, historyRef, true);
+              }}
+              onOpenCommitDiff={rev => {
+                setCommitTab('files');
+                if (repo && commit?.revision !== rev) {
+                  void selectStandaloneCommit(repo, rev, historyRef, false);
+                } else if (mainPaneRef.current) {
+                  mainPaneRef.current.scrollTop = 0;
+                }
+              }}
+              onLoadMoreHistory={() => void loadMoreHistory()}
             />
           ) : (
             <DiffStream

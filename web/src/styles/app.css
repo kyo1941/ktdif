@@ -49,6 +49,15 @@
   --symbol-hover-bg: rgba(88, 166, 255, 0.22);
   --symbol-hover-text: #ffffff;
 
+  --graph-0: #58a6ff;
+  --graph-1: #3fb950;
+  --graph-2: #a371f7;
+  --graph-3: #d29922;
+  --graph-4: #f778ba;
+  --graph-5: #39c5cf;
+  --graph-6: #f85149;
+  --graph-7: #7ee787;
+
   --error-surface: #24161a;
   --error-border: rgba(248, 81, 73, 0.55);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
@@ -114,6 +123,15 @@
   --symbol-hover-bg: rgba(9, 105, 218, 0.13);
   --symbol-hover-text: #0550ae;
 
+  --graph-0: #0969da;
+  --graph-1: #1a7f37;
+  --graph-2: #8250df;
+  --graph-3: #bf8700;
+  --graph-4: #bf3989;
+  --graph-5: #0b8793;
+  --graph-6: #cf222e;
+  --graph-7: #2da44e;
+
   --error-surface: #ffebe9;
   --error-border: rgba(207, 34, 46, 0.42);
   --shadow-sm: 0 1px 2px rgba(31, 35, 40, 0.08);
@@ -173,6 +191,15 @@
     --tok-type: #953800;
     --symbol-hover-bg: rgba(9, 105, 218, 0.13);
     --symbol-hover-text: #0550ae;
+
+    --graph-0: #0969da;
+    --graph-1: #1a7f37;
+    --graph-2: #8250df;
+    --graph-3: #bf8700;
+    --graph-4: #bf3989;
+    --graph-5: #0b8793;
+    --graph-6: #cf222e;
+    --graph-7: #2da44e;
 
     --error-surface: #ffebe9;
     --error-border: rgba(207, 34, 46, 0.42);
@@ -2786,6 +2813,251 @@ dialog::backdrop {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+/* ─── Git Commit Graph View ─── */
+.git-graph-view {
+  padding: 14px 18px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.git-graph-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.git-graph-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.git-graph-ref-select {
+  max-width: 240px;
+  min-width: 150px;
+}
+
+.git-graph-search {
+  flex: 1;
+  min-width: 180px;
+  max-width: 340px;
+}
+
+.git-graph-match-count {
+  font: 600 11.5px var(--mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.git-graph-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.git-graph-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.git-graph-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.graph-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding-right: 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+  transition: background 90ms ease, opacity 120ms ease;
+}
+
+.graph-row:last-child {
+  border-bottom: 0;
+}
+
+.graph-row:hover {
+  background: var(--surface-raised);
+}
+
+.graph-row.selected {
+  background: var(--accent-subtle);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.graph-row.dimmed {
+  opacity: 0.35;
+}
+
+.graph-row.matched:not(.selected) {
+  background: var(--target-bg);
+}
+
+.graph-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.graph-lanes {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+}
+
+.graph-lanes svg {
+  display: block;
+}
+
+.graph-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.graph-refs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+}
+
+.graph-ref-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: 600 11px var(--mono);
+  line-height: 1.45;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+}
+
+.graph-ref-badge.kind-local {
+  background: var(--add-bg);
+  border-color: rgba(63, 185, 80, 0.38);
+  color: var(--add-bright);
+}
+
+.graph-ref-badge.kind-local.is-head,
+.graph-ref-badge.kind-head {
+  background: var(--accent-subtle);
+  border-color: rgba(88, 166, 255, 0.5);
+  color: var(--accent);
+}
+
+.graph-ref-badge.kind-remote {
+  background: var(--ren-bg);
+  border-color: rgba(163, 113, 247, 0.34);
+  color: var(--ren-text);
+}
+
+.graph-ref-badge.kind-tag {
+  background: var(--mod-bg);
+  border-color: rgba(210, 153, 34, 0.4);
+  color: var(--mod-text);
+}
+
+.graph-head-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.graph-subject {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-row.selected .graph-subject {
+  font-weight: 600;
+}
+
+.graph-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.graph-author {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-date {
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.graph-sha {
+  font: 11.5px var(--mono);
+  color: var(--accent);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.graph-diff-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+
+.graph-row:hover .graph-diff-btn,
+.graph-row.selected .graph-diff-btn,
+.graph-row:focus-within .graph-diff-btn {
+  opacity: 1;
+}
+
+.git-graph-footer {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  justify-content: center;
 }
 
 /* ─── Responsive ─── */
