@@ -1156,6 +1156,9 @@ export function App() {
         return;
       }
       if (isSentinelPayload(event.state)) {
+        // Immediately bounce back onto the root entry so pressing Back again while the dialog is open is ignored.
+        suppressNextPopRef.current = true;
+        window.history.forward();
         setLeaveDialogOpen(true);
         return;
       }
@@ -1257,20 +1260,17 @@ export function App() {
 
   const handleStayOnPage = useCallback(() => {
     setLeaveDialogOpen(false);
-    suppressNextPopRef.current = true;
-    window.history.forward();
   }, []);
 
   const handleLeavePage = useCallback(() => {
     setLeaveDialogOpen(false);
     leavingRef.current = true;
-    window.history.back();
+    // Skip past both the current root entry and the sentinel entry behind it.
+    window.history.go(-2);
     window.setTimeout(() => {
-      // If browser has no earlier entry in this tab and didn't navigate away, try closing or restore app.
+      // If this tab has no earlier browser history entry, try closing or keep the app usable.
       window.close();
       leavingRef.current = false;
-      suppressNextPopRef.current = true;
-      window.history.forward();
       showStatus('これ以上戻る履歴がありません。タブを閉じるには ⌘W を押してください。');
     }, 300);
   }, [showStatus]);
@@ -1512,8 +1512,8 @@ export function App() {
             ktdif 内の履歴の先頭に戻っています。さらに戻ると前のページへ移動するか、タブを離れます。
           </p>
           <div className="leave-dialog-actions">
-            <button type="button" className="ghost-btn" onClick={handleLeavePage}>
-              戻る（離れる）
+            <button type="button" className="ghost-btn leave-dialog-leave" onClick={handleLeavePage}>
+              離れる
             </button>
             <button type="button" className="primary" autoFocus onClick={handleStayOnPage}>
               このまま留まる
