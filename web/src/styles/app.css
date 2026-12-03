@@ -1381,14 +1381,14 @@ input[type="search"]:hover {
 
 .code-line {
   display: grid;
-  grid-template-columns: 44px 18px minmax(0, 1fr);
+  grid-template-columns: 52px 18px minmax(0, 1fr);
   min-height: 21px;
   font: 12.5px/1.62 var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
 .diff-unified .code-line {
-  grid-template-columns: 44px 44px 18px minmax(0, 1fr);
+  grid-template-columns: 52px 44px 18px minmax(0, 1fr);
 }
 
 .code-line.right-side {
@@ -1415,8 +1415,7 @@ input[type="search"]:hover {
 .line-plus-badge {
   position: absolute;
   left: 3px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 2px;
   width: 16px;
   height: 16px;
   border-radius: 4px;
