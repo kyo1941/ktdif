@@ -1,15 +1,18 @@
+import { installRepositoryPicker, rememberRepository } from './repository-picker.js';
+import { installReviewDividers } from './resize.js';
+
 const byId = id => document.getElementById(id);
 const dom = Object.fromEntries([
-  'repo-name', 'repo-path', 'open-form', 'ref-form', 'ref', 'history', 'load-more',
+  'repo-name', 'ref-filter', 'history', 'load-more',
   'file-count', 'changes', 'empty', 'view', 'commit-sha', 'commit-title', 'file-title',
   'go-back', 'location', 'versions', 'code-view', 'hint', 'status', 'candidates', 'candidate-list',
 ].map(id => [id, byId(id)]));
 
-const state = { repo: null, history: [], commit: null, fileIndex: null, view: null, back: [] };
-let repositoryRequest = 0;
+const state = { repo: null, ref: '', history: [], commit: null, fileIndex: null, view: null, back: [] };
+let historyRequest = 0;
 let selectionRequest = 0;
 let navigationRequest = 0;
-let loadingHistoryFor = null;
+let loadingHistoryRequest = null;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -197,49 +200,79 @@ function renderDefinition(view) {
 }
 
 async function openRepository(path) {
-  const request = ++repositoryRequest;
-  ++selectionRequest;
-  ++navigationRequest;
-  status('リポジトリを読み込み中…');
+  const repo = await api('open', {}, { path });
+  state.repo = repo;
+  dom['repo-name'].textContent = name(repo.root);
+  dom['repo-name'].title = repo.root;
+  dom['repo-name'].hidden = false;
+  rememberRepository(repo.root);
+  void loadRefs(repo);
+  void changeHistory('');
+}
+
+async function loadRefs(repo) {
+  const filter = dom['ref-filter'];
+  filter.replaceChildren(new Option('すべての履歴', ''));
+  filter.disabled = true;
   try {
-    const repo = await api('open', {}, { path });
-    if (request !== repositoryRequest) return;
-    Object.assign(state, { repo, history: [], commit: null, fileIndex: null, view: null, back: [] });
-    dom['repo-name'].textContent = name(repo.root);
-    dom['repo-name'].title = repo.root;
-    dom['repo-name'].hidden = false;
-    dom['repo-path'].value = repo.root;
-    dom['load-more'].hidden = true;
-    localStorage.setItem('ktdif.repo', repo.root);
-    renderHistory();
-    renderChanges();
-    renderView();
-    await loadHistory();
-    if (request === repositoryRequest && !state.commit) {
-      if (state.history.length) await selectCommit('HEAD');
-      else if (dom.status.textContent === 'リポジトリを読み込み中…') status('このリポジトリにはコミットがありません。');
+    const refs = await api('refs');
+    if (repo !== state.repo) return;
+    const groups = [
+      ['local', 'ローカルブランチ'],
+      ['remote', 'リモートブランチ'],
+      ['tag', 'タグ'],
+    ];
+    for (const [kind, label] of groups) {
+      const options = refs.filter(ref => ref.kind === kind);
+      if (!options.length) continue;
+      const group = element('optgroup');
+      group.label = label;
+      group.append(...options.map(ref => new Option(ref.name, ref.id)));
+      filter.append(group);
     }
+    filter.disabled = !refs.length;
   } catch (error) {
-    if (request === repositoryRequest) status(error.message, true);
+    if (repo === state.repo) filter.title = error.message;
+  }
+}
+
+async function changeHistory(ref) {
+  const request = ++historyRequest;
+  const selection = ++selectionRequest;
+  ++navigationRequest;
+  Object.assign(state, { ref, history: [], commit: null, fileIndex: null, view: null, back: [] });
+  dom['load-more'].hidden = true;
+  renderHistory();
+  renderChanges();
+  renderView();
+  status('コミットを読み込み中…');
+  const loaded = await loadHistory();
+  if (!loaded || request !== historyRequest || selection !== selectionRequest) return;
+  if (state.history.length) {
+    await selectCommit(ref ? state.history[0].revision : 'HEAD');
+  } else {
+    status('この履歴にはコミットがありません。');
   }
 }
 
 async function loadHistory() {
-  const repo = state.repo;
-  if (!repo || loadingHistoryFor === repo) return;
-  loadingHistoryFor = repo;
+  const request = historyRequest;
+  if (!state.repo || loadingHistoryRequest === request) return false;
+  loadingHistoryRequest = request;
   dom['load-more'].disabled = true;
   try {
-    const { entries, more } = await api('commits', { offset: state.history.length });
-    if (repo !== state.repo) return;
+    const { entries, more } = await api('commits', { offset: state.history.length, ref: state.ref });
+    if (request !== historyRequest) return false;
     state.history.push(...entries);
     dom['load-more'].hidden = !more;
     renderHistory();
+    return true;
   } catch (error) {
-    if (repo === state.repo) status(error.message, true);
+    if (request === historyRequest) status(error.message, true);
+    return false;
   } finally {
-    if (loadingHistoryFor === repo) {
-      loadingHistoryFor = null;
+    if (loadingHistoryRequest === request) {
+      loadingHistoryRequest = null;
       dom['load-more'].disabled = false;
     }
   }
@@ -321,14 +354,9 @@ async function openDefinition(target, request) {
   status('');
 }
 
-dom['open-form'].onsubmit = event => {
-  event.preventDefault();
-  void openRepository(dom['repo-path'].value.trim());
-};
-dom['ref-form'].onsubmit = event => {
-  event.preventDefault();
-  void selectCommit(dom.ref.value.trim());
-};
+installRepositoryPicker(openRepository);
+installReviewDividers();
+dom['ref-filter'].onchange = () => void changeHistory(dom['ref-filter'].value);
 dom['load-more'].onclick = () => void loadHistory();
 dom['go-back'].onclick = () => {
   const previous = state.back.pop();
@@ -340,8 +368,6 @@ dom['go-back'].onclick = () => {
   status('');
 };
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !dom.candidates.open) status('');
+  if (event.key === 'Escape' && !document.querySelector('dialog[open]')) status('');
 });
 
-const recent = localStorage.getItem('ktdif.repo');
-if (recent) dom['repo-path'].value = recent;

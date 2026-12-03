@@ -12,36 +12,37 @@
   <header class="topbar">
     <a href="/" class="brand"><span class="mark" aria-hidden="true">±</span>ktdif</a>
     <span class="repo-name" id="repo-name" hidden></span>
-    <form id="open-form" class="open-form" aria-label="リポジトリを開く">
-      <label class="sr-only" for="repo-path">ローカルリポジトリのパス</label>
-      <input id="repo-path" name="path" placeholder="/path/to/repository" required spellcheck="false" autocomplete="off">
-      <button type="submit" class="primary">開く</button>
-    </form>
+    <button id="choose-repo" type="button" class="primary choose-repo">リポジトリを選ぶ</button>
   </header>
 
-  <main class="workspace">
-    <aside class="sidebar" aria-label="レビュー対象">
-      <section class="history panel">
+  <main id="workspace" class="workspace">
+    <aside id="sidebar" class="sidebar" aria-label="レビュー対象">
+      <section id="history-panel" class="history panel">
         <h2>コミット</h2>
-        <form id="ref-form" class="ref-form">
-          <label class="sr-only" for="ref">コミット SHA・ブランチ・タグ</label>
-          <input id="ref" placeholder="SHA・ブランチ・タグ" required spellcheck="false" autocomplete="off">
-          <button type="submit">移動</button>
-        </form>
+        <div class="ref-filter">
+          <label class="sr-only" for="ref-filter">ブランチ・タグで絞り込む</label>
+          <select id="ref-filter" disabled><option value="">すべての履歴</option></select>
+        </div>
         <div id="history" class="scroll-list"></div>
         <button id="load-more" class="more" type="button" hidden>さらに表示</button>
       </section>
+      <div id="history-divider" class="resize-divider horizontal" role="separator" tabindex="0"
+        aria-label="コミットと変更ファイルの高さ" aria-controls="history-panel" aria-orientation="horizontal"></div>
       <section class="changes panel">
         <div class="section-title"><h2>変更ファイル</h2><span id="file-count"></span></div>
         <div id="changes" class="scroll-list"></div>
       </section>
     </aside>
 
+    <div id="sidebar-divider" class="resize-divider vertical" role="separator" tabindex="0"
+      aria-label="左サイドバーの幅" aria-controls="sidebar" aria-orientation="vertical"></div>
+
     <section class="review" aria-label="差分と定義">
       <div id="empty" class="empty">
         <span class="empty-mark" aria-hidden="true">±</span>
         <h1>コミットをレビュー</h1>
         <p>ローカルの Git リポジトリを開いて、確認したいコミットを選択してください。</p>
+        <button id="choose-repo-empty" type="button" class="primary">リポジトリを選ぶ</button>
       </div>
 
       <div id="view" class="view" hidden>
@@ -61,6 +62,26 @@
   </main>
 
   <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+  <dialog id="repository-picker" class="repository-picker" aria-labelledby="repository-picker-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="repository-picker-title">リポジトリを選ぶ</h2>
+      <button autofocus>閉じる</button>
+    </form>
+    <section id="recent-repos" class="recent-repos" hidden>
+      <h3>最近開いたリポジトリ</h3>
+      <div id="recent-list" class="folder-list"></div>
+    </section>
+    <section class="browse-folders" aria-label="ローカルのフォルダ">
+      <div class="folder-toolbar">
+        <button id="folder-home" type="button">ホーム</button>
+        <button id="folder-up" type="button" disabled>上のフォルダ</button>
+        <button id="open-current-folder" type="button" class="primary" hidden>このリポジトリを開く</button>
+      </div>
+      <div id="folder-path" class="folder-path"></div>
+      <p id="folder-status" class="folder-status" role="status" hidden></p>
+      <div id="folder-list" class="folder-list" tabindex="-1"></div>
+    </section>
+  </dialog>
   <dialog id="candidates">
     <form method="dialog" class="dialog-header"><h2>定義を選択</h2><button>閉じる</button></form>
     <div id="candidate-list"></div>
