@@ -1,4 +1,5 @@
 import { baseName } from '../lib/diff';
+import { KtdifLogoIcon } from './Icons';
 
 interface EmptyStateProps {
   recentPaths: string[];
@@ -10,7 +11,9 @@ export function EmptyState({ recentPaths, onOpenPicker, onSelectRepo }: EmptySta
   return (
     <div className="empty">
       <div className="empty-card">
-        <span className="empty-mark" aria-hidden="true">±</span>
+        <span className="empty-mark" aria-hidden="true">
+          <KtdifLogoIcon />
+        </span>
         <h1>Kotlin の変更を PR 感覚でレビュー</h1>
         <p>
           ローカルの Git リポジトリを開いて、ブランチ間の差分や各コミットの変更を閲覧できます。

@@ -1,3 +1,47 @@
+import { useId } from 'react';
+
+export function KtdifLogoIcon({ className = 'brand-logo' }: { className?: string }) {
+  const uid = useId();
+  const bgId = `ktdif-bg-${uid}`;
+  const shineId = `ktdif-shine-${uid}`;
+  return (
+    <svg className={className} viewBox="0 0 64 64" aria-hidden="true">
+      <defs>
+        <linearGradient id={bgId} x1="4" y1="60" x2="60" y2="4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#581CFF" />
+          <stop offset="55%" stopColor="#7F52FF" />
+          <stop offset="100%" stopColor="#CC1EE6" />
+        </linearGradient>
+        <linearGradient id={shineId} x1="2" y1="2" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="14" fill={`url(#${bgId})`} />
+      <path d="M16 2 H42 L2 42 V16 C2 8.3 8.3 2 16 2 Z" fill={`url(#${shineId})`} />
+      <path
+        d="M21 20 V44 M43 44 V27 C43 21 39 18 33 18 H31"
+        stroke="#FFFFFF"
+        strokeWidth="5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      <path
+        d="M35 13 L29.5 18 L35 23"
+        stroke="#FFFFFF"
+        strokeWidth="4.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      <circle cx="21" cy="18" r="5.2" fill="#FB7185" stroke="#FFFFFF" strokeWidth="2.5" />
+      <circle cx="21" cy="46" r="5" fill="#FFFFFF" />
+      <circle cx="43" cy="46" r="5.2" fill="#4ADE80" stroke="#FFFFFF" strokeWidth="2.5" />
+    </svg>
+  );
+}
+
 export function SidebarIcon() {
   return (
     <svg className="icon" viewBox="0 0 16 16" aria-hidden="true">

@@ -4,6 +4,7 @@ import { baseName, shortSha } from '../lib/diff';
 import {
   CaretDownIcon,
   CommitIcon,
+  KtdifLogoIcon,
   MonitorIcon,
   MoonIcon,
   PullRequestIcon,
@@ -125,7 +126,9 @@ export function Topbar({
     <header className="topbar">
       <div className="topbar-left">
         <a href="/" className="brand">
-          <span className="mark" aria-hidden="true">±</span>
+          <span className="mark" aria-hidden="true">
+            <KtdifLogoIcon />
+          </span>
           <span className="brand-name">ktdif</span>
         </a>
         <span className="topbar-sep" aria-hidden="true">/</span>
