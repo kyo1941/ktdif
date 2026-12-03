@@ -2,6 +2,7 @@ function resize({ handle, container, key, variable, initial, range, position, un
   const { document, localStorage, ResizeObserver } = environment;
   const divider = document.getElementById(handle);
   const layout = document.getElementById(container);
+  if (!divider || !layout) return;
   const saved = Number(localStorage.getItem(key));
   let preference = saved > 0 ? saved : initial;
   let pointer = null;
@@ -54,16 +55,23 @@ function resize({ handle, container, key, variable, initial, range, position, un
 export function installReviewDividers(environment = globalThis) {
   resize({
     handle: 'sidebar-divider', container: 'workspace', key: 'ktdif.sidebarWidth',
-    variable: '--sidebar-width', initial: 304, unit: 'px',
-    range: layout => [190, Math.max(190, Math.min(720, Math.floor(layout.clientWidth * .55)))],
+    variable: '--sidebar-width', initial: 284, unit: 'px',
+    range: layout => [190, Math.max(190, Math.min(540, Math.floor(layout.clientWidth * 0.45)))],
     position: (event, box) => event.clientX - box.left,
     smaller: 'ArrowLeft', larger: 'ArrowRight', step: 16,
   }, environment);
   resize({
     handle: 'history-divider', container: 'sidebar', key: 'ktdif.historyHeight',
-    variable: '--history-height', initial: 55, unit: '%',
+    variable: '--history-height', initial: 44, unit: '%',
     range: () => [20, 80],
     position: (event, box) => 100 * (event.clientY - box.top) / box.height,
     smaller: 'ArrowUp', larger: 'ArrowDown', step: 5,
+  }, environment);
+  resize({
+    handle: 'inspector-divider', container: 'workspace', key: 'ktdif.inspectorWidth',
+    variable: '--inspector-width', initial: 460, unit: 'px',
+    range: layout => [280, Math.max(280, Math.min(760, Math.floor(layout.clientWidth * 0.55)))],
+    position: (event, box) => (box.right ?? box.left + box.width) - event.clientX,
+    smaller: 'ArrowRight', larger: 'ArrowLeft', step: 20,
   }, environment);
 }
