@@ -2547,6 +2547,27 @@ dialog::backdrop {
   border-left-color: var(--mod-text);
 }
 
+.review-pending-item.is-submitted {
+  border-left-color: var(--accent);
+}
+
+.review-pending-item.is-submitted:hover {
+  border-left-color: var(--accent);
+}
+
+.open-threads-popover {
+  width: 380px;
+}
+
+.open-threads-list {
+  max-height: 320px;
+}
+
+.open-thread-replies {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .review-pending-item-head {
   display: flex;
   align-items: center;
@@ -2718,6 +2739,15 @@ dialog::backdrop {
 
 .comment-thread {
   border-left: 3px solid var(--accent);
+}
+
+.comment-thread.jump-highlight {
+  animation: thread-jump-flash 1.3s ease;
+}
+
+@keyframes thread-jump-flash {
+  0% { box-shadow: 0 0 0 2px var(--accent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 .comment-thread.has-pending {

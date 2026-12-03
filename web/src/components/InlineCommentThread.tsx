@@ -185,7 +185,7 @@ export function InlineThreadCard({ thread, fallbackCodeLineKinds, actions }: Inl
   if (thread.status === 'closed' && !expandedClosed) {
     const firstLine = thread.messages[0]?.body.split(/\r?\n/)[0] ?? '';
     return (
-      <div className="comment-thread closed-bar">
+      <div className="comment-thread closed-bar" data-thread-id={thread.id}>
         <div className="closed-bar-left">
           <span className="closed-pill">Closed</span>
           <span className={`side-badge ${thread.side}`}>{thread.side === 'before' ? '変更前' : '変更後'}</span>
@@ -221,7 +221,10 @@ export function InlineThreadCard({ thread, fallbackCodeLineKinds, actions }: Inl
   }
 
   return (
-    <div className={`comment-thread${thread.status === 'closed' ? ' is-closed' : ''}${hasPending ? ' has-pending' : ''}`}>
+    <div
+      className={`comment-thread${thread.status === 'closed' ? ' is-closed' : ''}${hasPending ? ' has-pending' : ''}`}
+      data-thread-id={thread.id}
+    >
       <div className="comment-thread-header">
         <div className="comment-thread-meta">
           <span className={`side-badge ${thread.side}`}>{thread.side === 'before' ? '変更前' : '変更後'}</span>

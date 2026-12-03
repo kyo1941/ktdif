@@ -41,7 +41,7 @@ interface PrHeaderProps {
   onSubmitReview: (decision: ReviewDecision, summary: string) => Promise<boolean>;
   onCloseAllComments: () => void;
   onDeleteAllComments: () => void;
-  onJumpToFilePath: (path: string) => void;
+  onJumpToThread: (thread: ReviewThread) => void;
 }
 
 function RefOptions({ refs }: { refs: GitRef[] }) {
@@ -104,24 +104,31 @@ export function PrHeader({
   onSubmitReview,
   onCloseAllComments,
   onDeleteAllComments,
-  onJumpToFilePath,
+  onJumpToThread,
 }: PrHeaderProps) {
   const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
+  const [openMenuOpen, setOpenMenuOpen] = useState(false);
   const [decision, setDecision] = useState<ReviewDecision>('comment');
   const [summary, setSummary] = useState('');
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const openPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!reviewMenuOpen) return;
+    if (!reviewMenuOpen && !openMenuOpen) return;
     const onMouseDown = (event: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (reviewMenuOpen && popoverRef.current && !popoverRef.current.contains(target)) {
         setReviewMenuOpen(false);
+      }
+      if (openMenuOpen && openPopoverRef.current && !openPopoverRef.current.contains(target)) {
+        setOpenMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
         setReviewMenuOpen(false);
+        setOpenMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onMouseDown, true);
@@ -130,12 +137,22 @@ export function PrHeader({
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [reviewMenuOpen]);
+  }, [openMenuOpen, reviewMenuOpen]);
 
   const totals = computeTotals(files);
   const viewedCount = files.filter(f => viewedFiles.has(f.after ?? f.before ?? '')).length;
   const showDiffControls = mode === 'commit' || prTab === 'files';
   const pendingGroups = useMemo(() => collectPendingReviewGroups(threads), [threads]);
+  const openThreads = useMemo(() =>
+    threads
+      .filter(thread => thread.status === 'open')
+      .sort((a, b) =>
+        a.path.localeCompare(b.path) ||
+        a.startLine - b.startLine ||
+        a.endLine - b.endLine ||
+        a.side.localeCompare(b.side) ||
+        a.createdAt.localeCompare(b.createdAt)),
+  [threads]);
   const totalCommentCount = threads.length;
 
   const handleSubmit = async () => {
@@ -274,7 +291,10 @@ export function PrHeader({
                   type="button"
                   className={`review-submit-trigger${pendingCommentCount > 0 ? ' primary' : ' ghost-btn'}`}
                   aria-expanded={reviewMenuOpen}
-                  onClick={() => setReviewMenuOpen(prev => !prev)}
+                  onClick={() => {
+                    setOpenMenuOpen(false);
+                    setReviewMenuOpen(prev => !prev);
+                  }}
                 >
                   <CommentIcon />
                   <span>{pendingCommentCount > 0 ? 'Finish review' : 'Review'}</span>
@@ -357,7 +377,7 @@ export function PrHeader({
                               title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}`}
                               onClick={() => {
                                 setReviewMenuOpen(false);
-                                onJumpToFilePath(thread.path);
+                                onJumpToThread(thread);
                               }}
                             >
                               <div className="review-pending-item-head">
@@ -387,6 +407,66 @@ export function PrHeader({
 
               {totalCommentCount > 0 && (
                 <>
+                  <div ref={openPopoverRef} className="review-submit-wrap">
+                    <button
+                      type="button"
+                      className="ghost-btn comment-bulk-btn"
+                      disabled={openCommentCount === 0}
+                      aria-expanded={openMenuOpen}
+                      title="Open スレッド一覧を開いてジャンプ"
+                      onClick={() => {
+                        setReviewMenuOpen(false);
+                        setOpenMenuOpen(prev => !prev);
+                      }}
+                    >
+                      <span>Open</span>
+                      <span className="count-pill comment-bulk-count">{openCommentCount}</span>
+                      <CaretDownIcon />
+                    </button>
+
+                    {openMenuOpen && openThreads.length > 0 && (
+                      <div className="review-popover open-threads-popover" role="dialog" aria-label="Open スレッド一覧">
+                        <div className="review-popover-title">
+                          <span>Open スレッド</span>
+                          <span className="review-popover-counts">{openThreads.length}件</span>
+                        </div>
+                        <div className="review-pending-list open-threads-list">
+                          {openThreads.map(thread => {
+                            const hasPending = thread.messages.some(m => m.pending);
+                            const preview = thread.messages[thread.messages.length - 1]?.body ?? '';
+                            return (
+                              <button
+                                key={thread.id}
+                                type="button"
+                                className={`review-pending-item${hasPending ? '' : ' is-submitted'}`}
+                                title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}`}
+                                onClick={() => {
+                                  setOpenMenuOpen(false);
+                                  onJumpToThread(thread);
+                                }}
+                              >
+                                <div className="review-pending-item-head">
+                                  <span className="review-pending-file">{baseName(thread.path)}</span>
+                                  <code className="review-pending-line">
+                                    {formatLineRange(thread.startLine, thread.endLine)}
+                                  </code>
+                                  {hasPending && <span className="pending-pill">Pending</span>}
+                                  <span className={`side-badge ${thread.side}`}>
+                                    {thread.side === 'before' ? '変更前' : '変更後'}
+                                  </span>
+                                </div>
+                                <div className="review-pending-body">{preview}</div>
+                                {thread.messages.length > 1 && (
+                                  <div className="open-thread-replies">全 {thread.messages.length} 件のコメント</div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     className="ghost-btn comment-bulk-btn"
@@ -394,8 +474,7 @@ export function PrHeader({
                     title={`Open スレッド ${openCommentCount} 件をすべて Close にする`}
                     onClick={onCloseAllComments}
                   >
-                    <span>すべてClose</span>
-                    <span className="count-pill comment-bulk-count">{openCommentCount}</span>
+                    すべてClose
                   </button>
                   <button
                     type="button"

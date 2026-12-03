@@ -115,6 +115,7 @@ export function App() {
   const inspectorReqRef = useRef(0);
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const pendingThreadJumpRef = useRef<{ fileIndex: number; threadId: string } | null>(null);
   const diffLoadingRef = useRef<Set<number>>(new Set());
   const historyLoadingRef = useRef(false);
   const inspectorStateRef = useRef({ open: false, entries: inspectorEntries, index: inspectorIndex });
@@ -530,10 +531,62 @@ export function App() {
     });
   }, [ensureDiff, mode, prTab]);
 
-  const jumpToFilePath = useCallback((filePath: string) => {
-    const idx = activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === filePath);
-    if (idx >= 0) jumpToFile(idx);
-  }, [activeSet.files, jumpToFile]);
+  const scrollToThreadElement = useCallback((threadId: string): boolean => {
+    const container = mainPaneRef.current;
+    if (!container) return false;
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(threadId)
+      : threadId.replace(/["\\]/g, '\\$&');
+    const el = container.querySelector<HTMLElement>(`[data-thread-id="${escaped}"]`);
+    if (!el) return false;
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const top = elRect.top - containerRect.top + container.scrollTop - Math.max(48, (container.clientHeight - elRect.height) / 3);
+    container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    el.classList.remove('jump-highlight');
+    void el.offsetWidth;
+    el.classList.add('jump-highlight');
+    window.setTimeout(() => el.classList.remove('jump-highlight'), 1400);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingThreadJumpRef.current;
+    if (!pending) return;
+    if (diffCache[pending.fileIndex]?.status !== 'loaded') return;
+    pendingThreadJumpRef.current = null;
+    window.requestAnimationFrame(() => {
+      scrollToThreadElement(pending.threadId);
+    });
+  }, [diffCache, scrollToThreadElement]);
+
+  const jumpToThread = useCallback((thread: ReviewThread) => {
+    if (mode === 'pr' && prTab !== 'files') setPrTab('files');
+    const idx = activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === thread.path);
+    if (idx < 0) return;
+    setCollapsedFiles(prev => {
+      if (!prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.delete(idx);
+      return next;
+    });
+    ensureDiff(idx);
+    setActiveFileIndex(idx);
+    pendingThreadJumpRef.current = { fileIndex: idx, threadId: thread.id };
+    window.requestAnimationFrame(() => {
+      if (scrollToThreadElement(thread.id)) {
+        pendingThreadJumpRef.current = null;
+        return;
+      }
+      const container = mainPaneRef.current;
+      const card = cardNodesRef.current.get(idx);
+      if (!container || !card) return;
+      const containerRect = container.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const top = cardRect.top - containerRect.top + container.scrollTop - 12;
+      container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
+  }, [activeSet.files, ensureDiff, mode, prTab, scrollToThreadElement]);
 
   const handleToggleCollapse = useCallback((index: number) => {
     setCollapsedFiles(prev => {
@@ -994,7 +1047,7 @@ export function App() {
           onSubmitReview={handleSubmitReview}
           onCloseAllComments={handleCloseAllComments}
           onDeleteAllComments={handleDeleteAllComments}
-          onJumpToFilePath={jumpToFilePath}
+          onJumpToThread={jumpToThread}
         />
       )}
 
