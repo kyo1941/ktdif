@@ -1,0 +1,12 @@
+{
+  "name": "ktdif",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node src/main.ts",
+    "start": "node src/main.ts",
+    "test": "node --test"
+  }
+}
