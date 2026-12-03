@@ -155,7 +155,6 @@ dialog::backdrop { background: #070a13bc; }
   .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(140px, 30%) minmax(0, 1fr); }
   .sidebar { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0,1fr); border-right: 0; border-bottom: 1px solid var(--border); }
   .changes { border-top: 0; border-left: 1px solid var(--border); }
-  .diff-grid, .versions { min-width: 580px; }
   .view { overflow: hidden; }
   .version { font-size: .8rem; }
   .commit-line { padding: 8px 10px; }
