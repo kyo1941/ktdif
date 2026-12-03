@@ -60,6 +60,7 @@ const state = {
   inspector: {
     open: false,
     loading: false,
+    pending: null,
     error: '',
     entries: [],
     index: -1,
@@ -71,6 +72,7 @@ let reviewRequest = 0;
 let historyRequest = 0;
 let loadingHistoryRequest = null;
 let inspectorRequest = 0;
+let inspectorLoadingTimer = null;
 let warmTimer = null;
 let pollTimer = null;
 let analysisGeneration = 0;
@@ -882,6 +884,40 @@ function renderReviewArea() {
 
 // ─── Right Definition Inspector ───
 
+function clearInspectorLoadingTimer() {
+  if (inspectorLoadingTimer) {
+    clearTimeout(inspectorLoadingTimer);
+    inspectorLoadingTimer = null;
+  }
+}
+
+const skeletonPattern = [
+  [0, 34], [0, 0], [0, 52], [2, 68], [2, 44], [4, 74], [4, 58],
+  [2, 26], [0, 0], [0, 62], [2, 80], [2, 48], [2, 64], [4, 42],
+  [2, 30], [0, 18],
+];
+
+function renderInspectorSkeleton() {
+  const wrap = el('div', 'inspector-skeleton');
+  wrap.setAttribute('aria-busy', 'true');
+  wrap.setAttribute('aria-label', '定義を読み込み中');
+  skeletonPattern.forEach(([indent, width], index) => {
+    const row = el('div', 'skeleton-row');
+    row.append(el('span', 'skeleton-num'), el('span', ''));
+    const cell = el('div', '');
+    if (width > 0) {
+      const bar = el('div', 'skeleton-bar');
+      bar.style.marginLeft = (indent * 10) + 'px';
+      bar.style.width = width + '%';
+      bar.style.animationDelay = ((index % 6) * 110) + 'ms';
+      cell.append(bar);
+    }
+    row.append(cell);
+    wrap.append(row);
+  });
+  return wrap;
+}
+
 function setInspectorOpen(open) {
   state.inspector.open = open;
   dom.inspector.hidden = !open;
@@ -897,28 +933,26 @@ function renderInspector() {
   dom['inspector-back'].disabled = insp.index <= 0;
   dom['inspector-forward'].disabled = insp.index < 0 || insp.index >= insp.entries.length - 1;
 
-  const entry = insp.entries[insp.index];
   if (insp.loading) {
-    dom['inspector-side-badge'].hidden = !entry?.side;
-    if (entry?.side) {
-      dom['inspector-side-badge'].className = 'side-badge ' + entry.side;
-      dom['inspector-side-badge'].textContent = entry.side === 'before' ? '変更前' : '変更後';
+    const pending = insp.pending;
+    dom['inspector-side-badge'].hidden = !pending?.side;
+    if (pending?.side) {
+      dom['inspector-side-badge'].className = 'side-badge ' + pending.side;
+      dom['inspector-side-badge'].textContent = pending.side === 'before' ? '変更前' : '変更後';
     }
-    dom['inspector-rev'].textContent = entry ? shortSha(entry.sourceRevision) : '';
-    dom['inspector-path'].textContent = entry?.symbol ? `${entry.symbol} の定義を検索中` : '定義を検索中…';
+    dom['inspector-rev'].textContent = pending ? shortSha(pending.sourceRevision) : '';
+    dom['inspector-path'].textContent = pending?.symbol || '';
     dom['inspector-location'].textContent = '';
     dom['inspector-candidates'].hidden = true;
-    const box = el('div', 'inspector-state');
-    box.append(
-      el('div', 'spinner'),
-      el('div', '', 'Kotlin の定義を解決しています…'),
-      el('div', 'commit-meta', '初回は対象コミットの Gradle 取り込みに時間がかかります'),
-    );
-    dom['inspector-body'].replaceChildren(box);
-    dom['inspector-footer'].textContent = '差分はそのまま閲覧を続けられます';
+    dom['inspector-body'].replaceChildren(renderInspectorSkeleton());
+    const revStatus = pending ? state.analysisStates.get(pending.sourceRevision)?.status : '';
+    dom['inspector-footer'].textContent = revStatus === 'ready'
+      ? ''
+      : 'Gradle の取り込み完了後に定義を表示します';
     return;
   }
 
+  const entry = insp.entries[insp.index];
   if (insp.error || !entry) {
     dom['inspector-candidates'].hidden = true;
     dom['inspector-location'].textContent = '';
@@ -1003,23 +1037,34 @@ async function loadTargetLines(target) {
 async function switchInspectorCandidate(entry, idx) {
   const req = ++inspectorRequest;
   const target = entry.targets[idx];
-  state.inspector.loading = true;
-  state.inspector.error = '';
-  renderInspector();
+  clearInspectorLoadingTimer();
+  inspectorLoadingTimer = setTimeout(() => {
+    inspectorLoadingTimer = null;
+    if (req !== inspectorRequest) return;
+    state.inspector.loading = true;
+    state.inspector.pending = { side: entry.side, symbol: target.path, sourceRevision: target.revision };
+    state.inspector.error = '';
+    renderInspector();
+  }, 180);
   try {
     const lines = await loadTargetLines(target);
     if (req !== inspectorRequest) return;
+    clearInspectorLoadingTimer();
     entry.selectedTarget = idx;
     entry.lines = lines;
     entry.from = Math.max(0, target.line - 40);
     entry.to = Math.min(lines.length, target.line + 45);
     entry.scrollToTarget = true;
     state.inspector.loading = false;
+    state.inspector.pending = null;
+    state.inspector.error = '';
     renderInspector();
   } catch (error) {
     if (req !== inspectorRequest) return;
+    clearInspectorLoadingTimer();
     state.inspector.loading = false;
-    state.inspector.error = error.message;
+    state.inspector.pending = null;
+    status(error.message, true);
     renderInspector();
   }
 }
@@ -1027,28 +1072,25 @@ async function switchInspectorCandidate(entry, idx) {
 async function openDefinitionFromSymbol(source, position, meta = {}) {
   if (!source || !kotlinPath(source.path)) return;
   const req = ++inspectorRequest;
-  state.inspector.open = true;
-  state.inspector.loading = true;
-  state.inspector.error = '';
-  const pendingEntry = {
+  clearInspectorLoadingTimer();
+  const pendingMeta = {
     side: meta.side || '',
     symbol: meta.symbol || '',
     sourceRevision: source.revision,
-    targets: [],
-    selectedTarget: 0,
-    lines: [],
-    from: 0,
-    to: 0,
-    scrollToTarget: true,
   };
-  const nextEntries = state.inspector.entries.slice(0, state.inspector.index + 1);
-  nextEntries.push(pendingEntry);
-  state.inspector.entries = nextEntries;
-  state.inspector.index = nextEntries.length - 1;
-  renderInspector();
+  const isWarm = state.analysisStates.get(source.revision)?.status === 'ready';
+  inspectorLoadingTimer = setTimeout(() => {
+    inspectorLoadingTimer = null;
+    if (req !== inspectorRequest) return;
+    state.inspector.open = true;
+    state.inspector.loading = true;
+    state.inspector.pending = pendingMeta;
+    state.inspector.error = '';
+    renderInspector();
+  }, isWarm ? 180 : 120);
 
   const targetsForPoll = kotlinTargetsForView().map(target => target.revision);
-  if (state.analysisStates.get(source.revision)?.status !== 'ready') {
+  if (!isWarm) {
     state.analysisStates.set(source.revision, { status: 'preparing', detail: 'Kotlin の定義を解決中…' });
     renderAnalysisControl();
   }
@@ -1064,31 +1106,43 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
     if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
     if (!targets.length) {
-      state.inspector.entries.pop();
-      state.inspector.index = state.inspector.entries.length - 1;
+      clearInspectorLoadingTimer();
       state.inspector.loading = false;
-      state.inspector.error = 'このリビジョン内で定義を解決できませんでした（外部ライブラリ・生成コードは対象外です）。';
-      renderInspector();
+      state.inspector.pending = null;
+      if (state.inspector.open && state.inspector.entries[state.inspector.index]) renderInspector();
+      status('このリビジョン内で定義を解決できませんでした。');
       return;
     }
     const lines = await loadTargetLines(targets[0]);
     if (req !== inspectorRequest) return;
-    pendingEntry.targets = targets;
-    pendingEntry.selectedTarget = 0;
-    pendingEntry.lines = lines;
-    pendingEntry.from = Math.max(0, targets[0].line - 40);
-    pendingEntry.to = Math.min(lines.length, targets[0].line + 45);
-    pendingEntry.scrollToTarget = true;
+    clearInspectorLoadingTimer();
+    const entry = {
+      ...pendingMeta,
+      targets,
+      selectedTarget: 0,
+      lines,
+      from: Math.max(0, targets[0].line - 40),
+      to: Math.min(lines.length, targets[0].line + 45),
+      scrollToTarget: true,
+    };
+    const nextEntries = state.inspector.entries.slice(0, state.inspector.index + 1);
+    nextEntries.push(entry);
+    state.inspector.entries = nextEntries;
+    state.inspector.index = nextEntries.length - 1;
+    state.inspector.open = true;
     state.inspector.loading = false;
+    state.inspector.pending = null;
+    state.inspector.error = '';
+    status('');
     renderInspector();
   } catch (error) {
     if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
     if (req !== inspectorRequest) return;
-    state.inspector.entries.pop();
-    state.inspector.index = state.inspector.entries.length - 1;
+    clearInspectorLoadingTimer();
     state.inspector.loading = false;
-    state.inspector.error = error.message;
-    renderInspector();
+    state.inspector.pending = null;
+    if (state.inspector.open && state.inspector.entries[state.inspector.index]) renderInspector();
+    status(error.message, true);
   }
 }
 
@@ -1239,6 +1293,9 @@ async function openRepository(path, previous = {}) {
   state.fileFilter = '';
   dom['file-filter'].value = '';
   state.collapsedDirs.clear();
+  clearInspectorLoadingTimer();
+  state.inspector.loading = false;
+  state.inspector.pending = null;
   setInspectorOpen(false);
   state.inspector.entries = [];
   state.inspector.index = -1;
@@ -1390,12 +1447,18 @@ dom['file-filter'].oninput = () => {
 
 dom['inspector-close'].onclick = () => {
   ++inspectorRequest;
+  clearInspectorLoadingTimer();
+  state.inspector.loading = false;
+  state.inspector.pending = null;
   setInspectorOpen(false);
 };
 dom['inspector-back'].onclick = () => {
   if (state.inspector.index > 0) {
+    ++inspectorRequest;
+    clearInspectorLoadingTimer();
     state.inspector.index--;
     state.inspector.loading = false;
+    state.inspector.pending = null;
     state.inspector.error = '';
     state.inspector.entries[state.inspector.index].scrollToTarget = true;
     renderInspector();
@@ -1403,8 +1466,11 @@ dom['inspector-back'].onclick = () => {
 };
 dom['inspector-forward'].onclick = () => {
   if (state.inspector.index < state.inspector.entries.length - 1) {
+    ++inspectorRequest;
+    clearInspectorLoadingTimer();
     state.inspector.index++;
     state.inspector.loading = false;
+    state.inspector.pending = null;
     state.inspector.error = '';
     state.inspector.entries[state.inspector.index].scrollToTarget = true;
     renderInspector();
@@ -1415,6 +1481,9 @@ document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
   if (state.inspector.open) {
     ++inspectorRequest;
+    clearInspectorLoadingTimer();
+    state.inspector.loading = false;
+    state.inspector.pending = null;
     setInspectorOpen(false);
   } else {
     status('');

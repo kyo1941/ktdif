@@ -1475,13 +1475,40 @@ input[type="search"]:hover {
   color: var(--del-bright);
 }
 
-.spinner {
+.inspector-skeleton {
+  padding: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.skeleton-row {
+  display: grid;
+  grid-template-columns: 44px 10px minmax(0, 1fr);
+  align-items: center;
+  min-height: 15px;
+  padding-right: 16px;
+}
+
+.skeleton-num {
   width: 20px;
-  height: 20px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.75s linear infinite;
+  height: 9px;
+  justify-self: end;
+  margin-right: 8px;
+  border-radius: 3px;
+  background: var(--surface-raised);
+}
+
+.skeleton-bar {
+  height: 10px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+  animation: skeleton-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.85; }
 }
 
 @keyframes spin {
