@@ -2369,6 +2369,40 @@ dialog::backdrop {
 
 .folder-status.error { color: var(--del-bright); }
 
+/* ─── Leave Page Confirmation Dialog ─── */
+.leave-dialog {
+  width: min(420px, calc(100vw - 24px));
+  padding: 0;
+}
+
+.leave-dialog-box {
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.leave-dialog-box h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.leave-dialog-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.leave-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* ─── Review Comments & Submit Popover ─── */
 .comment-bulk-bar {
   display: inline-flex;

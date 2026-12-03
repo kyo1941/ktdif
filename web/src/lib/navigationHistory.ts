@@ -1,0 +1,113 @@
+import type { PrTab, ReviewMode } from '../api.ts';
+
+export interface AppRouteState {
+  repoPath: string;
+  mode: ReviewMode;
+  baseRef: string;
+  headRef: string;
+  prTab: PrTab;
+  prCommitRev: string | null;
+  historyRef: string;
+  commitRev: string | null;
+  inspectorOpen: boolean;
+  inspectorIndex: number;
+}
+
+export type BrowserHistoryPayload =
+  | { __ktdif: true; kind: 'sentinel' }
+  | { __ktdif: true; kind: 'route'; route: AppRouteState };
+
+export function isSentinelPayload(value: unknown): boolean {
+  return Boolean(
+    value &&
+    typeof value === 'object' &&
+    (value as Record<string, unknown>).__ktdif === true &&
+    (value as Record<string, unknown>).kind === 'sentinel',
+  );
+}
+
+export function extractRoutePayload(value: unknown): AppRouteState | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  if (obj.__ktdif !== true || obj.kind !== 'route') return null;
+  const route = obj.route as Record<string, unknown> | undefined;
+  if (!route || typeof route !== 'object') return null;
+  if (typeof route.repoPath !== 'string') return null;
+  if (route.mode !== 'pr' && route.mode !== 'commit') return null;
+  return {
+    repoPath: route.repoPath,
+    mode: route.mode,
+    baseRef: typeof route.baseRef === 'string' ? route.baseRef : '',
+    headRef: typeof route.headRef === 'string' ? route.headRef : '',
+    prTab: route.prTab === 'commits' ? 'commits' : 'files',
+    prCommitRev: typeof route.prCommitRev === 'string' ? route.prCommitRev : null,
+    historyRef: typeof route.historyRef === 'string' ? route.historyRef : '',
+    commitRev: typeof route.commitRev === 'string' ? route.commitRev : null,
+    inspectorOpen: Boolean(route.inspectorOpen),
+    inspectorIndex: typeof route.inspectorIndex === 'number' ? route.inspectorIndex : -1,
+  };
+}
+
+export function routeStateEquals(a: AppRouteState | null, b: AppRouteState | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.repoPath === b.repoPath &&
+    a.mode === b.mode &&
+    a.baseRef === b.baseRef &&
+    a.headRef === b.headRef &&
+    a.prTab === b.prTab &&
+    a.prCommitRev === b.prCommitRev &&
+    a.historyRef === b.historyRef &&
+    a.commitRev === b.commitRev &&
+    a.inspectorOpen === b.inspectorOpen &&
+    a.inspectorIndex === b.inspectorIndex
+  );
+}
+
+export function buildRouteUrl(route: AppRouteState): string {
+  const params = new URLSearchParams();
+  if (route.mode === 'pr') {
+    params.set('mode', 'pr');
+    if (route.baseRef) params.set('base', route.baseRef);
+    if (route.headRef) params.set('head', route.headRef);
+    if (route.prTab === 'commits') params.set('tab', 'commits');
+    if (route.prCommitRev) params.set('prCommit', route.prCommitRev);
+  } else {
+    params.set('mode', 'commit');
+    if (route.historyRef) params.set('ref', route.historyRef);
+    if (route.commitRev) params.set('commit', route.commitRev);
+  }
+  const qs = params.toString();
+  return qs ? `/?${qs}` : '/';
+}
+
+export interface ParsedRouteUrl {
+  mode?: ReviewMode;
+  baseRef?: string;
+  headRef?: string;
+  prTab?: PrTab;
+  prCommitRev?: string;
+  historyRef?: string;
+  commitRev?: string;
+}
+
+export function parseRouteUrl(search: string): ParsedRouteUrl {
+  const params = new URLSearchParams(search);
+  const modeParam = params.get('mode');
+  const tabParam = params.get('tab');
+  const result: ParsedRouteUrl = {};
+  if (modeParam === 'pr' || modeParam === 'commit') result.mode = modeParam;
+  const base = params.get('base');
+  if (base) result.baseRef = base;
+  const head = params.get('head');
+  if (head) result.headRef = head;
+  if (tabParam === 'files' || tabParam === 'commits') result.prTab = tabParam;
+  const prCommit = params.get('prCommit');
+  if (prCommit) result.prCommitRev = prCommit;
+  const ref = params.get('ref');
+  if (ref) result.historyRef = ref;
+  const commit = params.get('commit');
+  if (commit) result.commitRev = commit;
+  return result;
+}

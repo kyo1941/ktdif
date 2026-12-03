@@ -47,6 +47,14 @@ import type { ReviewDecision, ReviewThread } from './lib/comments';
 import type { CommentActions } from './components/InlineCommentThread';
 import { computeNewRevisions, firstPreferredReferenceIndex, kotlinPath, shortSha } from './lib/diff';
 import {
+  buildRouteUrl,
+  extractRoutePayload,
+  isSentinelPayload,
+  parseRouteUrl,
+  routeStateEquals,
+} from './lib/navigationHistory';
+import type { AppRouteState, BrowserHistoryPayload } from './lib/navigationHistory';
+import {
   loadDiffLayout,
   loadLastReview,
   loadViewedFiles,
@@ -70,6 +78,7 @@ export function App() {
   const [refs, setRefs] = useState<GitRef[]>([]);
   const [recentPaths, setRecentPaths] = useState<string[]>(() => recentRepositories());
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
 
   const [mode, setMode] = useState<ReviewMode>('pr');
   const [prTab, setPrTab] = useState<PrTab>('files');
@@ -117,6 +126,12 @@ export function App() {
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const pendingThreadJumpRef = useRef<{ fileIndex: number; threadId: string } | null>(null);
+  const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
+  const historyInitializedRef = useRef(false);
+  const lastHistoryRouteRef = useRef<AppRouteState | null>(null);
+  const suppressNextHistoryPushRef = useRef(false);
+  const suppressNextPopRef = useRef(false);
+  const leavingRef = useRef(false);
   const diffLoadingRef = useRef<Set<number>>(new Set());
   const historyLoadingRef = useRef(false);
   const inspectorStateRef = useRef({ open: false, entries: inspectorEntries, index: inspectorIndex });
@@ -276,12 +291,17 @@ export function App() {
     return invalidatedCount;
   }, []);
 
-  const loadComparison = useCallback(async (activeRepo: RepoSession, nextBase: string, nextHead: string) => {
+  const loadComparison = useCallback(async (
+    activeRepo: RepoSession,
+    nextBase: string,
+    nextHead: string,
+    options?: { prTab?: PrTab; prCommitRev?: string | null },
+  ) => {
     const req = ++reviewReqRef.current;
     setBaseRef(nextBase);
     setHeadRef(nextHead);
     setPrCommit(null);
-    setPrTab('files');
+    setPrTab(options?.prTab ?? 'files');
     setNewPrCommitRevisions(new Set());
     saveLastReview({
       path: activeRepo.root,
@@ -296,6 +316,19 @@ export function App() {
       const cmp = await api.compare(activeRepo.id, nextBase, nextHead);
       if (req !== reviewReqRef.current) return;
       setComparison(cmp);
+      if (options?.prCommitRev) {
+        try {
+          const detail = await api.getCommit(activeRepo.id, options.prCommitRev);
+          if (req !== reviewReqRef.current) return;
+          setPrCommit(detail);
+          setPrTab('files');
+          resetScope(activeRepo.root, `commit:${detail.revision}`, detail.files);
+          showStatus('');
+          return;
+        } catch {
+          // Fall back to full PR comparison if the commit is no longer reachable.
+        }
+      }
       resetScope(activeRepo.root, `pr:${cmp.base.ref}..${cmp.head.ref}`, cmp.files);
       showStatus('');
     } catch (error) {
@@ -411,7 +444,11 @@ export function App() {
     }
   }, [history.length, historyRef, repo, showStatus]);
 
-  const openRepository = useCallback(async (path: string, previous: SavedReviewState = {}) => {
+  const openRepository = useCallback(async (
+    path: string,
+    previous: SavedReviewState = {},
+    prOptions?: { prTab?: PrTab; prCommitRev?: string | null },
+  ) => {
     const req = ++repoReqRef.current;
     const opened = await api.openRepository(path);
     if (req !== repoReqRef.current) return;
@@ -457,7 +494,7 @@ export function App() {
 
     if (preferredMode === 'pr' && defaultBase && defaultHead) {
       setMode('pr');
-      await loadComparison(opened, defaultBase, defaultHead);
+      await loadComparison(opened, defaultBase, defaultHead, prOptions);
     } else {
       setMode('commit');
       await changeHistory(opened, nextHistoryRef, previous.commit);
@@ -465,10 +502,22 @@ export function App() {
   }, [analysis, changeHistory, clearInspectorTimer, loadComparison]);
 
   useEffect(() => {
-    const previous = loadLastReview();
-    const initialPath = typeof previous?.path === 'string' ? previous.path : recentRepositories()[0];
+    const previous = loadLastReview() ?? {};
+    const fromUrl = parseRouteUrl(window.location.search);
+    const merged: SavedReviewState = {
+      ...previous,
+      ...(fromUrl.mode ? { mode: fromUrl.mode } : {}),
+      ...(fromUrl.baseRef ? { baseRef: fromUrl.baseRef } : {}),
+      ...(fromUrl.headRef ? { headRef: fromUrl.headRef } : {}),
+      ...(fromUrl.historyRef ? { historyRef: fromUrl.historyRef } : {}),
+      ...(fromUrl.commitRev ? { commit: fromUrl.commitRev } : {}),
+    };
+    const initialPath = typeof merged.path === 'string' ? merged.path : recentRepositories()[0];
     if (initialPath) {
-      void openRepository(initialPath, previous ?? {}).catch(error => {
+      void openRepository(initialPath, merged, {
+        prTab: fromUrl.prTab,
+        prCommitRev: fromUrl.prCommitRev ?? null,
+      }).catch(error => {
         showStatus(error instanceof Error ? error.message : String(error), true);
       });
     }
@@ -993,6 +1042,239 @@ export function App() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [handleCloseInspector, handleToggleInspector, handleToggleSidebar, repo, showStatus]);
 
+  const resolvedRoute = useMemo<AppRouteState | null>(() => {
+    if (!repo || inspectorLoading) return null;
+    if (mode === 'pr') {
+      if (!comparison || comparison.base.ref !== baseRef || comparison.head.ref !== headRef) return null;
+      return {
+        repoPath: repo.root,
+        mode: 'pr',
+        baseRef,
+        headRef,
+        prTab,
+        prCommitRev: prCommit?.revision ?? null,
+        historyRef,
+        commitRev: null,
+        inspectorOpen,
+        inspectorIndex: inspectorOpen ? inspectorIndex : -1,
+      };
+    }
+    if (loadingHistory || (history.length > 0 && !commit)) return null;
+    return {
+      repoPath: repo.root,
+      mode: 'commit',
+      baseRef,
+      headRef,
+      prTab: 'files',
+      prCommitRev: null,
+      historyRef,
+      commitRev: commit?.revision ?? null,
+      inspectorOpen,
+      inspectorIndex: inspectorOpen ? inspectorIndex : -1,
+    };
+  }, [
+    baseRef,
+    commit,
+    comparison,
+    headRef,
+    history.length,
+    historyRef,
+    inspectorIndex,
+    inspectorLoading,
+    inspectorOpen,
+    loadingHistory,
+    mode,
+    prCommit,
+    prTab,
+    repo,
+  ]);
+
+  useEffect(() => {
+    if (!resolvedRoute) return;
+    if (suppressNextHistoryPushRef.current) {
+      if (routeStateEquals(lastHistoryRouteRef.current, resolvedRoute)) {
+        suppressNextHistoryPushRef.current = false;
+      }
+      return;
+    }
+    if (routeStateEquals(lastHistoryRouteRef.current, resolvedRoute)) return;
+
+    const url = buildRouteUrl(resolvedRoute);
+    if (!historyInitializedRef.current) {
+      historyInitializedRef.current = true;
+      const sentinelPayload: BrowserHistoryPayload = { __ktdif: true, kind: 'sentinel' };
+      const routePayload: BrowserHistoryPayload = { __ktdif: true, kind: 'route', route: resolvedRoute };
+      window.history.replaceState(sentinelPayload, '', url);
+      window.history.pushState(routePayload, '', url);
+      lastHistoryRouteRef.current = resolvedRoute;
+      return;
+    }
+
+    const routePayload: BrowserHistoryPayload = { __ktdif: true, kind: 'route', route: resolvedRoute };
+    window.history.pushState(routePayload, '', url);
+    lastHistoryRouteRef.current = resolvedRoute;
+  }, [resolvedRoute]);
+
+  const routeRestoreContextRef = useRef({
+    repo,
+    mode,
+    comparison,
+    prCommit,
+    historyRef,
+    historyLength: history.length,
+    commit,
+    openRepository,
+    loadComparison,
+    openPrCommit,
+    handleResetPrCommit,
+    changeHistory,
+    selectStandaloneCommit,
+    clearInspectorTimer,
+  });
+  routeRestoreContextRef.current = {
+    repo,
+    mode,
+    comparison,
+    prCommit,
+    historyRef,
+    historyLength: history.length,
+    commit,
+    openRepository,
+    loadComparison,
+    openPrCommit,
+    handleResetPrCommit,
+    changeHistory,
+    selectStandaloneCommit,
+    clearInspectorTimer,
+  };
+
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      if (leavingRef.current) return;
+      if (suppressNextPopRef.current) {
+        suppressNextPopRef.current = false;
+        return;
+      }
+      if (isSentinelPayload(event.state)) {
+        setLeaveDialogOpen(true);
+        return;
+      }
+      const target = extractRoutePayload(event.state);
+      if (!target) return;
+
+      setLeaveDialogOpen(false);
+      suppressNextHistoryPushRef.current = true;
+      lastHistoryRouteRef.current = target;
+
+      const ctx = routeRestoreContextRef.current;
+
+      // Sync inspector state cleanly without discarding existing entries.
+      ++inspectorReqRef.current;
+      ctx.clearInspectorTimer();
+      setInspectorLoading(false);
+      setInspectorPending(null);
+      const { entries } = inspectorStateRef.current;
+      if (target.inspectorOpen && target.inspectorIndex >= 0 && target.inspectorIndex < entries.length) {
+        setInspectorIndex(target.inspectorIndex);
+        setInspectorOpen(true);
+      } else if (target.inspectorOpen && target.inspectorIndex === -1) {
+        setInspectorOpen(true);
+      } else {
+        setInspectorOpen(false);
+      }
+
+      const applyMain = async () => {
+        try {
+          if (!ctx.repo || ctx.repo.root !== target.repoPath) {
+            await ctx.openRepository(
+              target.repoPath,
+              {
+                mode: target.mode,
+                baseRef: target.baseRef,
+                headRef: target.headRef,
+                historyRef: target.historyRef,
+                commit: target.commitRev ?? undefined,
+              },
+              { prTab: target.prTab, prCommitRev: target.prCommitRev },
+            );
+            return;
+          }
+          if (target.mode === 'pr') {
+            if (ctx.mode !== 'pr') setMode('pr');
+            const sameComparison = Boolean(
+              ctx.comparison &&
+              ctx.comparison.base.ref === target.baseRef &&
+              ctx.comparison.head.ref === target.headRef,
+            );
+            if (!sameComparison) {
+              await ctx.loadComparison(ctx.repo, target.baseRef, target.headRef, {
+                prTab: target.prTab,
+                prCommitRev: target.prCommitRev,
+              });
+            } else if (target.prCommitRev) {
+              if (ctx.prCommit?.revision !== target.prCommitRev) {
+                await ctx.openPrCommit(target.prCommitRev);
+              } else {
+                setPrTab(target.prTab);
+              }
+            } else {
+              if (ctx.prCommit !== null) {
+                ctx.handleResetPrCommit();
+              }
+              setPrTab(target.prTab);
+            }
+          } else {
+            if (ctx.mode !== 'commit') setMode('commit');
+            if (ctx.historyRef !== target.historyRef || ctx.historyLength === 0) {
+              await ctx.changeHistory(ctx.repo, target.historyRef, target.commitRev ?? undefined);
+            } else if (target.commitRev && ctx.commit?.revision !== target.commitRev) {
+              await ctx.selectStandaloneCommit(ctx.repo, target.commitRev, target.historyRef);
+            }
+          }
+        } finally {
+          window.requestAnimationFrame(() => {
+            suppressNextHistoryPushRef.current = false;
+          });
+        }
+      };
+
+      void applyMain();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    const dialog = leaveDialogRef.current;
+    if (!dialog) return;
+    if (leaveDialogOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!leaveDialogOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [leaveDialogOpen]);
+
+  const handleStayOnPage = useCallback(() => {
+    setLeaveDialogOpen(false);
+    suppressNextPopRef.current = true;
+    window.history.forward();
+  }, []);
+
+  const handleLeavePage = useCallback(() => {
+    setLeaveDialogOpen(false);
+    leavingRef.current = true;
+    window.history.back();
+    window.setTimeout(() => {
+      // If browser has no earlier entry in this tab and didn't navigate away, try closing or restore app.
+      window.close();
+      leavingRef.current = false;
+      suppressNextPopRef.current = true;
+      window.history.forward();
+      showStatus('これ以上戻る履歴がありません。タブを閉じるには ⌘W を押してください。');
+    }, 300);
+  }, [showStatus]);
+
   const showSidebar = Boolean(repo && sidebarOpen);
   const showInspector = Boolean(repo && inspectorOpen);
   const workspaceClasses = [
@@ -1209,6 +1491,36 @@ export function App() {
         onClose={() => setPickerOpen(false)}
         onSelectRepository={path => openRepository(path)}
       />
+
+      <dialog
+        ref={leaveDialogRef}
+        className="leave-dialog"
+        aria-labelledby="leave-dialog-title"
+        onCancel={event => {
+          event.preventDefault();
+          handleStayOnPage();
+        }}
+        onClick={event => {
+          if (event.target === leaveDialogRef.current) {
+            handleStayOnPage();
+          }
+        }}
+      >
+        <div className="leave-dialog-box">
+          <h2 id="leave-dialog-title">このページから離れますか？</h2>
+          <p className="leave-dialog-desc">
+            ktdif 内の履歴の先頭に戻っています。さらに戻ると前のページへ移動するか、タブを離れます。
+          </p>
+          <div className="leave-dialog-actions">
+            <button type="button" className="ghost-btn" onClick={handleLeavePage}>
+              戻る（離れる）
+            </button>
+            <button type="button" className="primary" autoFocus onClick={handleStayOnPage}>
+              このまま留まる
+            </button>
+          </div>
+        </div>
+      </dialog>
     </SymbolHoverProvider>
   );
 }
