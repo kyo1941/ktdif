@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import type { Change, Comparison, DiffLayout, ReviewMode } from '../api';
+import type { ReviewThread } from '../lib/comments';
 import type { SymbolSelectHandler } from './CodeSource';
 import { FileCard } from './FileCard';
 import type { DiffCacheEntry } from './FileCard';
+import type { CommentActions } from './InlineCommentThread';
 
 interface DiffStreamProps {
   mainPaneRef: RefObject<HTMLElement | null>;
@@ -15,6 +17,8 @@ interface DiffStreamProps {
   collapsedFiles: Set<number>;
   viewedFiles: Set<string>;
   diffCache: Record<number, DiffCacheEntry>;
+  threadsByFile: Record<string, ReviewThread[]>;
+  commentActions: CommentActions;
   onEnsureDiff: (index: number) => void;
   onActiveFileChange: (index: number) => void;
   onToggleCollapse: (index: number) => void;
@@ -33,6 +37,8 @@ export function DiffStream({
   collapsedFiles,
   viewedFiles,
   diffCache,
+  threadsByFile,
+  commentActions,
   onEnsureDiff,
   onActiveFileChange,
   onToggleCollapse,
@@ -112,22 +118,27 @@ export function DiffStream({
 
   return (
     <div className="diff-stream">
-      {files.map((file, index) => (
-        <FileCard
-          key={`${scopeKey}:${index}`}
-          file={file}
-          index={index}
-          layout={layout}
-          collapsed={collapsedFiles.has(index)}
-          viewed={viewedFiles.has(file.after ?? file.before ?? '')}
-          diffEntry={diffCache[index]}
-          registerCard={registerCard}
-          onToggleCollapse={onToggleCollapse}
-          onToggleViewed={onToggleViewed}
-          onRetryDiff={onEnsureDiff}
-          onSymbolClick={onSymbolClick}
-        />
-      ))}
+      {files.map((file, index) => {
+        const filePath = file.after ?? file.before ?? '';
+        return (
+          <FileCard
+            key={`${scopeKey}:${index}`}
+            file={file}
+            index={index}
+            layout={layout}
+            collapsed={collapsedFiles.has(index)}
+            viewed={viewedFiles.has(filePath)}
+            diffEntry={diffCache[index]}
+            threads={threadsByFile[filePath] ?? []}
+            commentActions={commentActions}
+            registerCard={registerCard}
+            onToggleCollapse={onToggleCollapse}
+            onToggleViewed={onToggleViewed}
+            onRetryDiff={onEnsureDiff}
+            onSymbolClick={onSymbolClick}
+          />
+        );
+      })}
     </div>
   );
 }

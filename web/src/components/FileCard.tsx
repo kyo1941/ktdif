@@ -1,15 +1,31 @@
-import { memo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff } from '../api';
+import type { CommentSide, ReviewThread } from '../lib/comments';
 import { inlineDiffRanges, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
 import { Diffstat } from './Diffstat';
-import { ChevronIcon } from './Icons';
+import { ChevronIcon, CommentIcon, PlusIcon } from './Icons';
+import { InlineCommentComposer, InlineThreadCard } from './InlineCommentThread';
+import type { CommentActions } from './InlineCommentThread';
 
 export interface DiffCacheEntry {
   status: 'loading' | 'loaded' | 'error';
   data?: FileDiff;
   error?: string;
+}
+
+interface ComposerRange {
+  side: CommentSide;
+  startLine: number;
+  endLine: number;
+  codeLines: string[];
+}
+
+interface DragSelection {
+  side: CommentSide;
+  anchorLine: number;
+  currentLine: number;
 }
 
 interface FileCardProps {
@@ -19,6 +35,8 @@ interface FileCardProps {
   collapsed: boolean;
   viewed: boolean;
   diffEntry: DiffCacheEntry | undefined;
+  threads: ReviewThread[];
+  commentActions: CommentActions;
   registerCard: (index: number, node: HTMLElement | null) => void;
   onToggleCollapse: (index: number) => void;
   onToggleViewed: (index: number, filePath: string, checked: boolean) => void;
@@ -56,7 +74,81 @@ function PathLabel({ file }: { file: Change }) {
   );
 }
 
-function SplitDiff({ data, onSymbolClick }: { data: FileDiff; onSymbolClick: SymbolSelectHandler }) {
+function isLineInRange(
+  side: CommentSide,
+  lineNumber: number,
+  selection: { side: CommentSide; startLine: number; endLine: number } | null,
+): boolean {
+  return Boolean(selection && selection.side === side && lineNumber >= selection.startLine && lineNumber <= selection.endLine);
+}
+
+function ThreadSlot({
+  threads,
+  composer,
+  filePath,
+  commentActions,
+  onCloseComposer,
+  spanGrid,
+}: {
+  threads: ReviewThread[];
+  composer: ComposerRange | null;
+  filePath: string;
+  commentActions: CommentActions;
+  onCloseComposer: () => void;
+  spanGrid?: boolean;
+}) {
+  if (!threads.length && !composer) return null;
+  return (
+    <div className={`diff-thread-slot${spanGrid ? ' span-grid' : ''}`}>
+      {threads.map(thread => (
+        <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+      ))}
+      {composer && (
+        <InlineCommentComposer
+          side={composer.side}
+          startLine={composer.startLine}
+          endLine={composer.endLine}
+          onSubmit={body => {
+            commentActions.onAddComment({
+              path: filePath,
+              side: composer.side,
+              startLine: composer.startLine,
+              endLine: composer.endLine,
+              codeLines: composer.codeLines,
+              body,
+            });
+            onCloseComposer();
+          }}
+          onCancel={onCloseComposer}
+        />
+      )}
+    </div>
+  );
+}
+
+function SplitDiff({
+  data,
+  filePath,
+  threadsByAnchor,
+  activeRange,
+  composer,
+  commentActions,
+  onStartLineDrag,
+  onHoverLineDrag,
+  onCloseComposer,
+  onSymbolClick,
+}: {
+  data: FileDiff;
+  filePath: string;
+  threadsByAnchor: Map<string, ReviewThread[]>;
+  activeRange: { side: CommentSide; startLine: number; endLine: number } | null;
+  composer: ComposerRange | null;
+  commentActions: CommentActions;
+  onStartLineDrag: (side: CommentSide, line: number) => void;
+  onHoverLineDrag: (side: CommentSide, line: number) => void;
+  onCloseComposer: () => void;
+  onSymbolClick: SymbolSelectHandler;
+}) {
   const { left, right, hunks } = data;
   return (
     <>
@@ -78,12 +170,38 @@ function SplitDiff({ data, onSymbolClick }: { data: FileDiff; onSymbolClick: Sym
               const inline = row.left?.kind === 'deletion' && row.right?.kind === 'addition'
                 ? inlineDiffRanges(row.left.text, row.right.text)
                 : null;
+              const leftThreads = row.left ? (threadsByAnchor.get(`before:${row.left.number}`) ?? []) : [];
+              const rightThreads = row.right ? (threadsByAnchor.get(`after:${row.right.number}`) ?? []) : [];
+              const rowThreads = [...leftThreads, ...rightThreads];
+              const rowComposer = composer && (
+                (composer.side === 'before' && row.left?.number === composer.endLine) ||
+                (composer.side === 'after' && row.right?.number === composer.endLine)
+              ) ? composer : null;
+              const leftSelected = row.left ? isLineInRange('before', row.left.number, activeRange) : false;
+              const rightSelected = row.right ? isLineInRange('after', row.right.number, activeRange) : false;
+
               return (
                 <div key={rowIndex} style={{ display: 'contents' }}>
-                  <div className={`code-line ${row.left?.kind ?? 'blank'}`}>
+                  <div
+                    className={`code-line ${row.left?.kind ?? 'blank'}${leftSelected ? ' range-selected' : ''}`}
+                    onMouseEnter={() => {
+                      if (row.left) onHoverLineDrag('before', row.left.number);
+                    }}
+                  >
                     {row.left && (
                       <>
-                        <span className="line-num">{row.left.number}</span>
+                        <span
+                          className="line-num commentable"
+                          title={`クリックまたはドラッグで行範囲にコメント (変更前 L${row.left.number})`}
+                          onMouseDown={event => {
+                            if (event.button !== 0) return;
+                            event.preventDefault();
+                            onStartLineDrag('before', row.left!.number);
+                          }}
+                        >
+                          <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                          <span className="line-num-text">{row.left.number}</span>
+                        </span>
                         <span className="line-sign">{row.left.kind === 'deletion' ? '−' : ''}</span>
                         <CodeSource
                           text={row.left.text}
@@ -97,10 +215,26 @@ function SplitDiff({ data, onSymbolClick }: { data: FileDiff; onSymbolClick: Sym
                       </>
                     )}
                   </div>
-                  <div className={`code-line right-side ${row.right?.kind ?? 'blank'}`}>
+                  <div
+                    className={`code-line right-side ${row.right?.kind ?? 'blank'}${rightSelected ? ' range-selected' : ''}`}
+                    onMouseEnter={() => {
+                      if (row.right) onHoverLineDrag('after', row.right.number);
+                    }}
+                  >
                     {row.right && (
                       <>
-                        <span className="line-num">{row.right.number}</span>
+                        <span
+                          className="line-num commentable"
+                          title={`クリックまたはドラッグで行範囲にコメント (変更後 L${row.right.number})`}
+                          onMouseDown={event => {
+                            if (event.button !== 0) return;
+                            event.preventDefault();
+                            onStartLineDrag('after', row.right!.number);
+                          }}
+                        >
+                          <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                          <span className="line-num-text">{row.right.number}</span>
+                        </span>
                         <span className="line-sign">{row.right.kind === 'addition' ? '+' : ''}</span>
                         <CodeSource
                           text={row.right.text}
@@ -114,6 +248,14 @@ function SplitDiff({ data, onSymbolClick }: { data: FileDiff; onSymbolClick: Sym
                       </>
                     )}
                   </div>
+                  <ThreadSlot
+                    threads={rowThreads}
+                    composer={rowComposer}
+                    filePath={filePath}
+                    commentActions={commentActions}
+                    onCloseComposer={onCloseComposer}
+                    spanGrid
+                  />
                 </div>
               );
             })}
@@ -128,7 +270,7 @@ interface UnifiedItem {
   leftNum: number | null;
   rightNum: number | null;
   line: DiffLine;
-  side: 'before' | 'after';
+  side: CommentSide;
   range: [number, number] | null;
 }
 
@@ -161,31 +303,97 @@ function buildUnifiedRows(hunk: DiffHunk): UnifiedItem[] {
   return items;
 }
 
-function UnifiedDiff({ data, onSymbolClick }: { data: FileDiff; onSymbolClick: SymbolSelectHandler }) {
+function UnifiedDiff({
+  data,
+  filePath,
+  threadsByAnchor,
+  activeRange,
+  composer,
+  commentActions,
+  onStartLineDrag,
+  onHoverLineDrag,
+  onCloseComposer,
+  onSymbolClick,
+}: {
+  data: FileDiff;
+  filePath: string;
+  threadsByAnchor: Map<string, ReviewThread[]>;
+  activeRange: { side: CommentSide; startLine: number; endLine: number } | null;
+  composer: ComposerRange | null;
+  commentActions: CommentActions;
+  onStartLineDrag: (side: CommentSide, line: number) => void;
+  onHoverLineDrag: (side: CommentSide, line: number) => void;
+  onCloseComposer: () => void;
+  onSymbolClick: SymbolSelectHandler;
+}) {
   const { left, right, hunks } = data;
   return (
     <div className="diff-unified">
       {hunks.map((hunk, hunkIndex) => (
         <div key={hunkIndex}>
           {hunk.header && <div className="hunk-row">{hunk.header}</div>}
-          {buildUnifiedRows(hunk).map((item, idx) => (
-            <div key={idx} className={`code-line ${item.line.kind}`}>
-              <span className="line-num">{item.leftNum ?? ''}</span>
-              <span className="line-num">{item.rightNum ?? ''}</span>
-              <span className="line-sign">
-                {item.line.kind === 'addition' ? '+' : item.line.kind === 'deletion' ? '−' : ''}
-              </span>
-              <CodeSource
-                text={item.line.text}
-                source={item.side === 'before' ? left : right}
-                lineNumber={item.line.number}
-                range={item.range}
-                markClass={item.line.kind === 'addition' ? 'word-add' : item.line.kind === 'deletion' ? 'word-del' : ''}
-                side={item.side}
-                onSymbolClick={onSymbolClick}
-              />
-            </div>
-          ))}
+          {buildUnifiedRows(hunk).map((item, idx) => {
+            const leftThreads = item.leftNum !== null ? (threadsByAnchor.get(`before:${item.leftNum}`) ?? []) : [];
+            const rightThreads = item.rightNum !== null ? (threadsByAnchor.get(`after:${item.rightNum}`) ?? []) : [];
+            const rowThreads = [...leftThreads, ...rightThreads];
+            const rowComposer = composer && (
+              (composer.side === 'before' && item.leftNum === composer.endLine && item.side === 'before') ||
+              (composer.side === 'after' && item.rightNum === composer.endLine && item.side === 'after')
+            ) ? composer : null;
+            const selected = isLineInRange(item.side, item.line.number, activeRange);
+
+            return (
+              <div key={idx}>
+                <div
+                  className={`code-line ${item.line.kind}${selected ? ' range-selected' : ''}`}
+                  onMouseEnter={() => onHoverLineDrag(item.side, item.line.number)}
+                >
+                  <span
+                    className="line-num commentable"
+                    title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
+                    onMouseDown={event => {
+                      if (event.button !== 0) return;
+                      event.preventDefault();
+                      onStartLineDrag(item.side, item.line.number);
+                    }}
+                  >
+                    <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                    <span className="line-num-text">{item.leftNum ?? ''}</span>
+                  </span>
+                  <span
+                    className="line-num commentable"
+                    title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
+                    onMouseDown={event => {
+                      if (event.button !== 0) return;
+                      event.preventDefault();
+                      onStartLineDrag(item.side, item.line.number);
+                    }}
+                  >
+                    {item.rightNum ?? ''}
+                  </span>
+                  <span className="line-sign">
+                    {item.line.kind === 'addition' ? '+' : item.line.kind === 'deletion' ? '−' : ''}
+                  </span>
+                  <CodeSource
+                    text={item.line.text}
+                    source={item.side === 'before' ? left : right}
+                    lineNumber={item.line.number}
+                    range={item.range}
+                    markClass={item.line.kind === 'addition' ? 'word-add' : item.line.kind === 'deletion' ? 'word-del' : ''}
+                    side={item.side}
+                    onSymbolClick={onSymbolClick}
+                  />
+                </div>
+                <ThreadSlot
+                  threads={rowThreads}
+                  composer={rowComposer}
+                  filePath={filePath}
+                  commentActions={commentActions}
+                  onCloseComposer={onCloseComposer}
+                />
+              </div>
+            );
+          })}
         </div>
       ))}
     </div>
@@ -199,6 +407,8 @@ export const FileCard = memo(function FileCard({
   collapsed,
   viewed,
   diffEntry,
+  threads,
+  commentActions,
   registerCard,
   onToggleCollapse,
   onToggleViewed,
@@ -206,7 +416,83 @@ export const FileCard = memo(function FileCard({
   onSymbolClick,
 }: FileCardProps) {
   const [copied, setCopied] = useState(false);
+  const [composer, setComposer] = useState<ComposerRange | null>(null);
+  const [drag, setDrag] = useState<DragSelection | null>(null);
+  const dragRef = useRef<DragSelection | null>(null);
+  dragRef.current = drag;
+
   const filePath = file.after ?? file.before ?? '';
+  const openCount = threads.filter(t => t.status === 'open').length;
+
+  const lineTextLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    if (diffEntry?.status === 'loaded' && diffEntry.data) {
+      for (const hunk of diffEntry.data.hunks) {
+        for (const row of hunk.rows) {
+          if (row.left) map.set(`before:${row.left.number}`, row.left.text);
+          if (row.right) map.set(`after:${row.right.number}`, row.right.text);
+        }
+      }
+    }
+    return map;
+  }, [diffEntry]);
+
+  const finishDrag = useCallback(() => {
+    const current = dragRef.current;
+    if (!current) return;
+    setDrag(null);
+    const startLine = Math.min(current.anchorLine, current.currentLine);
+    const endLine = Math.max(current.anchorLine, current.currentLine);
+    const codeLines: string[] = [];
+    for (let ln = startLine; ln <= endLine; ln++) {
+      const text = lineTextLookup.get(`${current.side}:${ln}`);
+      if (text !== undefined) codeLines.push(text);
+    }
+    setComposer({ side: current.side, startLine, endLine, codeLines });
+  }, [lineTextLookup]);
+
+  useEffect(() => {
+    if (!drag) return;
+    window.addEventListener('mouseup', finishDrag);
+    return () => window.removeEventListener('mouseup', finishDrag);
+  }, [drag, finishDrag]);
+
+  const handleStartLineDrag = useCallback((side: CommentSide, line: number) => {
+    setComposer(null);
+    setDrag({ side, anchorLine: line, currentLine: line });
+  }, []);
+
+  const handleHoverLineDrag = useCallback((side: CommentSide, line: number) => {
+    setDrag(prev => (prev && prev.side === side ? { ...prev, currentLine: line } : prev));
+  }, []);
+
+  const activeRange = useMemo(() => {
+    if (drag) {
+      return {
+        side: drag.side,
+        startLine: Math.min(drag.anchorLine, drag.currentLine),
+        endLine: Math.max(drag.anchorLine, drag.currentLine),
+      };
+    }
+    if (composer) {
+      return { side: composer.side, startLine: composer.startLine, endLine: composer.endLine };
+    }
+    return null;
+  }, [composer, drag]);
+
+  const { threadsByAnchor, unanchoredThreads } = useMemo(() => {
+    const map = new Map<string, ReviewThread[]>();
+    for (const thread of threads) {
+      const key = `${thread.side}:${thread.endLine}`;
+      const list = map.get(key) ?? [];
+      list.push(thread);
+      map.set(key, list);
+    }
+    const unanchored = diffEntry?.status === 'loaded'
+      ? threads.filter(t => !lineTextLookup.has(`${t.side}:${t.endLine}`))
+      : [];
+    return { threadsByAnchor: map, unanchoredThreads: unanchored };
+  }, [diffEntry?.status, lineTextLookup, threads]);
 
   const copyPath = async () => {
     try {
@@ -243,6 +529,12 @@ export const FileCard = memo(function FileCard({
         </div>
 
         <div className="file-card-right">
+          {openCount > 0 && (
+            <span className="file-comment-badge" title={`Open コメント ${openCount} 件`}>
+              <CommentIcon />
+              {openCount}
+            </span>
+          )}
           <span className="file-card-stat">
             <Diffstat additions={file.additions} deletions={file.deletions} />
           </span>
@@ -275,10 +567,40 @@ export const FileCard = memo(function FileCard({
             ) : !diffEntry.data.hunks.length ? (
               <div className="file-card-state">本文の差分はありません（リネームまたは権限のみの変更）。</div>
             ) : layout === 'split' ? (
-              <SplitDiff data={diffEntry.data} onSymbolClick={onSymbolClick} />
+              <SplitDiff
+                data={diffEntry.data}
+                filePath={filePath}
+                threadsByAnchor={threadsByAnchor}
+                activeRange={activeRange}
+                composer={composer}
+                commentActions={commentActions}
+                onStartLineDrag={handleStartLineDrag}
+                onHoverLineDrag={handleHoverLineDrag}
+                onCloseComposer={() => setComposer(null)}
+                onSymbolClick={onSymbolClick}
+              />
             ) : (
-              <UnifiedDiff data={diffEntry.data} onSymbolClick={onSymbolClick} />
+              <UnifiedDiff
+                data={diffEntry.data}
+                filePath={filePath}
+                threadsByAnchor={threadsByAnchor}
+                activeRange={activeRange}
+                composer={composer}
+                commentActions={commentActions}
+                onStartLineDrag={handleStartLineDrag}
+                onHoverLineDrag={handleHoverLineDrag}
+                onCloseComposer={() => setComposer(null)}
+                onSymbolClick={onSymbolClick}
+              />
             )
+          )}
+          {unanchoredThreads.length > 0 && (
+            <div className="unanchored-threads">
+              <div className="unanchored-title">現在の差分範囲外のコメント</div>
+              {unanchoredThreads.map(thread => (
+                <InlineThreadCard key={thread.id} thread={thread} actions={commentActions} />
+              ))}
+            </div>
           )}
         </div>
       )}

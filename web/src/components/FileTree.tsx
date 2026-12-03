@@ -8,11 +8,12 @@ interface FileTreeProps {
   files: Change[];
   activeFileIndex: number | null;
   viewedFiles: Set<string>;
+  openCommentCounts: Record<string, number>;
   filter: string;
   onSelectFile: (index: number) => void;
 }
 
-export function FileTree({ files, activeFileIndex, viewedFiles, filter, onSelectFile }: FileTreeProps) {
+export function FileTree({ files, activeFileIndex, viewedFiles, openCommentCounts, filter, onSelectFile }: FileTreeProps) {
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
 
   const tree = useMemo(() => {
@@ -67,6 +68,7 @@ export function FileTree({ files, activeFileIndex, viewedFiles, filter, onSelect
 
       const filePath = node.after ?? node.before ?? '';
       const viewed = viewedFiles.has(filePath);
+      const commentCount = openCommentCounts[filePath] ?? 0;
       const isActive = activeFileIndex === node.originalIndex;
       const title = node.before && node.after && node.before !== node.after
         ? `${node.before} → ${node.after}`
@@ -83,6 +85,11 @@ export function FileTree({ files, activeFileIndex, viewedFiles, filter, onSelect
         >
           <span className={`status-badge ${node.status}`}>{node.status}</span>
           <span className="tree-file-name">{node.name}</span>
+          {commentCount > 0 && (
+            <span className="tree-comment-count" title={`Open コメント ${commentCount} 件`}>
+              {commentCount}
+            </span>
+          )}
           {viewed && <span className="tree-file-check">✓</span>}
         </button>
       );

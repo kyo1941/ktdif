@@ -1,0 +1,313 @@
+import { useState } from 'react';
+import { formatLineRange } from '../lib/comments';
+import type { CommentSide, ReviewThread } from '../lib/comments';
+
+export interface CommentActions {
+  onAddComment: (input: {
+    path: string;
+    side: CommentSide;
+    startLine: number;
+    endLine: number;
+    codeLines: string[];
+    body: string;
+  }) => void;
+  onReplyThread: (threadId: string, body: string) => void;
+  onEditMessage: (threadId: string, messageId: string, body: string) => void;
+  onToggleThreadStatus: (threadId: string, nextStatus: 'open' | 'closed') => void;
+  onDeleteThread: (threadId: string) => void;
+  onDeleteMessage: (threadId: string, messageId: string) => void;
+}
+
+interface InlineCommentComposerProps {
+  side: CommentSide;
+  startLine: number;
+  endLine: number;
+  onSubmit: (body: string) => void;
+  onCancel: () => void;
+}
+
+export function InlineCommentComposer({
+  side,
+  startLine,
+  endLine,
+  onSubmit,
+  onCancel,
+}: InlineCommentComposerProps) {
+  const [body, setBody] = useState('');
+
+  const submit = () => {
+    const trimmed = body.trim();
+    if (!trimmed) return;
+    onSubmit(trimmed);
+    setBody('');
+  };
+
+  return (
+    <div className="comment-composer">
+      <div className="comment-composer-header">
+        <span className={`side-badge ${side}`}>{side === 'before' ? '変更前' : '変更後'}</span>
+        <code className="comment-line-tag">{formatLineRange(startLine, endLine)}</code>
+        <span className="pending-pill">Pending</span>
+        <span className="comment-composer-hint">⌘+Enter で追加</span>
+      </div>
+      <textarea
+        className="comment-textarea"
+        rows={3}
+        autoFocus
+        placeholder="指摘内容や修正してほしい点を記入…"
+        value={body}
+        onChange={e => setBody(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onCancel();
+          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            submit();
+          }
+        }}
+      />
+      <div className="comment-composer-actions">
+        <button type="button" className="ghost-btn" onClick={onCancel}>
+          キャンセル
+        </button>
+        <button type="button" className="primary" disabled={!body.trim()} onClick={submit}>
+          Pending コメントを追加
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface InlineThreadCardProps {
+  thread: ReviewThread;
+  actions: CommentActions;
+}
+
+function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+}
+
+export function InlineThreadCard({ thread, actions }: InlineThreadCardProps) {
+  const [replying, setReplying] = useState(false);
+  const [replyBody, setReplyBody] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editBody, setEditBody] = useState('');
+  const [expandedClosed, setExpandedClosed] = useState(false);
+
+  const rangeLabel = formatLineRange(thread.startLine, thread.endLine);
+  const hasPending = thread.messages.some(m => m.pending);
+
+  const submitReply = () => {
+    const trimmed = replyBody.trim();
+    if (!trimmed) return;
+    actions.onReplyThread(thread.id, trimmed);
+    setReplyBody('');
+    setReplying(false);
+  };
+
+  const saveEdit = (messageId: string) => {
+    const trimmed = editBody.trim();
+    if (!trimmed) return;
+    actions.onEditMessage(thread.id, messageId, trimmed);
+    setEditingId(null);
+    setEditBody('');
+  };
+
+  if (thread.status === 'closed' && !expandedClosed) {
+    const firstLine = thread.messages[0]?.body.split(/\r?\n/)[0] ?? '';
+    return (
+      <div className="comment-thread closed-bar">
+        <div className="closed-bar-left">
+          <span className="closed-pill">Closed</span>
+          <span className={`side-badge ${thread.side}`}>{thread.side === 'before' ? '変更前' : '変更後'}</span>
+          <code className="comment-line-tag">{rangeLabel}</code>
+          <span className="closed-preview">{firstLine}</span>
+          {thread.messages.length > 1 && (
+            <span className="count-pill">{thread.messages.length}件</span>
+          )}
+        </div>
+        <div className="closed-bar-actions">
+          <button type="button" className="link-btn" onClick={() => setExpandedClosed(true)}>
+            表示
+          </button>
+          <button
+            type="button"
+            className="ghost-btn comment-mini-btn"
+            onClick={() => actions.onToggleThreadStatus(thread.id, 'open')}
+          >
+            Reopen
+          </button>
+          <button
+            type="button"
+            className="ghost-btn comment-mini-btn danger"
+            onClick={() => actions.onDeleteThread(thread.id)}
+          >
+            削除
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`comment-thread${thread.status === 'closed' ? ' is-closed' : ''}${hasPending ? ' has-pending' : ''}`}>
+      <div className="comment-thread-header">
+        <div className="comment-thread-meta">
+          <span className={`side-badge ${thread.side}`}>{thread.side === 'before' ? '変更前' : '変更後'}</span>
+          <code className="comment-line-tag">{rangeLabel}</code>
+          {hasPending && thread.status === 'open' && <span className="pending-pill">Pending</span>}
+          {thread.status === 'closed' && <span className="closed-pill">Closed</span>}
+        </div>
+        <div className="comment-thread-actions">
+          {thread.status === 'closed' ? (
+            <>
+              <button type="button" className="link-btn" onClick={() => setExpandedClosed(false)}>
+                畳む
+              </button>
+              <button
+                type="button"
+                className="ghost-btn comment-mini-btn"
+                onClick={() => {
+                  setExpandedClosed(false);
+                  actions.onToggleThreadStatus(thread.id, 'open');
+                }}
+              >
+                Reopen
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="ghost-btn comment-mini-btn"
+              onClick={() => actions.onToggleThreadStatus(thread.id, 'closed')}
+            >
+              Close
+            </button>
+          )}
+          <button
+            type="button"
+            className="ghost-btn comment-mini-btn danger"
+            onClick={() => actions.onDeleteThread(thread.id)}
+          >
+            削除
+          </button>
+        </div>
+      </div>
+
+      <div className="comment-messages">
+        {thread.messages.map(message => {
+          const isEditing = editingId === message.id;
+          return (
+            <div key={message.id} className="comment-message">
+              {isEditing ? (
+                <div className="comment-edit-box">
+                  <textarea
+                    className="comment-textarea"
+                    rows={3}
+                    autoFocus
+                    value={editBody}
+                    onChange={e => setEditBody(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setEditingId(null);
+                      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        saveEdit(message.id);
+                      }
+                    }}
+                  />
+                  <div className="comment-composer-actions">
+                    <button type="button" className="ghost-btn" onClick={() => setEditingId(null)}>
+                      キャンセル
+                    </button>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!editBody.trim()}
+                      onClick={() => saveEdit(message.id)}
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="comment-message-body">{message.body}</div>
+                  <div className="comment-message-side">
+                    {message.pending && <span className="pending-dot" title="Pending（編集可能）" />}
+                    <span className="comment-time">{formatTime(message.createdAt)}</span>
+                    {message.pending && (
+                      <button
+                        type="button"
+                        className="link-btn comment-edit-btn"
+                        onClick={() => {
+                          setEditingId(message.id);
+                          setEditBody(message.body);
+                        }}
+                      >
+                        編集
+                      </button>
+                    )}
+                    {thread.messages.length > 1 && (
+                      <button
+                        type="button"
+                        className="icon-btn comment-msg-del"
+                        title="このコメントを削除"
+                        aria-label="このコメントを削除"
+                        onClick={() => actions.onDeleteMessage(thread.id, message.id)}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {thread.status === 'open' && (
+        <div className="comment-thread-footer">
+          {replying ? (
+            <div className="comment-reply-box">
+              <textarea
+                className="comment-textarea"
+                rows={2}
+                autoFocus
+                placeholder="追加コメントを記入…（⌘+Enter で追記）"
+                value={replyBody}
+                onChange={e => setReplyBody(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setReplying(false);
+                  } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    submitReply();
+                  }
+                }}
+              />
+              <div className="comment-composer-actions">
+                <button type="button" className="ghost-btn" onClick={() => setReplying(false)}>
+                  キャンセル
+                </button>
+                <button type="button" className="primary" disabled={!replyBody.trim()} onClick={submitReply}>
+                  追記する
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className="comment-reply-trigger" onClick={() => setReplying(true)}>
+              追加コメントを書く…
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

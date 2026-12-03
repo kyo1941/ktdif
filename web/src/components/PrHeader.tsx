@@ -1,7 +1,9 @@
+import { useEffect, useRef, useState } from 'react';
 import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
+import type { ReviewDecision } from '../lib/comments';
 import { computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { SwapIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, SwapIcon } from './Icons';
 
 interface PrHeaderProps {
   mode: ReviewMode;
@@ -16,6 +18,9 @@ interface PrHeaderProps {
   viewedFiles: Set<string>;
   layout: DiffLayout;
   allCollapsed: boolean;
+  openCommentCount: number;
+  pendingCommentCount: number;
+  totalCommentCount: number;
   onBaseChange: (ref: string) => void;
   onHeadChange: (ref: string) => void;
   onSwapRefs: () => void;
@@ -23,6 +28,9 @@ interface PrHeaderProps {
   onResetPrCommit: () => void;
   onLayoutChange: (layout: DiffLayout) => void;
   onToggleCollapseAll: () => void;
+  onSubmitReview: (decision: ReviewDecision, summary: string) => Promise<boolean>;
+  onCloseAllComments: () => void;
+  onDeleteAllComments: () => void;
 }
 
 function RefOptions({ refs }: { refs: GitRef[] }) {
@@ -63,6 +71,9 @@ export function PrHeader({
   viewedFiles,
   layout,
   allCollapsed,
+  openCommentCount,
+  pendingCommentCount,
+  totalCommentCount,
   onBaseChange,
   onHeadChange,
   onSwapRefs,
@@ -70,10 +81,47 @@ export function PrHeader({
   onResetPrCommit,
   onLayoutChange,
   onToggleCollapseAll,
+  onSubmitReview,
+  onCloseAllComments,
+  onDeleteAllComments,
 }: PrHeaderProps) {
+  const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
+  const [decision, setDecision] = useState<ReviewDecision>('comment');
+  const [summary, setSummary] = useState('');
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!reviewMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        setReviewMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setReviewMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [reviewMenuOpen]);
+
   const totals = computeTotals(files);
   const viewedCount = files.filter(f => viewedFiles.has(f.after ?? f.before ?? '')).length;
   const showDiffControls = mode === 'commit' || prTab === 'files';
+
+  const handleSubmit = async () => {
+    const ok = await onSubmitReview(decision, summary);
+    if (ok) {
+      setSummary('');
+      setReviewMenuOpen(false);
+    }
+  };
 
   return (
     <section className="pr-header" aria-label="レビューヘッダー">
@@ -181,6 +229,107 @@ export function PrHeader({
 
         {showDiffControls && (
           <div className="diff-controls">
+            <div className="comment-bulk-bar" role="group" aria-label="レビューコメント操作">
+              <div ref={popoverRef} className="review-submit-wrap">
+                <button
+                  type="button"
+                  className={`review-submit-trigger${pendingCommentCount > 0 ? ' primary' : ' ghost-btn'}`}
+                  aria-expanded={reviewMenuOpen}
+                  onClick={() => setReviewMenuOpen(prev => !prev)}
+                >
+                  <CommentIcon />
+                  <span>{pendingCommentCount > 0 ? 'Finish review' : 'Review'}</span>
+                  {(pendingCommentCount > 0 || openCommentCount > 0) && (
+                    <span className={`review-count-badge${pendingCommentCount > 0 ? ' pending' : ''}`}>
+                      {pendingCommentCount > 0 ? pendingCommentCount : openCommentCount}
+                    </span>
+                  )}
+                  <CaretDownIcon />
+                </button>
+
+                {reviewMenuOpen && (
+                  <div className="review-popover" role="dialog" aria-label="レビューを提出">
+                    <div className="review-popover-title">
+                      <span>Finish your review</span>
+                      <span className="review-popover-counts">
+                        Open {openCommentCount}件{pendingCommentCount > 0 ? ` · Pending ${pendingCommentCount}件` : ''}
+                      </span>
+                    </div>
+                    <textarea
+                      className="comment-textarea"
+                      rows={3}
+                      autoFocus
+                      placeholder="Submit コメント（空欄でも OK）"
+                      value={summary}
+                      onChange={e => setSummary(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                          e.preventDefault();
+                          void handleSubmit();
+                        }
+                      }}
+                    />
+                    <div className="review-decision-list" role="radiogroup" aria-label="レビュー種別">
+                      <label className={`review-decision-item${decision === 'comment' ? ' selected' : ''}`}>
+                        <input
+                          type="radio"
+                          name="review-decision"
+                          checked={decision === 'comment'}
+                          onChange={() => setDecision('comment')}
+                        />
+                        <span>
+                          <strong>Comment</strong>
+                          <small>一般的なフィードバック・確認事項として渡す</small>
+                        </span>
+                      </label>
+                      <label className={`review-decision-item${decision === 'request_changes' ? ' selected' : ''}`}>
+                        <input
+                          type="radio"
+                          name="review-decision"
+                          checked={decision === 'request_changes'}
+                          onChange={() => setDecision('request_changes')}
+                        />
+                        <span>
+                          <strong>Request changes</strong>
+                          <small>修正が必要な指摘として AI に渡す</small>
+                        </span>
+                      </label>
+                    </div>
+                    <div className="review-popover-footer">
+                      <button type="button" className="ghost-btn" onClick={() => setReviewMenuOpen(false)}>
+                        閉じる
+                      </button>
+                      <button type="button" className="primary" onClick={() => void handleSubmit()}>
+                        Submit &amp; コピー
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {totalCommentCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="ghost-btn comment-bulk-btn"
+                    disabled={openCommentCount === 0}
+                    title="すべての Open コメントを Close にする"
+                    onClick={onCloseAllComments}
+                  >
+                    全Close
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn comment-bulk-btn danger"
+                    title="このレビューのコメントをすべて削除する"
+                    onClick={onDeleteAllComments}
+                  >
+                    全削除
+                  </button>
+                </>
+              )}
+            </div>
+
             {files.length > 0 && (
               <div className="viewed-progress">
                 <span className="viewed-text">{viewedCount} / {files.length} 確認済み</span>

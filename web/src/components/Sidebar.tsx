@@ -18,6 +18,7 @@ interface SidebarProps {
   files: Change[];
   activeFileIndex: number | null;
   viewedFiles: Set<string>;
+  openCommentCounts: Record<string, number>;
   fileFilter: string;
   onHistoryRefChange: (ref: string) => void;
   onSelectCommit: (revision: string) => void;
@@ -41,6 +42,7 @@ export function Sidebar({
   files,
   activeFileIndex,
   viewedFiles,
+  openCommentCounts,
   fileFilter,
   onHistoryRefChange,
   onSelectCommit,
@@ -159,6 +161,7 @@ export function Sidebar({
             files={files}
             activeFileIndex={activeFileIndex}
             viewedFiles={viewedFiles}
+            openCommentCounts={openCommentCounts}
             filter={fileFilter}
             onSelectFile={onSelectFile}
           />
