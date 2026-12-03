@@ -242,6 +242,16 @@ test('parseHoverContents extracts Kotlin signature and optional docs from LSP ho
     },
   );
   assert.deepEqual(
+    parseHoverContents({
+      kind: 'markdown',
+      value: '倍率を掛けた数量。\n````kotlin\nfun toInput(): SessionIngredientInput\n````',
+    }),
+    {
+      signature: 'fun toInput(): SessionIngredientInput',
+      docs: '倍率を掛けた数量。',
+    },
+  );
+  assert.deepEqual(
     parseHoverContents([{ language: 'kotlin', value: 'fun greet(name: String): Unit' }, 'Prints greeting']),
     {
       signature: 'fun greet(name: String): Unit',

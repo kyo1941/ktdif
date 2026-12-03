@@ -200,6 +200,9 @@ function targetFromHierarchyItem(root: string, revision: string, item: TypeHiera
 
 function cleanHoverDocs(text: string): string {
   return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\[([^\]]+)\]\((?:psi_element|file):\/\/[^)]+\)/g, '$1')
     .replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -240,10 +243,10 @@ export function parseHoverContents(contents: unknown): HoverInfo | null {
   }
 
   const combined = segments.map(s => s.text).join('\n\n').trim();
-  const fenceRegex = /```(?:kotlin|kt|java)?\s*\n([\s\S]*?)```/;
+  const fenceRegex = /(`{3,})(?:[A-Za-z0-9_+-]+)?[ \t]*\r?\n([\s\S]*?)\1/;
   const match = fenceRegex.exec(combined);
   if (match) {
-    const signature = match[1].trim();
+    const signature = match[2].trim();
     const rest = (combined.slice(0, match.index) + '\n' + combined.slice(match.index + match[0].length));
     const docs = cleanHoverDocs(rest);
     if (signature) {
