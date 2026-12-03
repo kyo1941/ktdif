@@ -226,7 +226,9 @@ test('navigate resolves implementations, class supertypes, overridden member sup
     const app = review(repository, {
       async find() { return []; },
       async implementations(_root, source) {
-        return [{ revision: source.revision, path: 'src/RoomRepo.kt', line: 2, character: 6 }];
+        return source.path === 'src/Repo.kt'
+          ? [{ revision: source.revision, path: 'src/RoomRepo.kt', line: 2, character: 6 }]
+          : [];
       },
       async supertypes(_root, source, position) {
         // Only return supertype when queried on the class header (line 2), not on the method (line 3)
@@ -258,6 +260,19 @@ test('navigate resolves implementations, class supertypes, overridden member sup
     assert.deepEqual(methodSuper.targets, [
       { revision: rev, path: 'src/Repo.kt', line: 3, character: 6, preview: 'fun save(id: String)' },
     ]);
+
+    // Auto hierarchy mode: interface -> concrete, concrete class/override -> abstract
+    const autoDown = await app.navigate(root, { revision: rev, path: 'src/Repo.kt' }, { line: 2, character: 10 }, 'hierarchy');
+    assert.equal(autoDown.kind, 'implementations');
+    assert.equal(autoDown.targets[0].path, 'src/RoomRepo.kt');
+
+    const autoUpClass = await app.navigate(root, { revision: rev, path: 'src/RoomRepo.kt' }, { line: 2, character: 6 }, 'hierarchy');
+    assert.equal(autoUpClass.kind, 'supertypes');
+    assert.equal(autoUpClass.targets[0].path, 'src/Repo.kt');
+
+    const autoUpMethod = await app.navigate(root, { revision: rev, path: 'src/RoomRepo.kt' }, { line: 3, character: 15 }, 'hierarchy');
+    assert.equal(autoUpMethod.kind, 'supertypes');
+    assert.equal(autoUpMethod.targets[0].line, 3);
 
     const typeDef = await app.navigate(root, { revision: rev, path: 'src/RoomRepo.kt' }, { line: 2, character: 6 }, 'typeDefinition');
     assert.equal(typeDef.kind, 'typeDefinition');

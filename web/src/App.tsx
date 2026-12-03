@@ -531,8 +531,12 @@ export function App() {
         stopInspectorLoading();
         const messages: Record<typeof result.kind, string> = {
           references: 'このリビジョン内で参照元は見つかりませんでした。',
-          implementations: 'このリビジョン内で実装（具体）は見つかりませんでした。',
-          supertypes: 'このリビジョン内で親の型・抽象定義は見つかりませんでした。',
+          implementations: navMode === 'hierarchy'
+            ? 'このリビジョン内で対応する抽象・具体は見つかりませんでした。'
+            : 'このリビジョン内で実装（具体）は見つかりませんでした。',
+          supertypes: navMode === 'hierarchy'
+            ? 'このリビジョン内で対応する抽象・具体は見つかりませんでした。'
+            : 'このリビジョン内で親の型・抽象定義は見つかりませんでした。',
           typeDefinition: 'このリビジョン内で型定義を解決できませんでした。',
           definition: 'このリビジョン内で定義を解決できませんでした。',
         };

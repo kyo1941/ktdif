@@ -9,11 +9,8 @@ interface SymbolContextMenuProps {
 }
 
 const menuItems: Array<{ mode: NavigateMode; label: string; hint?: string }> = [
-  { mode: 'auto', label: '定義 / 参照元へ移動', hint: 'Click' },
-  { mode: 'implementations', label: '実装（具体）へ移動', hint: 'Opt+Click' },
-  { mode: 'supertypes', label: '親（抽象）へ移動', hint: 'Shift+Click' },
-  { mode: 'references', label: '参照元を検索' },
-  { mode: 'typeDefinition', label: '型定義へ移動' },
+  { mode: 'auto', label: '定義 / 参照', hint: 'Click' },
+  { mode: 'hierarchy', label: '抽象 / 具体', hint: 'Shift+Click' },
 ];
 
 export function SymbolContextMenu({ request, onSelect, onClose }: SymbolContextMenuProps) {

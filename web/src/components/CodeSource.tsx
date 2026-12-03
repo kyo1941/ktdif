@@ -88,15 +88,15 @@ export const CodeSource = memo(function CodeSource({
             className={token.kind === 'type' ? 'symbol tok-type' : 'symbol'}
             role="link"
             tabIndex={0}
-            title={`クリック: 定義/参照 · Alt: 具体 · Shift: 抽象 · 右クリック: メニュー (${token.text})`}
+            title={`クリック: 定義 / 参照 · Shift+クリック: 抽象 / 具体 (${token.text})`}
+            onMouseDown={event => {
+              if (event.shiftKey) event.preventDefault();
+            }}
             onClick={event => {
               event.stopPropagation();
               if (!window.getSelection()?.toString() && source && onSymbolClick) {
-                const mode: NavigateMode = event.altKey
-                  ? 'implementations'
-                  : event.shiftKey
-                    ? 'supertypes'
-                    : 'auto';
+                const mode: NavigateMode = event.shiftKey ? 'hierarchy' : 'auto';
+                if (mode === 'hierarchy') event.preventDefault();
                 onSymbolClick(source, position, meta, mode);
               }
             }}
@@ -109,11 +109,7 @@ export const CodeSource = memo(function CodeSource({
             onKeyDown={event => {
               if (event.key === 'Enter' && source && onSymbolClick) {
                 event.preventDefault();
-                const mode: NavigateMode = event.altKey
-                  ? 'implementations'
-                  : event.shiftKey
-                    ? 'supertypes'
-                    : 'auto';
+                const mode: NavigateMode = event.shiftKey ? 'hierarchy' : 'auto';
                 onSymbolClick(source, position, meta, mode);
               }
             }}

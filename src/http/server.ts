@@ -155,14 +155,14 @@ export function createReviewServer(service: ReturnType<typeof review>) {
       } else if (request.method === 'POST' && url.pathname === '/api/navigate') {
         const input = await body(request);
         const mode = input.mode === undefined ? 'auto' : input.mode;
-        const allowed = ['auto', 'definition', 'references', 'implementations', 'supertypes', 'typeDefinition'];
+        const allowed = ['auto', 'hierarchy', 'definition', 'references', 'implementations', 'supertypes', 'typeDefinition'];
         if (typeof mode !== 'string' || !allowed.includes(mode)) {
           throw new ReviewError('Invalid navigation mode.');
         }
         result = await service.navigate(root, {
           revision: string(input.revision, 'commit'),
           path: string(input.path, 'file path'),
-        }, input.position, mode as 'auto' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition');
+        }, input.position, mode as 'auto' | 'hierarchy' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition');
       } else if (request.method === 'POST' && url.pathname === '/api/warm') {
         const input = await body(request);
         if (!Array.isArray(input.revisions)) throw new ReviewError('Expected an array of revisions.');

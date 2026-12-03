@@ -51,7 +51,14 @@ export type AnalysisState = {
   detail?: string;
 };
 
-export type NavigateMode = 'auto' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition';
+export type NavigateMode =
+  | 'auto'
+  | 'hierarchy'
+  | 'definition'
+  | 'references'
+  | 'implementations'
+  | 'supertypes'
+  | 'typeDefinition';
 export type NavigationKind = 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition';
 
 export type ResolvedTarget = Target & { preview: string; access?: ReferenceAccess };
@@ -293,6 +300,13 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return sortTargets(await verifyTargets(root, source.revision, candidates));
   }
 
+  async function resolveImplementations(root: string, source: Revision, position: Position, text: string): Promise<ResolvedTarget[]> {
+    if (!definitions.implementations) return [];
+    const raw = await definitions.implementations(root, source, position, text);
+    const filtered = raw.filter(target => !isSameSymbolLocation(target, source, position));
+    return sortTargets(await verifyTargets(root, source.revision, filtered));
+  }
+
   async function navigate(
     root: string,
     source: Revision,
@@ -304,13 +318,27 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     }
     const { position, text } = await validateKotlinSource(root, source, input);
     if (mode === 'implementations') {
-      if (!definitions.implementations) return { kind: 'implementations', targets: [] };
-      const raw = await definitions.implementations(root, source, position, text);
-      const filtered = raw.filter(target => !isSameSymbolLocation(target, source, position));
-      return { kind: 'implementations', targets: sortTargets(await verifyTargets(root, source.revision, filtered)) };
+      return { kind: 'implementations', targets: await resolveImplementations(root, source, position, text) };
     }
     if (mode === 'supertypes') {
       return { kind: 'supertypes', targets: await resolveSupertypes(root, source, position, text) };
+    }
+    if (mode === 'hierarchy') {
+      const line = textLines(text)[position.line] ?? '';
+      const before = line.slice(0, position.character);
+      const isOverrideMember = /\boverride\b/.test(before) && !/\babstract\b/.test(before);
+      if (isOverrideMember) {
+        const supers = await resolveSupertypes(root, source, position, text);
+        if (supers.length > 0) return { kind: 'supertypes', targets: supers };
+        const impls = await resolveImplementations(root, source, position, text);
+        if (impls.length > 0) return { kind: 'implementations', targets: impls };
+        return { kind: 'supertypes', targets: [] };
+      }
+      const impls = await resolveImplementations(root, source, position, text);
+      if (impls.length > 0) return { kind: 'implementations', targets: impls };
+      const supers = await resolveSupertypes(root, source, position, text);
+      if (supers.length > 0) return { kind: 'supertypes', targets: supers };
+      return { kind: 'implementations', targets: [] };
     }
     if (mode === 'typeDefinition') {
       if (!definitions.typeDefinition) return { kind: 'typeDefinition', targets: [] };
