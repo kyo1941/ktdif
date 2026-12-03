@@ -288,7 +288,7 @@ export function clampPaneWidths(
 ): { sidebar: number; inspector: number; sidebarMax: number; inspectorMax: number } {
   const safeWidth = containerWidth > 0 ? containerWidth : 1280;
   const minCenter = 330;
-  const sidebarMaxBase = Math.max(160, Math.min(480, Math.floor(safeWidth * 0.4)));
+  const sidebarMaxBase = Math.max(160, Math.floor(safeWidth - minCenter));
   const inspectorMaxBase = Math.max(280, Math.floor(safeWidth - minCenter));
 
   let sidebar = Math.round(Math.min(Math.max(sidebarPref, 160), sidebarMaxBase));

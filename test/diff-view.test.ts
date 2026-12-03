@@ -54,7 +54,7 @@ test('tokenizeKotlinLine classifies keywords, types, symbols, strings, and comme
   );
 });
 
-test('clampPaneWidths preserves center pane space and allows wide inspector without fixed cap', () => {
+test('clampPaneWidths preserves center pane space and allows wide sidebars without fixed caps', () => {
   const narrow = clampPaneWidths(1000, 300, 500, true, true);
   assert.ok(narrow.sidebar + narrow.inspector <= 1000 - 330 + 160);
   assert.ok(narrow.sidebar >= 160 && narrow.inspector >= 280);
@@ -63,9 +63,12 @@ test('clampPaneWidths preserves center pane space and allows wide inspector with
   assert.equal(wide.sidebar, 216);
   assert.equal(wide.inspector, 420);
 
-  // Inspector can grow past the old 760px cap as long as center keeps >= 330px
-  const ultraWide = clampPaneWidths(1600, 216, 1000, false, true);
-  assert.equal(ultraWide.inspector, 1000);
+  // Both sidebars can grow past the old fixed caps as long as center keeps >= 330px
+  const wideInspector = clampPaneWidths(1600, 216, 1000, false, true);
+  assert.equal(wideInspector.inspector, 1000);
+
+  const wideSidebar = clampPaneWidths(1600, 900, 420, true, false);
+  assert.equal(wideSidebar.sidebar, 900);
 });
 
 test('groupReferences groups by file, deduplicates same line, and filters imports and writes', () => {

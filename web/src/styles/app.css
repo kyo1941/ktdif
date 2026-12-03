@@ -2917,7 +2917,7 @@ dialog::backdrop {
   border-radius: 999px;
   font: 600 10px/1.5 var(--mono);
   white-space: nowrap;
-  max-width: 96px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   border: 1px solid var(--border-strong);
