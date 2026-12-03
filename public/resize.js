@@ -57,7 +57,7 @@ export function installReviewDividers(environment = globalThis) {
   const numericProperty = (layout, name) => Number.parseInt(layout.style?.getPropertyValue?.(name) || '', 10) || 0;
   const clampSidebar = resize({
     handle: 'sidebar-divider', container: 'workspace', key: 'ktdif.sidebarWidth',
-    variable: '--sidebar-width', initial: 212, unit: 'px',
+    variable: '--sidebar-width', initial: 216, unit: 'px',
     range: layout => {
       const other = layout.classList?.contains('inspector-open') ? numericProperty(layout, '--inspector-width') + 10 : 5;
       const available = Math.floor(layout.clientWidth - other - 320);

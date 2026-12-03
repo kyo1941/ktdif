@@ -670,7 +670,7 @@ input[type="search"]:hover {
 }
 
 .workspace.has-repo.sidebar-open {
-  grid-template-columns: var(--sidebar-width, 212px) 5px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, 216px) 5px minmax(0, 1fr);
 }
 
 .workspace.has-repo.inspector-open {
@@ -678,7 +678,7 @@ input[type="search"]:hover {
 }
 
 .workspace.has-repo.sidebar-open.inspector-open {
-  grid-template-columns: var(--sidebar-width, 212px) 5px minmax(0, 1fr) 5px var(--inspector-width, 420px);
+  grid-template-columns: var(--sidebar-width, 216px) 5px minmax(0, 1fr) 5px var(--inspector-width, 420px);
 }
 
 .sidebar {
