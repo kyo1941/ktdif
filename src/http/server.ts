@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { ReviewError } from '../application/review.ts';
+import type { review } from '../application/service.ts';
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+]);
+
+async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+  if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new ReviewError('Expected a JSON request.', 415);
+  }
+  const data = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > 16_384) throw new ReviewError('Request is too large.', 413);
+    data.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(data).toString());
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {
+    // Report malformed JSON as a client error.
+  }
+  throw new ReviewError('Expected a JSON object.');
+}
+
+function json(response: ServerResponse, status: number, value: unknown) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  response.end(JSON.stringify(value));
+}
+
+function integer(value: string | null, label: string) {
+  if (value === null || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new ReviewError('Invalid ' + label + '.');
+  }
+  return Number(value);
+}
+
+function string(value: unknown, label: string) {
+  if (typeof value !== 'string' || !value || value.includes('\0')) throw new ReviewError('Missing or invalid ' + label + '.');
+  return value;
+}
+
+export function createReviewServer(service: ReturnType<typeof review>) {
+  const repositories = new Map<string, string>();
+  return createServer(async (request, response) => {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+    try {
+      const port = request.socket.localPort;
+      const hosts = ['127.0.0.1:' + port, 'localhost:' + port];
+      const hostname = request.headers.host;
+      if (!hostname || !hosts.includes(hostname) ||
+          (request.headers.origin && request.headers.origin !== 'http://' + hostname)) {
+        throw new ReviewError('ktdif accepts same-origin requests on localhost.', 403);
+      }
+      if (!request.url?.startsWith('/') || request.url.startsWith('//')) throw new ReviewError('Invalid request URL.');
+      const url = new URL(request.url, 'http://' + hostname);
+      const query = url.searchParams;
+      const asset = assets.get(url.pathname);
+      if (request.method === 'GET' && asset) {
+        const [file, contentType] = asset;
+        const contents = await readFile(new URL('../../public/' + file, import.meta.url));
+        response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
+        response.end(contents);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/open') {
+        const input = await body(request);
+        const root = await service.open(string(input.path, 'repository path'));
+        const id = [...repositories].find(([, path]) => path === root)?.[0] ?? randomUUID();
+        repositories.set(id, root);
+        json(response, 200, { id, root });
+        return;
+      }
+      const root = repositories.get(query.get('repo') ?? '');
+      if (!root) throw new ReviewError('Open a local Git repository first.', 404);
+
+      let result: unknown;
+      if (request.method === 'GET' && url.pathname === '/api/commits') {
+        result = await service.commits(root, integer(query.get('offset') ?? '0', 'history offset'));
+      } else if (request.method === 'GET' && url.pathname === '/api/commit') {
+        result = await service.commit(root, string(query.get('ref'), 'commit'));
+      } else if (request.method === 'GET' && url.pathname === '/api/diff') {
+        result = await service.diff(root, string(query.get('revision'), 'commit'), integer(query.get('index'), 'file index'));
+      } else if (request.method === 'GET' && url.pathname === '/api/file') {
+        result = await service.file(root, { revision: string(query.get('revision'), 'commit'), path: string(query.get('path'), 'file path') });
+      } else if (request.method === 'POST' && url.pathname === '/api/definition') {
+        const input = await body(request);
+        result = await service.definition(root, {
+          revision: string(input.revision, 'commit'),
+          path: string(input.path, 'file path'),
+        }, input.position);
+      } else {
+        throw new ReviewError('Page not found.', 404);
+      }
+      json(response, 200, result);
+    } catch (error) {
+      if (error instanceof ReviewError) {
+        json(response, error.status, { error: error.message });
+      } else {
+        console.error(error);
+        json(response, 500, { error: 'The local operation failed. Check the server output for details.' });
+      }
+    }
+  });
+}
