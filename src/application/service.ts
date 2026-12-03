@@ -11,12 +11,19 @@ export type Change = {
   additions: number | null;
   deletions: number | null;
 };
+export type CommitDecoration = {
+  name: string;
+  kind: 'head' | 'local' | 'remote' | 'tag';
+  head?: boolean;
+};
+
 export type CommitEntry = {
   revision: string;
   parents: string[];
   author: string;
   date: string;
   subject: string;
+  refs?: CommitDecoration[];
 };
 
 export type GitRef = { id: string; name: string; kind: 'local' | 'remote' | 'tag'; current?: boolean };

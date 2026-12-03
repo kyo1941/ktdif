@@ -1,5 +1,6 @@
 export type ReviewMode = 'pr' | 'commit';
 export type PrTab = 'files' | 'commits';
+export type CommitTab = 'files' | 'graph';
 export type DiffLayout = 'split' | 'unified';
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
@@ -17,12 +18,19 @@ export interface GitRef {
   current?: boolean;
 }
 
+export interface CommitDecoration {
+  name: string;
+  kind: 'head' | 'local' | 'remote' | 'tag';
+  head?: boolean;
+}
+
 export interface CommitEntry {
   revision: string;
   parents: string[];
   author: string;
   date: string;
   subject: string;
+  refs?: CommitDecoration[];
 }
 
 export interface Change {

@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { requirePath, requireRevision, ReviewError } from '../application/review.ts';
 
-import type { Change, CommitEntry, Comparison, GitRef, RepoDefaults } from '../application/service.ts';
+import type { Change, CommitDecoration, CommitEntry, Comparison, GitRef, RepoDefaults } from '../application/service.ts';
 
 const exec = promisify(execFile);
 
@@ -35,14 +35,62 @@ export async function openRepository(path: string): Promise<string> {
   }
 }
 
-const logFormat = '%H%x00%P%x00%aN%x00%aI%x00%s';
+const logFormat = '%H%x00%P%x00%aN%x00%aI%x00%s%x00%D';
+
+export function parseDecorations(raw: string): CommitDecoration[] {
+  if (!raw.trim()) return [];
+  const result: CommitDecoration[] = [];
+  for (const part of raw.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token === 'HEAD') {
+      result.push({ name: 'HEAD', kind: 'head', head: true });
+      continue;
+    }
+    if (token.startsWith('HEAD -> ')) {
+      const target = token.slice('HEAD -> '.length).trim();
+      const name = target.startsWith('refs/heads/') ? target.slice('refs/heads/'.length) : target;
+      result.push({ name, kind: 'local', head: true });
+      continue;
+    }
+    if (token.startsWith('tag: ')) {
+      const target = token.slice('tag: '.length).trim();
+      const name = target.startsWith('refs/tags/') ? target.slice('refs/tags/'.length) : target;
+      result.push({ name, kind: 'tag' });
+      continue;
+    }
+    if (token.startsWith('refs/heads/')) {
+      result.push({ name: token.slice('refs/heads/'.length), kind: 'local' });
+      continue;
+    }
+    if (token.startsWith('refs/remotes/')) {
+      const name = token.slice('refs/remotes/'.length);
+      if (name.endsWith('/HEAD')) continue;
+      result.push({ name, kind: 'remote' });
+      continue;
+    }
+    if (token.startsWith('refs/tags/')) {
+      result.push({ name: token.slice('refs/tags/'.length), kind: 'tag' });
+    }
+  }
+  return result;
+}
 
 function parseLog(text: string): CommitEntry[] {
   const fields = text.split('\0');
-  const commits = [];
-  for (let index = 0; index + 4 < fields.length; index += 5) {
-    const [revision, parents, author, date, subject] = fields.slice(index, index + 5);
-    commits.push({ revision, parents: parents ? parents.split(' ') : [], author, date, subject });
+  const commits: CommitEntry[] = [];
+  for (let index = 0; index + 5 < fields.length; index += 6) {
+    const [revision, parents, author, date, subject, decoration] = fields.slice(index, index + 6);
+    const refs = parseDecorations(decoration);
+    const entry: CommitEntry = {
+      revision,
+      parents: parents ? parents.split(' ') : [],
+      author,
+      date,
+      subject,
+    };
+    if (refs.length) entry.refs = refs;
+    commits.push(entry);
   }
   return commits;
 }
@@ -103,7 +151,7 @@ export async function listCommits(root: string, offset: number, ref?: string) {
     throw new ReviewError('ブランチまたはタグが見つかりません。', 404);
   }
   const revisionArgs = ref ? [ref] : ['--all'];
-  const text = await gitText(root, 'log', '--date-order', '-z', '--format=' + logFormat,
+  const text = await gitText(root, 'log', '--date-order', '--decorate=full', '-z', '--format=' + logFormat,
     '--max-count=41', '--skip=' + offset, ...revisionArgs, '--');
   const entries = parseLog(text);
   return { entries: entries.slice(0, 40), more: entries.length > 40 };
@@ -187,7 +235,7 @@ async function listChanges(root: string, parent: string | null, revision: string
 
 export async function getCommit(root: string, ref: string) {
   const revision = await resolveCommit(root, ref);
-  const [entry] = parseLog(await gitText(root, 'log', '-1', '-z', '--format=' + logFormat, revision));
+  const [entry] = parseLog(await gitText(root, 'log', '-1', '--decorate=full', '-z', '--format=' + logFormat, revision));
   const [parent] = entry.parents;
   return { ...entry, parent: parent ?? null, files: await listChanges(root, parent ?? null, revision) };
 }
@@ -215,7 +263,7 @@ export async function compareRefs(root: string, base: string, head: string): Pro
   }
   const [files, logText] = await Promise.all([
     listChanges(root, mergeBase, headRevision),
-    gitText(root, 'log', '--date-order', '-z', '--format=' + logFormat, '--max-count=201', mergeBase + '..' + headRevision, '--'),
+    gitText(root, 'log', '--date-order', '--decorate=full', '-z', '--format=' + logFormat, '--max-count=201', mergeBase + '..' + headRevision, '--'),
   ]);
   const commits = parseLog(logText);
   return {
