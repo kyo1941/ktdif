@@ -10,62 +10,183 @@
 </head>
 <body>
   <header class="topbar">
-    <a href="/" class="brand"><span class="mark" aria-hidden="true">±</span>ktdif</a>
-    <span class="repo-name" id="repo-name" hidden></span>
-    <button id="choose-repo" type="button" class="primary choose-repo">リポジトリを選ぶ</button>
+    <div class="topbar-left">
+      <a href="/" class="brand">
+        <span class="mark" aria-hidden="true">±</span>
+        <span class="brand-name">ktdif</span>
+      </a>
+      <span class="topbar-sep" aria-hidden="true">/</span>
+      <button id="choose-repo" type="button" class="repo-trigger">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8Z"/></svg>
+        <span id="repo-name" class="repo-name">リポジトリを選ぶ</span>
+        <svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.427 6.427l3.396 3.396a.25.25 0 0 0 .354 0l3.396-3.396A.25.25 0 0 0 11.396 6H4.604a.25.25 0 0 0-.177.427Z"/></svg>
+      </button>
+    </div>
+
+    <div id="mode-switch" class="segmented" role="tablist" aria-label="レビューモード" hidden>
+      <button id="mode-pr" type="button" role="tab" aria-selected="true" class="segmented-btn active">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z"/></svg>
+        PR 比較
+      </button>
+      <button id="mode-commit" type="button" role="tab" aria-selected="false" class="segmented-btn">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M11.93 8.5a4.002 4.002 0 0 1-7.86 0H.75a.75.75 0 0 1 0-1.5h3.32a4.002 4.002 0 0 1 7.86 0h3.32a.75.75 0 0 1 0 1.5Zm-1.43-.75a2.5 2.5 0 1 0-5 0 2.5 2.5 0 0 0 5 0Z"/></svg>
+        コミット
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="kotlin-tip" class="topbar-tip" hidden>Kotlin シンボルをクリックで定義を表示</span>
+    </div>
   </header>
 
-  <main id="workspace" class="workspace">
-    <aside id="sidebar" class="sidebar" aria-label="レビュー対象">
-      <section id="history-panel" class="history panel">
-        <h2>コミット</h2>
+  <section id="pr-header" class="pr-header" aria-label="レビューヘッダー" hidden>
+    <div id="pr-compare-bar" class="pr-top-row" hidden>
+      <div class="compare-picker">
+        <label class="ref-select-group">
+          <span class="ref-label">base</span>
+          <select id="base-ref" aria-label="比較元ブランチ"></select>
+        </label>
+        <span class="compare-arrow" aria-hidden="true">←</span>
+        <label class="ref-select-group">
+          <span class="ref-label">compare</span>
+          <select id="head-ref" aria-label="比較先ブランチ"></select>
+        </label>
+        <button id="swap-refs" type="button" class="icon-btn" title="base と compare を入れ替える" aria-label="base と compare を入れ替える">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M5.22 14.78a.75.75 0 0 0 1.06-1.06L4.56 12h8.69a.75.75 0 0 0 0-1.5H4.56l1.72-1.72a.75.75 0 0 0-1.06-1.06l-3 3a.75.75 0 0 0 0 1.06l3 3Zm5.56-6.5a.75.75 0 1 1-1.06-1.06l1.72-1.72H2.75a.75.75 0 0 1 0-1.5h8.69L9.72 2.28a.75.75 0 0 1 1.06-1.06l3 3a.75.75 0 0 1 0 1.06l-3 3Z"/></svg>
+        </button>
+        <code id="compare-range" class="sha-range"></code>
+      </div>
+      <div id="pr-total-stat" class="diffstat-summary"></div>
+    </div>
+
+    <div id="commit-summary-bar" class="pr-top-row" hidden>
+      <div class="commit-summary-info">
+        <code id="commit-sha" class="sha-pill"></code>
+        <h1 id="commit-title" class="commit-subject"></h1>
+        <span id="commit-meta" class="commit-meta"></span>
+      </div>
+      <div id="commit-total-stat" class="diffstat-summary"></div>
+    </div>
+
+    <div class="pr-sub-row">
+      <div class="pr-tabs-group">
+        <div id="pr-tabs" class="pr-tabs" role="tablist" hidden>
+          <button id="tab-files" type="button" role="tab" aria-selected="true" class="pr-tab active">
+            Files changed <span id="tab-files-count" class="count-pill">0</span>
+          </button>
+          <button id="tab-commits" type="button" role="tab" aria-selected="false" class="pr-tab">
+            Commits <span id="tab-commits-count" class="count-pill">0</span>
+          </button>
+        </div>
+        <div id="pr-commit-scope" class="scope-banner" hidden>
+          <span class="scope-dot" aria-hidden="true"></span>
+          <code id="scope-sha"></code>
+          <span id="scope-subject" class="scope-subject"></span>
+          <button id="scope-reset" type="button" class="link-btn">すべての変更に戻る</button>
+        </div>
+      </div>
+
+      <div id="diff-controls" class="diff-controls">
+        <div id="viewed-progress" class="viewed-progress" hidden>
+          <span id="viewed-text" class="viewed-text"></span>
+          <span class="progress-track"><span id="viewed-bar" class="progress-fill"></span></span>
+        </div>
+        <div class="segmented small" role="group" aria-label="差分表示形式">
+          <button id="layout-split" type="button" class="segmented-btn active" aria-pressed="true">Split</button>
+          <button id="layout-unified" type="button" class="segmented-btn" aria-pressed="false">Unified</button>
+        </div>
+        <button id="toggle-collapse-all" type="button" class="ghost-btn">すべて折りたたむ</button>
+      </div>
+    </div>
+  </section>
+
+  <main id="workspace" class="workspace" data-mode="pr">
+    <aside id="sidebar" class="sidebar" aria-label="ナビゲーション" hidden>
+      <section id="history-panel" class="history panel" hidden>
+        <div class="panel-header">
+          <h2>コミット履歴</h2>
+        </div>
         <div class="ref-filter">
           <label class="sr-only" for="ref-filter">ブランチ・タグで絞り込む</label>
           <select id="ref-filter" disabled><option value="">すべての履歴</option></select>
         </div>
         <div id="history" class="scroll-list"></div>
-        <button id="load-more" class="more" type="button" hidden>さらに表示</button>
+        <button id="load-more" class="more-btn" type="button" hidden>さらに表示</button>
       </section>
+
       <div id="history-divider" class="resize-divider horizontal" role="separator" tabindex="0"
-        aria-label="コミットと変更ファイルの高さ" aria-controls="history-panel" aria-orientation="horizontal"></div>
-      <section class="changes panel">
-        <div class="section-title"><h2>変更ファイル</h2><span id="file-count"></span></div>
-        <div id="changes" class="scroll-list"></div>
+        aria-label="コミットと変更ファイルの高さ" aria-controls="history-panel" aria-orientation="horizontal" hidden></div>
+
+      <section id="files-panel" class="files panel">
+        <div class="panel-header">
+          <h2>変更ファイル</h2>
+          <span id="file-count" class="count-pill">0</span>
+        </div>
+        <div class="file-filter-wrap">
+          <input id="file-filter" type="search" placeholder="ファイルを絞り込む…" aria-label="ファイルを絞り込む">
+        </div>
+        <div id="file-tree" class="scroll-list file-tree" role="tree" aria-label="変更ファイルツリー"></div>
       </section>
     </aside>
 
     <div id="sidebar-divider" class="resize-divider vertical" role="separator" tabindex="0"
-      aria-label="左サイドバーの幅" aria-controls="sidebar" aria-orientation="vertical"></div>
+      aria-label="左サイドバーの幅" aria-controls="sidebar" aria-orientation="vertical" hidden></div>
 
-    <section class="review" aria-label="差分と定義">
+    <section id="main-pane" class="main-pane" aria-label="差分レビュー">
       <div id="empty" class="empty">
-        <span class="empty-mark" aria-hidden="true">±</span>
-        <h1>コミットをレビュー</h1>
-        <p>ローカルの Git リポジトリを開いて、確認したいコミットを選択してください。</p>
-        <button id="choose-repo-empty" type="button" class="primary">リポジトリを選ぶ</button>
+        <div class="empty-card">
+          <span class="empty-mark" aria-hidden="true">±</span>
+          <h1>Kotlin の変更を PR 感覚でレビュー</h1>
+          <p>ローカルの Git リポジトリを開いて、ブランチ間の差分や各コミットの変更を閲覧できます。変更前・変更後それぞれのリビジョンで Kotlin の定義へジャンプできます。</p>
+          <button id="choose-repo-empty" type="button" class="primary large">リポジトリを選ぶ</button>
+          <div id="empty-recent" class="empty-recent" hidden>
+            <div class="empty-recent-title">最近開いたリポジトリ</div>
+            <div id="empty-recent-list" class="empty-recent-list"></div>
+          </div>
+        </div>
       </div>
 
-      <div id="view" class="view" hidden>
-        <header class="view-header">
-          <div class="commit-line"><code id="commit-sha"></code><h1 id="commit-title"></h1></div>
-          <div class="view-toolbar">
-            <button type="button" id="go-back" hidden>戻る</button>
-            <span id="file-title" class="path"></span>
-            <span id="location" class="location"></span>
-          </div>
-        </header>
-        <div id="versions" class="versions" hidden></div>
-        <div id="code-view" class="code-view" tabindex="0" aria-label="ソースコード"></div>
-        <footer id="hint" class="hint"></footer>
-      </div>
+      <div id="diff-stream" class="diff-stream" hidden></div>
+      <div id="pr-commits" class="pr-commits" hidden></div>
     </section>
+
+    <div id="inspector-divider" class="resize-divider vertical" role="separator" tabindex="0"
+      aria-label="定義インスペクタの幅" aria-controls="inspector" aria-orientation="vertical" hidden></div>
+
+    <aside id="inspector" class="inspector" aria-label="Kotlin 定義インスペクタ" hidden>
+      <header class="inspector-header">
+        <div class="inspector-top">
+          <div class="inspector-nav">
+            <button id="inspector-back" type="button" class="icon-btn" title="前の定義に戻る" aria-label="前の定義に戻る" disabled>
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7.78 12.53a.75.75 0 0 1-1.06 0L2.47 8.28a.75.75 0 0 1 0-1.06l4.25-4.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L4.81 7h7.44a.75.75 0 0 1 0 1.5H4.81l2.97 2.97a.75.75 0 0 1 0 1.06Z"/></svg>
+            </button>
+            <button id="inspector-forward" type="button" class="icon-btn" title="次の定義に進む" aria-label="次の定義に進む" disabled>
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8.22 2.97a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042l2.97-2.97H3.75a.75.75 0 0 1 0-1.5h7.44L8.22 4.03a.75.75 0 0 1 0-1.06Z"/></svg>
+            </button>
+            <span id="inspector-side-badge" class="side-badge" hidden></span>
+            <code id="inspector-rev" class="sha-pill subtle"></code>
+          </div>
+          <button id="inspector-close" type="button" class="icon-btn" title="定義ペインを閉じる (Esc)" aria-label="定義ペインを閉じる">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.749.749 0 0 1 1.275.326.749.749 0 0 1-.215.734L9.06 8l3.22 3.22a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L8 9.06l-3.22 3.22a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"/></svg>
+          </button>
+        </div>
+        <div class="inspector-path-row">
+          <span id="inspector-path" class="inspector-path"></span>
+          <span id="inspector-location" class="inspector-location"></span>
+        </div>
+        <div id="inspector-candidates" class="inspector-candidates" hidden></div>
+      </header>
+      <div id="inspector-body" class="inspector-body" tabindex="0"></div>
+      <footer id="inspector-footer" class="inspector-footer"></footer>
+    </aside>
   </main>
 
   <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
   <dialog id="repository-picker" class="repository-picker" aria-labelledby="repository-picker-title">
     <form method="dialog" class="dialog-header">
       <h2 id="repository-picker-title">リポジトリを選ぶ</h2>
-      <button autofocus>閉じる</button>
+      <button autofocus class="ghost-btn">閉じる</button>
     </form>
     <section id="recent-repos" class="recent-repos" hidden>
       <h3>最近開いたリポジトリ</h3>
@@ -73,18 +194,14 @@
     </section>
     <section class="browse-folders" aria-label="ローカルのフォルダ">
       <div class="folder-toolbar">
-        <button id="folder-home" type="button">ホーム</button>
-        <button id="folder-up" type="button" disabled>上のフォルダ</button>
+        <button id="folder-home" type="button" class="ghost-btn">ホーム</button>
+        <button id="folder-up" type="button" class="ghost-btn" disabled>上のフォルダ</button>
         <button id="open-current-folder" type="button" class="primary" hidden>このリポジトリを開く</button>
       </div>
       <div id="folder-path" class="folder-path"></div>
       <p id="folder-status" class="folder-status" role="status" hidden></p>
       <div id="folder-list" class="folder-list" tabindex="-1"></div>
     </section>
-  </dialog>
-  <dialog id="candidates">
-    <form method="dialog" class="dialog-header"><h2>定義を選択</h2><button>閉じる</button></form>
-    <div id="candidate-list"></div>
   </dialog>
 </body>
 </html>
