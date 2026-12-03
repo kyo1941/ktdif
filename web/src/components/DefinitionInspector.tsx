@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { AnalysisState, ResolvedTarget } from '../api';
-import { baseName, shortSha } from '../lib/diff';
+import { baseName, compactDirPath, groupReferences, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
-import { ArrowLeftIcon, ArrowRightIcon, CloseIcon } from './Icons';
+import { ArrowLeftIcon, ArrowRightIcon, ChevronIcon, CloseIcon } from './Icons';
 
 export interface InspectorEntry {
   kind: 'definition' | 'references';
@@ -57,9 +58,22 @@ function scrollBodyToTarget(body: HTMLElement | null) {
   body.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
 }
 
-function dirPart(path: string): string {
-  const slash = path.lastIndexOf('/');
-  return slash >= 0 ? path.slice(0, slash) : '';
+function highlightSymbolInPreview(preview: string, symbol: string): ReactNode {
+  if (!symbol || !preview) return preview;
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`(?<![\\p{L}\\p{N}_])(${escaped})(?![\\p{L}\\p{N}_])`, 'gu');
+  const parts: ReactNode[] = [];
+  let offset = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = regex.exec(preview)) !== null) {
+    if (match.index > offset) parts.push(preview.slice(offset, match.index));
+    parts.push(<mark key={key++} className="ref-match">{match[1]}</mark>);
+    offset = match.index + match[1].length;
+  }
+  if (!parts.length) return preview;
+  if (offset < preview.length) parts.push(preview.slice(offset));
+  return parts;
 }
 
 export function DefinitionInspector({
@@ -79,8 +93,19 @@ export function DefinitionInspector({
 }: DefinitionInspectorProps) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const preserveScrollRef = useRef<number | null>(null);
+  const [hideImports, setHideImports] = useState(true);
+  const [refFilter, setRefFilter] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [listCollapsed, setListCollapsed] = useState(false);
+
   const entry = entries[index];
   const activeTarget = entry?.targets[entry.selectedTarget];
+
+  useEffect(() => {
+    setRefFilter('');
+    setCollapsedGroups(new Set());
+    setListCollapsed(false);
+  }, [index, entry?.kind, entry?.symbol]);
 
   useLayoutEffect(() => {
     if (preserveScrollRef.current !== null && bodyRef.current) {
@@ -95,10 +120,28 @@ export function DefinitionInspector({
     }
   }, [loading, entry?.scrollVersion, index]);
 
+  const grouped = useMemo(() => {
+    if (!entry || entry.kind !== 'references') {
+      return { groups: [], totalItems: 0, importCount: 0 };
+    }
+    return groupReferences(entry.targets, { hideImports, query: refFilter });
+  }, [entry, hideImports, refFilter]);
+
+  const toggleGroup = (path: string) => {
+    setCollapsedGroups(prev => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
   const badgeSide = loading ? pending?.side : entry?.side;
   const revSha = loading ? pending?.sourceRevision : activeTarget?.revision;
   const pendingStatus = pending ? analysisStates[pending.sourceRevision]?.status : undefined;
   const isReferences = !loading && entry?.kind === 'references';
+  const showReferencesList = isReferences && entry.targets.length > 1;
+  const activeCompactDir = activeTarget ? compactDirPath(activeTarget.path) : '';
 
   return (
     <aside className="inspector" aria-label="Kotlin 定義・参照インスペクタ">
@@ -131,9 +174,7 @@ export function DefinitionInspector({
               </span>
             )}
             {isReferences && (
-              <span className="kind-badge references">
-                参照元 · {entry.targets.length}件
-              </span>
+              <span className="kind-badge references">参照元</span>
             )}
             {revSha && <code className="sha-pill subtle">{shortSha(revSha)}</code>}
           </div>
@@ -161,16 +202,35 @@ export function DefinitionInspector({
           </div>
         </div>
 
-        <div className="inspector-path-row">
-          <span className="inspector-path" title={loading ? '' : (activeTarget?.path ?? '')}>
-            {loading ? (pending?.symbol ?? '') : (activeTarget?.path ?? '')}
-          </span>
-          {!loading && activeTarget && (
-            <span className="inspector-location">
-              {activeTarget.line + 1}:{activeTarget.character + 1}
+        {isReferences ? (
+          <div className="inspector-path-row">
+            <span className="inspector-symbol-title" title={entry.symbol}>
+              <code>{entry.symbol}</code>
+              <span className="inspector-symbol-sub">の参照元</span>
             </span>
-          )}
-        </div>
+            <span className="inspector-count-summary">
+              {grouped.totalItems}箇所 · {grouped.groups.length}ファイル
+            </span>
+          </div>
+        ) : (
+          <div className="inspector-path-row">
+            <span className="inspector-path" title={loading ? '' : (activeTarget?.path ?? '')}>
+              {loading ? (
+                pending?.symbol ?? ''
+              ) : activeTarget ? (
+                <>
+                  <strong className="inspector-file-name">{baseName(activeTarget.path)}</strong>
+                  {activeCompactDir && <span className="inspector-file-dir">{activeCompactDir}</span>}
+                </>
+              ) : ''}
+            </span>
+            {!loading && activeTarget && (
+              <span className="inspector-location">
+                {activeTarget.line + 1}:{activeTarget.character + 1}
+              </span>
+            )}
+          </div>
+        )}
 
         {!loading && entry?.kind === 'definition' && entry.targets.length > 1 && (
           <div className="inspector-candidates">
@@ -189,30 +249,100 @@ export function DefinitionInspector({
         )}
       </header>
 
-      {isReferences && entry.targets.length > 1 && (
-        <div className="inspector-references" role="listbox" aria-label="参照元一覧">
-          {entry.targets.map((target, idx) => {
-            const active = idx === entry.selectedTarget;
-            const dir = dirPart(target.path);
-            return (
+      {showReferencesList && (
+        <section className={`inspector-refs-section${listCollapsed ? ' collapsed' : ''}`}>
+          <div className="references-toolbar">
+            <input
+              type="search"
+              className="references-filter"
+              placeholder="ファイル・コードで絞り込む…"
+              aria-label="参照元を絞り込む"
+              value={refFilter}
+              onChange={e => setRefFilter(e.target.value)}
+            />
+            {grouped.importCount > 0 && grouped.importCount < entry.targets.length && (
               <button
-                key={`${target.path}:${target.line}:${target.character}:${idx}`}
                 type="button"
-                role="option"
-                aria-selected={active}
-                className={`reference-row${active ? ' active' : ''}`}
-                title={`${target.path}:${target.line + 1}`}
-                onClick={() => onSelectCandidate(idx)}
+                className={`ref-filter-pill${hideImports ? ' active' : ''}`}
+                aria-pressed={hideImports}
+                title={hideImports ? 'import 行を表示する' : 'import 行を隠す'}
+                onClick={() => setHideImports(prev => !prev)}
               >
-                <div className="reference-loc">
-                  <span className="reference-file">{baseName(target.path)}</span>
-                  <span className="reference-line">:{target.line + 1}</span>
-                  {dir && <span className="reference-dir">{dir}</span>}
-                </div>
-                {target.preview && <code className="reference-preview">{target.preview}</code>}
+                import 除外 ({grouped.importCount})
               </button>
-            );
-          })}
+            )}
+          </div>
+
+          {!listCollapsed && (
+            <div className="inspector-references" role="listbox" aria-label="参照元一覧">
+              {!grouped.groups.length ? (
+                <div className="references-empty">一致する参照元はありません。</div>
+              ) : (
+                grouped.groups.map(group => {
+                  const collapsed = collapsedGroups.has(group.path);
+                  return (
+                    <div key={group.path} className="ref-group">
+                      <button
+                        type="button"
+                        className="ref-group-header"
+                        aria-expanded={!collapsed}
+                        title={group.path}
+                        onClick={() => toggleGroup(group.path)}
+                      >
+                        <ChevronIcon />
+                        <span className="ref-group-file">{group.name}</span>
+                        {group.dir && <span className="ref-group-dir">{group.dir}</span>}
+                        <span className="count-pill ref-group-count">{group.items.length}</span>
+                      </button>
+
+                      {!collapsed && (
+                        <div className="ref-group-items">
+                          {group.items.map(item => {
+                            const active = activeTarget?.path === item.target.path &&
+                              activeTarget?.line === item.target.line;
+                            return (
+                              <button
+                                key={`${item.target.path}:${item.target.line}`}
+                                type="button"
+                                role="option"
+                                aria-selected={active}
+                                className={`ref-usage-row${active ? ' active' : ''}${item.isImport ? ' is-import' : ''}`}
+                                title={`${item.target.path}:${item.target.line + 1}`}
+                                onClick={() => onSelectCandidate(item.targetIndex)}
+                              >
+                                <span className="ref-usage-line">{item.target.line + 1}</span>
+                                <code className="ref-usage-code">
+                                  {highlightSymbolInPreview(item.target.preview, entry.symbol)}
+                                </code>
+                                {item.count > 1 && <span className="ref-multi-badge">×{item.count}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {showReferencesList && activeTarget && (
+        <div className="inspector-preview-bar">
+          <div className="inspector-preview-loc" title={activeTarget.path}>
+            <strong className="inspector-file-name">{baseName(activeTarget.path)}</strong>
+            <span className="inspector-location">:{activeTarget.line + 1}</span>
+            {activeCompactDir && <span className="inspector-file-dir">{activeCompactDir}</span>}
+          </div>
+          <button
+            type="button"
+            className="link-btn preview-list-toggle"
+            onClick={() => setListCollapsed(prev => !prev)}
+          >
+            {listCollapsed ? '一覧を開く' : '一覧を畳む'}
+          </button>
         </div>
       )}
 

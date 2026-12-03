@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildFileTree, clampPaneWidths, diffstatPips, inlineDiffRanges, tokenizeKotlinLine } from '../web/src/lib/diff.ts';
+import {
+  buildFileTree,
+  clampPaneWidths,
+  compactDirPath,
+  diffstatPips,
+  firstPreferredReferenceIndex,
+  groupReferences,
+  inlineDiffRanges,
+  tokenizeKotlinLine,
+} from '../web/src/lib/diff.ts';
 
 test('buildFileTree compacts single-child directories and sorts dirs before files', () => {
   const tree = buildFileTree([
@@ -53,4 +62,26 @@ test('clampPaneWidths preserves center pane space when both side panes are open'
   const wide = clampPaneWidths(1600, 216, 420, true, true);
   assert.equal(wide.sidebar, 216);
   assert.equal(wide.inspector, 420);
+});
+
+test('groupReferences groups by file, deduplicates same line, and filters imports', () => {
+  const rev = 'a'.repeat(40);
+  const targets = [
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 6, character: 40, preview: 'import demo.AmountUnit' },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 28, character: 30, preview: 'AmountUnit.entries, AmountUnit::stored' },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 28, character: 50, preview: 'AmountUnit.entries, AmountUnit::stored' },
+    { revision: rev, path: 'shared/data/src/commonMain/kotlin/a/b/AmountColumns.kt', line: 47, character: 0, preview: 'AmountUnit.PIECE -> "piece"' },
+  ];
+  assert.equal(firstPreferredReferenceIndex(targets), 1);
+  assert.equal(compactDirPath(targets[0].path), 'shared/…/a/b');
+
+  const hidden = groupReferences(targets, { hideImports: true, query: '' });
+  assert.equal(hidden.importCount, 1);
+  assert.equal(hidden.totalItems, 2);
+  assert.equal(hidden.groups.length, 1);
+  assert.equal(hidden.groups[0].items[0].count, 2);
+
+  const shown = groupReferences(targets, { hideImports: false, query: 'PIECE' });
+  assert.equal(shown.totalItems, 1);
+  assert.equal(shown.groups[0].items[0].target.line, 47);
 });

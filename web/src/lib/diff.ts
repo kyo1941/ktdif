@@ -187,6 +187,92 @@ export function computeTotals(files: FileChangeLike[]): { additions: number; del
   return { additions, deletions };
 }
 
+export interface ReferenceTargetLike {
+  revision: string;
+  path: string;
+  line: number;
+  character: number;
+  preview: string;
+}
+
+export interface GroupedReferenceItem<T extends ReferenceTargetLike> {
+  target: T;
+  targetIndex: number;
+  count: number;
+  isImport: boolean;
+}
+
+export interface ReferenceFileGroup<T extends ReferenceTargetLike> {
+  path: string;
+  name: string;
+  dir: string;
+  items: GroupedReferenceItem<T>[];
+}
+
+export function isImportPreview(preview: string): boolean {
+  return /^import\s+/.test(preview.trim());
+}
+
+export function compactDirPath(filePath: string): string {
+  const slash = filePath.lastIndexOf('/');
+  if (slash <= 0) return '';
+  const parts = filePath.slice(0, slash).split('/');
+  if (parts.length <= 3) return parts.join('/');
+  return `${parts[0]}/…/${parts.slice(-2).join('/')}`;
+}
+
+export function firstPreferredReferenceIndex(targets: ReferenceTargetLike[]): number {
+  const idx = targets.findIndex(t => !isImportPreview(t.preview));
+  return idx >= 0 ? idx : 0;
+}
+
+export function groupReferences<T extends ReferenceTargetLike>(
+  targets: T[],
+  options: { hideImports: boolean; query: string },
+): { groups: ReferenceFileGroup<T>[]; totalItems: number; importCount: number } {
+  const deduped: GroupedReferenceItem<T>[] = [];
+  const lineIndex = new Map<string, GroupedReferenceItem<T>>();
+  let importCount = 0;
+
+  targets.forEach((target, targetIndex) => {
+    const key = `${target.path}:${target.line}`;
+    const existing = lineIndex.get(key);
+    if (existing) {
+      existing.count++;
+      return;
+    }
+    const isImport = isImportPreview(target.preview);
+    if (isImport) importCount++;
+    const item: GroupedReferenceItem<T> = { target, targetIndex, count: 1, isImport };
+    lineIndex.set(key, item);
+    deduped.push(item);
+  });
+
+  const allImports = deduped.length > 0 && importCount === deduped.length;
+  const q = options.query.trim().toLowerCase();
+  const groupMap = new Map<string, ReferenceFileGroup<T>>();
+  let totalItems = 0;
+
+  for (const item of deduped) {
+    if (options.hideImports && !allImports && item.isImport) continue;
+    if (q && !item.target.path.toLowerCase().includes(q) && !item.target.preview.toLowerCase().includes(q)) continue;
+    let group = groupMap.get(item.target.path);
+    if (!group) {
+      group = {
+        path: item.target.path,
+        name: baseName(item.target.path),
+        dir: compactDirPath(item.target.path),
+        items: [],
+      };
+      groupMap.set(item.target.path, group);
+    }
+    group.items.push(item);
+    totalItems++;
+  }
+
+  return { groups: [...groupMap.values()], totalItems, importCount };
+}
+
 export function clampPaneWidths(
   containerWidth: number,
   sidebarPref: number,

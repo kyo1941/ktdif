@@ -27,7 +27,7 @@ import { Topbar } from './components/Topbar';
 import { useAnalysis } from './hooks/useAnalysis';
 import { usePaneSizes } from './hooks/usePaneSizes';
 import { useTheme } from './hooks/useTheme';
-import { kotlinPath } from './lib/diff';
+import { firstPreferredReferenceIndex, kotlinPath } from './lib/diff';
 import {
   loadDiffLayout,
   loadLastReview,
@@ -532,7 +532,8 @@ export function App() {
         );
         return;
       }
-      const first = result.targets[0];
+      const initialIdx = result.kind === 'references' ? firstPreferredReferenceIndex(result.targets) : 0;
+      const first = result.targets[initialIdx];
       const file = await api.getFile(repo.id, first.revision, first.path);
       if (req !== inspectorReqRef.current) return;
       if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
@@ -542,7 +543,7 @@ export function App() {
         kind: result.kind,
         ...pending,
         targets: result.targets,
-        selectedTarget: 0,
+        selectedTarget: initialIdx,
         lines,
         from: Math.max(0, first.line - 40),
         to: Math.min(lines.length, first.line + 45),
