@@ -1,13 +1,29 @@
-import { memo } from 'react';
+import { createContext, memo, useContext } from 'react';
 import type { ReactNode } from 'react';
-import type { SourcePosition, SourceRevision } from '../api';
+import type { NavigateMode, SourcePosition, SourceRevision } from '../api';
 import { kotlinPath, tokenizeKotlinLine } from '../lib/diff';
+
+export interface SymbolMeta {
+  side: 'before' | 'after' | '';
+  symbol: string;
+}
 
 export type SymbolSelectHandler = (
   source: SourceRevision,
   position: SourcePosition,
-  meta: { side: 'before' | 'after' | ''; symbol: string },
+  meta: SymbolMeta,
+  mode?: NavigateMode,
 ) => void;
+
+export interface SymbolContextMenuRequest {
+  x: number;
+  y: number;
+  source: SourceRevision;
+  position: SourcePosition;
+  meta: SymbolMeta;
+}
+
+export const SymbolContextMenuContext = createContext<((req: SymbolContextMenuRequest) => void) | null>(null);
 
 interface CodeSourceProps {
   text: string;
@@ -49,6 +65,7 @@ export const CodeSource = memo(function CodeSource({
   side = '',
   onSymbolClick,
 }: CodeSourceProps) {
+  const openContextMenu = useContext(SymbolContextMenuContext);
   const isKotlin = kotlinPath(source?.path);
   const tokens = tokenizeKotlinLine(text, isKotlin);
 
@@ -64,23 +81,40 @@ export const CodeSource = memo(function CodeSource({
         if (token.kind === 'keyword') return <span key={idx} className="tok-keyword">{content}</span>;
 
         const position: SourcePosition = { line: lineNumber - 1, character: token.start };
+        const meta: SymbolMeta = { side, symbol: token.text };
         return (
           <span
             key={idx}
             className={token.kind === 'type' ? 'symbol tok-type' : 'symbol'}
             role="link"
             tabIndex={0}
-            title={`定義 / 参照元を開く (${token.text})`}
+            title={`クリック: 定義/参照 · Alt: 具体 · Shift: 抽象 · 右クリック: メニュー (${token.text})`}
             onClick={event => {
               event.stopPropagation();
               if (!window.getSelection()?.toString() && source && onSymbolClick) {
-                onSymbolClick(source, position, { side, symbol: token.text });
+                const mode: NavigateMode = event.altKey
+                  ? 'implementations'
+                  : event.shiftKey
+                    ? 'supertypes'
+                    : 'auto';
+                onSymbolClick(source, position, meta, mode);
               }
+            }}
+            onContextMenu={event => {
+              if (!source || !openContextMenu) return;
+              event.preventDefault();
+              event.stopPropagation();
+              openContextMenu({ x: event.clientX, y: event.clientY, source, position, meta });
             }}
             onKeyDown={event => {
               if (event.key === 'Enter' && source && onSymbolClick) {
                 event.preventDefault();
-                onSymbolClick(source, position, { side, symbol: token.text });
+                const mode: NavigateMode = event.altKey
+                  ? 'implementations'
+                  : event.shiftKey
+                    ? 'supertypes'
+                    : 'auto';
+                onSymbolClick(source, position, meta, mode);
               }
             }}
           >

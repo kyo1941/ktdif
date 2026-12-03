@@ -59,7 +59,8 @@ export interface SourcePosition {
 
 export interface DefinitionTarget extends SourceRevision, SourcePosition {}
 
-export type NavigateMode = 'auto' | 'definition' | 'references';
+export type NavigateMode = 'auto' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition';
+export type NavigationKind = 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition';
 export type ReferenceAccess = 'read' | 'write';
 
 export interface ResolvedTarget extends DefinitionTarget {
@@ -68,7 +69,7 @@ export interface ResolvedTarget extends DefinitionTarget {
 }
 
 export interface NavigationResult {
-  kind: 'definition' | 'references';
+  kind: NavigationKind;
   targets: ResolvedTarget[];
 }
 
