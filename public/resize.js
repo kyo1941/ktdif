@@ -53,10 +53,16 @@ function resize({ handle, container, key, variable, initial, range, position, un
 }
 
 export function installReviewDividers(environment = globalThis) {
+  const numericProperty = (layout, name) => Number.parseInt(layout.style?.getPropertyValue?.(name) || '', 10) || 0;
   resize({
     handle: 'sidebar-divider', container: 'workspace', key: 'ktdif.sidebarWidth',
     variable: '--sidebar-width', initial: 284, unit: 'px',
-    range: layout => [190, Math.max(190, Math.min(540, Math.floor(layout.clientWidth * 0.45)))],
+    range: layout => {
+      const other = layout.classList?.contains('inspector-open') ? numericProperty(layout, '--inspector-width') + 10 : 5;
+      const available = Math.floor(layout.clientWidth - other - 320);
+      const max = Math.max(190, Math.min(540, Math.floor(layout.clientWidth * 0.45), available > 0 ? available : 540));
+      return [190, max];
+    },
     position: (event, box) => event.clientX - box.left,
     smaller: 'ArrowLeft', larger: 'ArrowRight', step: 16,
   }, environment);
@@ -70,7 +76,12 @@ export function installReviewDividers(environment = globalThis) {
   resize({
     handle: 'inspector-divider', container: 'workspace', key: 'ktdif.inspectorWidth',
     variable: '--inspector-width', initial: 460, unit: 'px',
-    range: layout => [280, Math.max(280, Math.min(760, Math.floor(layout.clientWidth * 0.55)))],
+    range: layout => {
+      const other = layout.classList?.contains('sidebar-open') ? numericProperty(layout, '--sidebar-width') + 10 : 5;
+      const available = Math.floor(layout.clientWidth - other - 320);
+      const max = Math.max(280, Math.min(760, Math.floor(layout.clientWidth * 0.55), available > 0 ? available : 760));
+      return [280, max];
+    },
     position: (event, box) => (box.right ?? box.left + box.width) - event.clientX,
     smaller: 'ArrowRight', larger: 'ArrowLeft', step: 20,
   }, environment);

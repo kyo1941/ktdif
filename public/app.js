@@ -11,7 +11,7 @@ import { installReviewDividers } from './resize.js';
 
 const byId = id => document.getElementById(id);
 const dom = Object.fromEntries([
-  'repo-name', 'mode-switch', 'mode-pr', 'mode-commit',
+  'toggle-sidebar', 'repo-name', 'mode-switch', 'mode-pr', 'mode-commit',
   'analysis-control', 'analysis-pill', 'analysis-indicator', 'analysis-label', 'analysis-auto-toggle',
   'pr-header', 'pr-compare-bar', 'base-ref', 'head-ref', 'swap-refs', 'compare-range', 'pr-total-stat',
   'commit-summary-bar', 'commit-sha', 'commit-title', 'commit-meta', 'commit-total-stat',
@@ -57,6 +57,8 @@ const state = {
   collapsedFiles: new Set(),
   viewedFiles: new Set(),
   diffCache: new Map(), // index -> Promise/data
+  sidebarOpen: true,
+  sidebarHiddenByInspector: false,
   inspector: {
     open: false,
     loading: false,
@@ -416,15 +418,39 @@ function scheduleAnalysisForCurrentView() {
   });
 }
 
+function scrollContainerTo(container, target, { align = 'center', smooth = false } = {}) {
+  if (!container || !target) return;
+  const containerRect = container.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const offsetTop = targetRect.top - containerRect.top + container.scrollTop;
+  const top = align === 'center'
+    ? offsetTop - (container.clientHeight - targetRect.height) / 2
+    : offsetTop - 12;
+  container.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+function applyPaneVisibility() {
+  const hasRepo = Boolean(state.repo);
+  const showSidebar = hasRepo && state.sidebarOpen;
+  const showInspector = hasRepo && state.inspector.open;
+  dom['toggle-sidebar'].hidden = !hasRepo;
+  dom['toggle-sidebar'].setAttribute('aria-expanded', String(showSidebar));
+  dom.sidebar.hidden = !showSidebar;
+  dom['sidebar-divider'].hidden = !showSidebar;
+  dom.inspector.hidden = !showInspector;
+  dom['inspector-divider'].hidden = !showInspector;
+  dom.workspace.classList.toggle('has-repo', hasRepo);
+  dom.workspace.classList.toggle('sidebar-open', showSidebar);
+  dom.workspace.classList.toggle('inspector-open', showInspector);
+}
+
 function renderHeader() {
   const hasRepo = Boolean(state.repo);
   dom['mode-switch'].hidden = !hasRepo;
   dom['pr-header'].hidden = !hasRepo;
-  dom.sidebar.hidden = !hasRepo;
-  dom['sidebar-divider'].hidden = !hasRepo;
   dom.empty.hidden = hasRepo;
-  dom.workspace.classList.toggle('has-repo', hasRepo);
   dom.workspace.dataset.mode = state.mode;
+  applyPaneVisibility();
   renderAnalysisControl();
 
   if (!hasRepo) {
@@ -616,7 +642,7 @@ function jumpToFile(index) {
   }
   void loadFileDiff(index, card);
   setActiveTreeFile(index);
-  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  scrollContainerTo(dom['main-pane'], card, { align: 'start', smooth: true });
 }
 
 function renderFilePath(file) {
@@ -919,10 +945,20 @@ function renderInspectorSkeleton() {
 }
 
 function setInspectorOpen(open) {
+  const wasOpen = state.inspector.open;
   state.inspector.open = open;
-  dom.inspector.hidden = !open;
-  dom['inspector-divider'].hidden = !open;
-  dom.workspace.classList.toggle('inspector-open', open);
+  if (open && !wasOpen) {
+    if (state.sidebarOpen) {
+      state.sidebarOpen = false;
+      state.sidebarHiddenByInspector = true;
+    }
+  } else if (!open && wasOpen) {
+    if (state.sidebarHiddenByInspector) {
+      state.sidebarOpen = true;
+      state.sidebarHiddenByInspector = false;
+    }
+  }
+  applyPaneVisibility();
 }
 
 function renderInspector() {
@@ -1024,7 +1060,7 @@ function renderInspector() {
   dom['inspector-footer'].textContent = `commit ${activeTarget.revision} · 定義内のシンボルもクリックできます`;
   if (entry.scrollToTarget) {
     entry.scrollToTarget = false;
-    dom['inspector-body'].querySelector('.target')?.scrollIntoView({ block: 'center' });
+    scrollContainerTo(dom['inspector-body'], dom['inspector-body'].querySelector('.target'), { align: 'center' });
   }
 }
 
@@ -1082,10 +1118,10 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
   inspectorLoadingTimer = setTimeout(() => {
     inspectorLoadingTimer = null;
     if (req !== inspectorRequest) return;
-    state.inspector.open = true;
     state.inspector.loading = true;
     state.inspector.pending = pendingMeta;
     state.inspector.error = '';
+    setInspectorOpen(true);
     renderInspector();
   }, isWarm ? 180 : 120);
 
@@ -1129,11 +1165,11 @@ async function openDefinitionFromSymbol(source, position, meta = {}) {
     nextEntries.push(entry);
     state.inspector.entries = nextEntries;
     state.inspector.index = nextEntries.length - 1;
-    state.inspector.open = true;
     state.inspector.loading = false;
     state.inspector.pending = null;
     state.inspector.error = '';
     status('');
+    setInspectorOpen(true);
     renderInspector();
   } catch (error) {
     if (targetsForPoll.length) void pollAnalysisStatus(analysisGeneration, targetsForPoll);
@@ -1296,6 +1332,8 @@ async function openRepository(path, previous = {}) {
   clearInspectorLoadingTimer();
   state.inspector.loading = false;
   state.inspector.pending = null;
+  state.sidebarOpen = true;
+  state.sidebarHiddenByInspector = false;
   setInspectorOpen(false);
   state.inspector.entries = [];
   state.inspector.index = -1;
@@ -1344,6 +1382,12 @@ async function openRepository(path, previous = {}) {
 
 installRepositoryPicker(openRepository);
 installReviewDividers();
+
+dom['toggle-sidebar'].onclick = () => {
+  state.sidebarOpen = !state.sidebarOpen;
+  state.sidebarHiddenByInspector = false;
+  applyPaneVisibility();
+};
 
 dom['mode-pr'].onclick = () => void switchMode('pr');
 dom['mode-commit'].onclick = () => void switchMode('commit');
