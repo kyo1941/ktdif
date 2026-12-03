@@ -181,3 +181,51 @@ test('references queries textDocument/references with includeDeclaration false',
     await defs.close();
   }
 });
+
+test('implementations falls back to typeHierarchy/subtypes and supertypes queries prepare+supertypes', async () => {
+  const methods: string[] = [];
+  const root = '/tmp/fake-' + revA.slice(0, 4);
+  const factory: SessionFactory = async (_repo, _commit, signal) => ({
+    root,
+    client: {
+      get alive() { return !signal.aborted; },
+      notify() {},
+      async request(method: string) {
+        methods.push(method);
+        if (method === 'textDocument/implementation') return [];
+        if (method === 'textDocument/prepareTypeHierarchy') {
+          return [{ name: 'Repo', uri: pathToFileURL(root + '/src/Repo.kt').href, selectionRange: { start: { line: 2, character: 10 } } }];
+        }
+        if (method === 'typeHierarchy/subtypes') {
+          return [{ name: 'RoomRepo', uri: pathToFileURL(root + '/src/RoomRepo.kt').href, selectionRange: { start: { line: 2, character: 6 } } }];
+        }
+        if (method === 'typeHierarchy/supertypes') {
+          return [{ name: 'BaseRepo', uri: pathToFileURL(root + '/src/BaseRepo.kt').href, selectionRange: { start: { line: 1, character: 10 } } }];
+        }
+        return null;
+      },
+    },
+    opened: new Set(),
+    async ready() {},
+    async dispose() {},
+  });
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    const impls = await defs.implementations('/repo', { revision: revA, path: 'src/Repo.kt' }, { line: 2, character: 10 }, 'interface Repo');
+    assert.deepEqual(impls, [{ revision: revA, path: 'src/RoomRepo.kt', line: 2, character: 6 }]);
+
+    const supers = await defs.supertypes('/repo', { revision: revA, path: 'src/Repo.kt' }, { line: 2, character: 10 }, 'interface Repo');
+    assert.deepEqual(supers, [{ revision: revA, path: 'src/BaseRepo.kt', line: 1, character: 10 }]);
+
+    assert.deepEqual(methods, [
+      'textDocument/implementation',
+      'textDocument/prepareTypeHierarchy',
+      'typeHierarchy/subtypes',
+      'textDocument/prepareTypeHierarchy',
+      'typeHierarchy/supertypes',
+    ]);
+  } finally {
+    await defs.close();
+  }
+});

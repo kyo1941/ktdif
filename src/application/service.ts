@@ -51,18 +51,22 @@ export type AnalysisState = {
   detail?: string;
 };
 
-export type NavigateMode = 'auto' | 'definition' | 'references';
+export type NavigateMode = 'auto' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition';
+export type NavigationKind = 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition';
 
 export type ResolvedTarget = Target & { preview: string; access?: ReferenceAccess };
 
 export type NavigationResult = {
-  kind: 'definition' | 'references';
+  kind: NavigationKind;
   targets: ResolvedTarget[];
 };
 
 export interface DefinitionPort {
   find(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   references?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
+  implementations?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
+  supertypes?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
+  typeDefinition?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   warm?(root: string, revisions: string[]): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
@@ -193,6 +197,102 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
   }
 
+  function sortTargets(targets: ResolvedTarget[]): ResolvedTarget[] {
+    return targets.sort((a, b) =>
+      a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
+  }
+
+  function findEnclosingTypePosition(lines: string[], fromLine: number): Position | null {
+    const classDecl = /\b(?:class|interface|object)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_\p{M}]*)/u;
+    let braceBalance = 0;
+    for (let row = fromLine - 1; row >= 0; row--) {
+      const line = lines[row];
+      for (let i = line.length - 1; i >= 0; i--) {
+        if (line[i] === '}') braceBalance++;
+        else if (line[i] === '{') braceBalance--;
+      }
+      if (braceBalance < 0) {
+        const match = classDecl.exec(line);
+        if (match) {
+          const character = match.index + match[0].length - match[1].length;
+          return { line: row, character };
+        }
+        braceBalance = 0;
+      }
+    }
+    return null;
+  }
+
+  function extractOverriddenMemberName(line: string, character: number): string | null {
+    const token = /^(`[^`]+`|[\p{L}_][\p{L}\p{N}_\p{M}]*)/u.exec(line.slice(character))?.[1];
+    if (!token) return null;
+    const before = line.slice(0, character);
+    if (/\boverride\b.*\b(?:fun|val|var)\s+$/.test(before) || /\b(?:fun|val|var)\s+$/.test(before)) {
+      return token;
+    }
+    return null;
+  }
+
+  async function findMemberInTypeTarget(root: string, typeTarget: Target, memberName: string): Promise<Target | null> {
+    try {
+      const { text } = await file(root, typeTarget);
+      if (text === null) return null;
+      const lines = textLines(text);
+      const escaped = memberName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const memberDecl = new RegExp(`\\b(?:fun|val|var)\\s+(?:<[^>]+>\\s+)?(${escaped})\\b`);
+      // Scan inside the type body starting at typeTarget.line
+      let started = false;
+      let depth = 0;
+      for (let row = typeTarget.line; row < lines.length; row++) {
+        const line = lines[row];
+        if (started && depth === 1) {
+          const match = memberDecl.exec(line);
+          if (match) {
+            return {
+              revision: typeTarget.revision,
+              path: typeTarget.path,
+              line: row,
+              character: match.index + match[0].length - match[1].length,
+            };
+          }
+        }
+        for (const ch of line) {
+          if (ch === '{') {
+            depth++;
+            started = true;
+          } else if (ch === '}') {
+            depth--;
+            if (started && depth <= 0) return null;
+          }
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveSupertypes(root: string, source: Revision, position: Position, text: string): Promise<ResolvedTarget[]> {
+    if (!definitions.supertypes) return [];
+    const direct = await definitions.supertypes(root, source, position, text);
+    const filteredDirect = direct.filter(target => !isSameSymbolLocation(target, source, position));
+    if (filteredDirect.length > 0) {
+      return sortTargets(await verifyTargets(root, source.revision, filteredDirect));
+    }
+    // Fallback for overridden methods/properties: find supertypes of the enclosing class and locate the member.
+    const lines = textLines(text);
+    const memberName = extractOverriddenMemberName(lines[position.line] ?? '', position.character);
+    if (!memberName) return [];
+    const enclosing = findEnclosingTypePosition(lines, position.line);
+    if (!enclosing) return [];
+    const parentTypes = await definitions.supertypes(root, source, enclosing, text);
+    const memberMatches = (await Promise.all(
+      parentTypes.map(typeTarget => findMemberInTypeTarget(root, typeTarget, memberName)),
+    )).filter((t): t is Target => t !== null);
+    const candidates = memberMatches.length > 0 ? memberMatches : parentTypes;
+    return sortTargets(await verifyTargets(root, source.revision, candidates));
+  }
+
   async function navigate(
     root: string,
     source: Revision,
@@ -203,6 +303,21 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       return { kind: 'references', targets: await references(root, source, input) };
     }
     const { position, text } = await validateKotlinSource(root, source, input);
+    if (mode === 'implementations') {
+      if (!definitions.implementations) return { kind: 'implementations', targets: [] };
+      const raw = await definitions.implementations(root, source, position, text);
+      const filtered = raw.filter(target => !isSameSymbolLocation(target, source, position));
+      return { kind: 'implementations', targets: sortTargets(await verifyTargets(root, source.revision, filtered)) };
+    }
+    if (mode === 'supertypes') {
+      return { kind: 'supertypes', targets: await resolveSupertypes(root, source, position, text) };
+    }
+    if (mode === 'typeDefinition') {
+      if (!definitions.typeDefinition) return { kind: 'typeDefinition', targets: [] };
+      const raw = await definitions.typeDefinition(root, source, position, text);
+      return { kind: 'typeDefinition', targets: sortTargets(await verifyTargets(root, source.revision, raw)) };
+    }
+
     const rawDefs = await definitions.find(root, source, position, text);
     const defs = await verifyTargets(root, source.revision, rawDefs);
     if (mode === 'definition') {
@@ -212,8 +327,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     if ((clickedDefinition || defs.length === 0) && definitions.references) {
       const rawRefs = await definitions.references(root, source, position, text);
       const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
-      const refs = (await verifyTargets(root, source.revision, filtered, true))
-        .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
+      const refs = sortTargets(await verifyTargets(root, source.revision, filtered, true));
       if (refs.length > 0 || clickedDefinition) {
         return { kind: 'references', targets: refs };
       }

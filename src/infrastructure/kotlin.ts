@@ -121,7 +121,10 @@ async function createSession(
         window: { workDoneProgress: true },
         textDocument: {
           definition: { linkSupport: true },
+          implementation: { linkSupport: true },
+          typeDefinition: { linkSupport: true },
           references: {},
+          typeHierarchy: {},
         },
       },
       initializationOptions: { indexDir: join(directory, 'index') },
@@ -176,6 +179,7 @@ async function createSession(
 }
 
 type Location = { uri?: string; targetUri?: string; range?: { start: Position }; targetSelectionRange?: { start: Position } };
+type TypeHierarchyItem = { uri?: string; range?: { start: Position }; selectionRange?: { start: Position }; [key: string]: unknown };
 
 function targetFromLocation(root: string, revision: string, location: Location): Target | null {
   const uri = location.targetUri ?? location.uri;
@@ -184,6 +188,13 @@ function targetFromLocation(root: string, revision: string, location: Location):
   const path = relative(root, fileURLToPath(uri));
   if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) return null;
   return { revision, path: path.split(sep).join('/'), ...position };
+}
+
+function targetFromHierarchyItem(root: string, revision: string, item: TypeHierarchyItem): Target | null {
+  return targetFromLocation(root, revision, {
+    uri: item.uri,
+    range: item.selectionRange ?? item.range,
+  });
 }
 
 export class KotlinDefinitions implements DefinitionPort {
@@ -317,13 +328,12 @@ export class KotlinDefinitions implements DefinitionPort {
     });
   }
 
-  private async queryLocations(
+  private async withOpenedDocument<T>(
     repo: string,
     source: Revision,
     text: string,
-    method: string,
-    paramsFor: (textDocument: { uri: string }) => Record<string, unknown>,
-  ): Promise<Target[]> {
+    run: (session: Session, textDocument: { uri: string }) => Promise<T>,
+  ): Promise<T> {
     if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
     const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
@@ -353,10 +363,7 @@ export class KotlinDefinitions implements DefinitionPort {
         });
         session.opened.add(uri);
       }
-      const result = await session.client.request(method, paramsFor(textDocument), 40_000);
-      const locations: Location[] = Array.isArray(result) ? result : result ? [result] : [];
-      const targets = locations.map(location => targetFromLocation(session!.root, source.revision, location));
-      return targets.filter((target): target is Target => target !== null);
+      return await run(session, textDocument);
     } catch (error) {
       if (session && !session.client.alive && this.entries.get(key) === entry) {
         this.entries.delete(key);
@@ -366,6 +373,21 @@ export class KotlinDefinitions implements DefinitionPort {
     } finally {
       entry.users--;
     }
+  }
+
+  private async queryLocations(
+    repo: string,
+    source: Revision,
+    text: string,
+    method: string,
+    paramsFor: (textDocument: { uri: string }) => Record<string, unknown>,
+  ): Promise<Target[]> {
+    return this.withOpenedDocument(repo, source, text, async (session, textDocument) => {
+      const result = await session.client.request(method, paramsFor(textDocument), 40_000);
+      const locations: Location[] = Array.isArray(result) ? result : result ? [result] : [];
+      const targets = locations.map(location => targetFromLocation(session.root, source.revision, location));
+      return targets.filter((target): target is Target => target !== null);
+    });
   }
 
   async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
@@ -380,6 +402,51 @@ export class KotlinDefinitions implements DefinitionPort {
       textDocument,
       position,
       context: { includeDeclaration: false },
+    }));
+  }
+
+  async implementations(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+    return this.withOpenedDocument(repo, source, text, async (session, textDocument) => {
+      const result = await session.client.request('textDocument/implementation', { textDocument, position }, 40_000);
+      const locations: Location[] = Array.isArray(result) ? result : result ? [result] : [];
+      const direct = locations
+        .map(location => targetFromLocation(session.root, source.revision, location))
+        .filter((target): target is Target => target !== null);
+      if (direct.length > 0) return direct;
+
+      // Fallback to typeHierarchy/subtypes for open/sealed/abstract classes if implementation returns empty.
+      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000)
+        .catch(() => null);
+      const items: TypeHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
+      if (!items.length) return [];
+      const subResult = await session.client.request('typeHierarchy/subtypes', { item: items[0] }, 20_000)
+        .catch(() => null);
+      const subtypes: TypeHierarchyItem[] = Array.isArray(subResult) ? subResult : [];
+      return subtypes
+        .map(item => targetFromHierarchyItem(session.root, source.revision, item))
+        .filter((target): target is Target => target !== null);
+    });
+  }
+
+  async supertypes(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+    return this.withOpenedDocument(repo, source, text, async (session, textDocument) => {
+      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000)
+        .catch(() => null);
+      const items: TypeHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
+      if (!items.length) return [];
+      const superResult = await session.client.request('typeHierarchy/supertypes', { item: items[0] }, 20_000)
+        .catch(() => null);
+      const supers: TypeHierarchyItem[] = Array.isArray(superResult) ? superResult : [];
+      return supers
+        .map(item => targetFromHierarchyItem(session.root, source.revision, item))
+        .filter((target): target is Target => target !== null);
+    });
+  }
+
+  async typeDefinition(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+    return this.queryLocations(repo, source, text, 'textDocument/typeDefinition', textDocument => ({
+      textDocument,
+      position,
     }));
   }
 

@@ -191,3 +191,78 @@ test('navigate switches between definition on usages and references on declarati
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('navigate resolves implementations, class supertypes, overridden member supertypes, and typeDefinition', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-hier-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(subject: string) {
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString().trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/Repo.kt'), [
+      'package demo',
+      '',
+      'interface RecipeRepo {',
+      '  fun save(id: String)',
+      '}',
+      '',
+    ].join('\n'));
+    await writeFile(join(root, 'src/RoomRepo.kt'), [
+      'package demo',
+      '',
+      'class RoomRecipeRepo : RecipeRepo {',
+      '  override fun save(id: String) {}',
+      '}',
+      '',
+    ].join('\n'));
+    const rev = await commit('Add interface and implementation');
+
+    const app = review(repository, {
+      async find() { return []; },
+      async implementations(_root, source) {
+        return [{ revision: source.revision, path: 'src/RoomRepo.kt', line: 2, character: 6 }];
+      },
+      async supertypes(_root, source, position) {
+        // Only return supertype when queried on the class header (line 2), not on the method (line 3)
+        if (source.path === 'src/RoomRepo.kt' && position.line === 2) {
+          return [{ revision: source.revision, path: 'src/Repo.kt', line: 2, character: 10 }];
+        }
+        return [];
+      },
+      async typeDefinition(_root, source) {
+        return [{ revision: source.revision, path: 'src/Repo.kt', line: 2, character: 10 }];
+      },
+    });
+
+    const impls = await app.navigate(root, { revision: rev, path: 'src/Repo.kt' }, { line: 2, character: 10 }, 'implementations');
+    assert.equal(impls.kind, 'implementations');
+    assert.deepEqual(impls.targets, [
+      { revision: rev, path: 'src/RoomRepo.kt', line: 2, character: 6, preview: 'class RoomRecipeRepo : RecipeRepo {' },
+    ]);
+
+    const classSuper = await app.navigate(root, { revision: rev, path: 'src/RoomRepo.kt' }, { line: 2, character: 6 }, 'supertypes');
+    assert.equal(classSuper.kind, 'supertypes');
+    assert.deepEqual(classSuper.targets, [
+      { revision: rev, path: 'src/Repo.kt', line: 2, character: 10, preview: 'interface RecipeRepo {' },
+    ]);
+
+    // Overridden method fallback finds `fun save` inside parent interface RecipeRepo
+    const methodSuper = await app.navigate(root, { revision: rev, path: 'src/RoomRepo.kt' }, { line: 3, character: 15 }, 'supertypes');
+    assert.equal(methodSuper.kind, 'supertypes');
+    assert.deepEqual(methodSuper.targets, [
+      { revision: rev, path: 'src/Repo.kt', line: 3, character: 6, preview: 'fun save(id: String)' },
+    ]);
+
+    const typeDef = await app.navigate(root, { revision: rev, path: 'src/RoomRepo.kt' }, { line: 2, character: 6 }, 'typeDefinition');
+    assert.equal(typeDef.kind, 'typeDefinition');
+    assert.equal(typeDef.targets[0].path, 'src/Repo.kt');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
