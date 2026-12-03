@@ -49,8 +49,18 @@ export type AnalysisState = {
   detail?: string;
 };
 
+export type NavigateMode = 'auto' | 'definition' | 'references';
+
+export type ResolvedTarget = Target & { preview: string };
+
+export type NavigationResult = {
+  kind: 'definition' | 'references';
+  targets: ResolvedTarget[];
+};
+
 export interface DefinitionPort {
   find(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
+  references?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   warm?(root: string, revisions: string[]): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
@@ -102,6 +112,107 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       : unique.map(revision => ({ revision, status: 'idle' }));
   }
 
+  async function validateKotlinSource(root: string, source: Revision, input: unknown) {
+    if (!source.path.endsWith('.kt') && !source.path.endsWith('.kts')) {
+      throw new ReviewError('Definition navigation is available for Kotlin files.');
+    }
+    const position = requirePosition(input);
+    const { text } = await file(root, source);
+    const lines = text === null ? [] : textLines(text);
+    if (lines[position.line] === undefined || position.character >= lines[position.line].length) {
+      throw new ReviewError('The selected position is outside the Kotlin file.');
+    }
+    return { position, text: text! };
+  }
+
+  async function verifyTargets(root: string, expectedRevision: string, candidates: Target[]): Promise<ResolvedTarget[]> {
+    const fileCache = new Map<string, Promise<string[] | null>>();
+    const readLines = (path: string) => {
+      let cached = fileCache.get(path);
+      if (!cached) {
+        cached = file(root, { revision: expectedRevision, path })
+          .then(({ text }) => (text === null ? null : textLines(text)))
+          .catch(error => {
+            if (error instanceof ReviewError) return null;
+            throw error;
+          });
+        fileCache.set(path, cached);
+      }
+      return cached;
+    };
+
+    const seen = new Set<string>();
+    const verified = await Promise.all(candidates.map(async target => {
+      if (target.revision !== expectedRevision) return null;
+      try {
+        requirePosition(target);
+        const key = `${target.path}:${target.line}:${target.character}`;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        const lines = await readLines(target.path);
+        const line = lines?.[target.line];
+        return line !== undefined && target.character <= line.length
+          ? { ...target, preview: line.trim() }
+          : null;
+      } catch (error) {
+        if (error instanceof ReviewError) return null;
+        throw error;
+      }
+    }));
+    return verified.filter((target): target is ResolvedTarget => target !== null);
+  }
+
+  function isSameSymbolLocation(target: Target, source: Revision, position: Position): boolean {
+    return target.path === source.path &&
+      target.line === position.line &&
+      Math.abs(target.character - position.character) <= 1;
+  }
+
+  async function definition(root: string, source: Revision, input: unknown): Promise<Target[]> {
+    const { position, text } = await validateKotlinSource(root, source, input);
+    const candidates = await definitions.find(root, source, position, text);
+    const verified = await verifyTargets(root, source.revision, candidates);
+    return verified.map(({ revision, path, line, character }) => ({ revision, path, line, character }));
+  }
+
+  async function references(root: string, source: Revision, input: unknown): Promise<ResolvedTarget[]> {
+    const { position, text } = await validateKotlinSource(root, source, input);
+    if (!definitions.references) return [];
+    const candidates = await definitions.references(root, source, position, text);
+    const filtered = candidates.filter(target => !isSameSymbolLocation(target, source, position));
+    const verified = await verifyTargets(root, source.revision, filtered);
+    return verified.sort((a, b) =>
+      a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
+  }
+
+  async function navigate(
+    root: string,
+    source: Revision,
+    input: unknown,
+    mode: NavigateMode = 'auto',
+  ): Promise<NavigationResult> {
+    if (mode === 'references') {
+      return { kind: 'references', targets: await references(root, source, input) };
+    }
+    const { position, text } = await validateKotlinSource(root, source, input);
+    const rawDefs = await definitions.find(root, source, position, text);
+    const defs = await verifyTargets(root, source.revision, rawDefs);
+    if (mode === 'definition') {
+      return { kind: 'definition', targets: defs };
+    }
+    const clickedDefinition = defs.length > 0 && defs.every(target => isSameSymbolLocation(target, source, position));
+    if ((clickedDefinition || defs.length === 0) && definitions.references) {
+      const rawRefs = await definitions.references(root, source, position, text);
+      const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
+      const refs = (await verifyTargets(root, source.revision, filtered))
+        .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.character - b.character);
+      if (refs.length > 0 || clickedDefinition) {
+        return { kind: 'references', targets: refs };
+      }
+    }
+    return { kind: 'definition', targets: defs };
+  }
+
   return {
     open: repository.open,
     defaults: repository.defaults,
@@ -129,31 +240,8 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       const newSource = change.after ? { revision: commit.revision, path: change.after } : null;
       return fileDiff(root, oldSource, newSource);
     },
-    async definition(root: string, source: Revision, input: unknown) {
-      if (!source.path.endsWith('.kt') && !source.path.endsWith('.kts')) {
-        throw new ReviewError('Definition navigation is available for Kotlin files.');
-      }
-      const position = requirePosition(input);
-      const { text } = await file(root, source);
-      const lines = text === null ? [] : textLines(text);
-      if (lines[position.line] === undefined || position.character >= lines[position.line].length) {
-        throw new ReviewError('The selected position is outside the Kotlin file.');
-      }
-
-      const candidates = await definitions.find(root, source, position, text!);
-      const verified = await Promise.all(candidates.map(async target => {
-        if (target.revision !== source.revision) return null;
-        try {
-          requirePosition(target);
-          const { text } = await file(root, target);
-          const line = text === null ? undefined : textLines(text)[target.line];
-          return line !== undefined && target.character <= line.length ? target : null;
-        } catch (error) {
-          if (error instanceof ReviewError) return null;
-          throw error;
-        }
-      }));
-      return verified.filter(target => target !== null);
-    },
+    definition,
+    references,
+    navigate,
   };
 }

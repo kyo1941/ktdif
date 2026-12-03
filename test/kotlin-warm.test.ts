@@ -151,3 +151,33 @@ test('failed warm reports error status and recovers on retry', async () => {
     await defs.close();
   }
 });
+
+test('references queries textDocument/references with includeDeclaration false', async () => {
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const factory: SessionFactory = async (_repo, commit, signal) => ({
+    root: '/tmp/fake-' + commit.slice(0, 4),
+    client: {
+      get alive() { return !signal.aborted; },
+      notify() {},
+      async request(method: string, params: unknown) {
+        requests.push({ method, params });
+        return [
+          { uri: pathToFileURL('/tmp/fake-' + commit.slice(0, 4) + '/src/Caller.kt').href, range: { start: { line: 5, character: 8 } } },
+        ];
+      },
+    },
+    opened: new Set(),
+    async ready() {},
+    async dispose() {},
+  });
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    const refs = await defs.references('/repo', { revision: revA, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'fun foo() {}');
+    assert.equal(requests[0].method, 'textDocument/references');
+    assert.deepEqual((requests[0].params as { context?: unknown }).context, { includeDeclaration: false });
+    assert.deepEqual(refs, [{ revision: revA, path: 'src/Caller.kt', line: 5, character: 8 }]);
+  } finally {
+    await defs.close();
+  }
+});

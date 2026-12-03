@@ -137,3 +137,57 @@ test('PR comparison uses merge-base for three-dot diff, commits, stats, and defa
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('navigate switches between definition on usages and references on declarations', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-nav-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(subject: string) {
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString().trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/Service.kt'), 'package demo\n\nfun greet() = "hello"\n');
+    await writeFile(join(root, 'src/Caller.kt'), 'package demo\n\nfun run() = greet()\n');
+    const rev = await commit('Add service and caller');
+
+    const app = review(repository, {
+      async find(_root, source) {
+        // Clicking either usage or declaration resolves to Service.kt:2:4
+        return [{ revision: source.revision, path: 'src/Service.kt', line: 2, character: 4 }];
+      },
+      async references(_root, source) {
+        // Include both declaration (must be filtered out) and caller usage
+        return [
+          { revision: source.revision, path: 'src/Service.kt', line: 2, character: 4 },
+          { revision: source.revision, path: 'src/Caller.kt', line: 2, character: 12 },
+        ];
+      },
+    });
+
+    // Clicking on usage in Caller.kt jumps to definition in Service.kt
+    const fromUsage = await app.navigate(root, { revision: rev, path: 'src/Caller.kt' }, { line: 2, character: 12 }, 'auto');
+    assert.equal(fromUsage.kind, 'definition');
+    assert.deepEqual(fromUsage.targets, [
+      { revision: rev, path: 'src/Service.kt', line: 2, character: 4, preview: 'fun greet() = "hello"' },
+    ]);
+
+    // Clicking on declaration in Service.kt switches to references (excluding self)
+    const fromDecl = await app.navigate(root, { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
+    assert.equal(fromDecl.kind, 'references');
+    assert.deepEqual(fromDecl.targets, [
+      { revision: rev, path: 'src/Caller.kt', line: 2, character: 12, preview: 'fun run() = greet()' },
+    ]);
+
+    // Explicit references mode works from any position
+    const explicitRefs = await app.navigate(root, { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'references');
+    assert.equal(explicitRefs.kind, 'references');
+    assert.equal(explicitRefs.targets.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

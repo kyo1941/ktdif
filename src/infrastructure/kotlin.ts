@@ -119,7 +119,10 @@ async function createSession(
         general: { positionEncodings: ['utf-16'] },
         workspace: { workspaceFolders: true, configuration: true },
         window: { workDoneProgress: true },
-        textDocument: { definition: { linkSupport: true } },
+        textDocument: {
+          definition: { linkSupport: true },
+          references: {},
+        },
       },
       initializationOptions: { indexDir: join(directory, 'index') },
     }, 120_000);
@@ -314,7 +317,13 @@ export class KotlinDefinitions implements DefinitionPort {
     });
   }
 
-  async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+  private async queryLocations(
+    repo: string,
+    source: Revision,
+    text: string,
+    method: string,
+    paramsFor: (textDocument: { uri: string }) => Record<string, unknown>,
+  ): Promise<Target[]> {
     if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
     const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
@@ -344,10 +353,10 @@ export class KotlinDefinitions implements DefinitionPort {
         });
         session.opened.add(uri);
       }
-      const result = await session.client.request('textDocument/definition', { textDocument, position }, 40_000);
+      const result = await session.client.request(method, paramsFor(textDocument), 40_000);
       const locations: Location[] = Array.isArray(result) ? result : result ? [result] : [];
       const targets = locations.map(location => targetFromLocation(session!.root, source.revision, location));
-      return targets.filter(target => target !== null);
+      return targets.filter((target): target is Target => target !== null);
     } catch (error) {
       if (session && !session.client.alive && this.entries.get(key) === entry) {
         this.entries.delete(key);
@@ -357,6 +366,21 @@ export class KotlinDefinitions implements DefinitionPort {
     } finally {
       entry.users--;
     }
+  }
+
+  async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+    return this.queryLocations(repo, source, text, 'textDocument/definition', textDocument => ({
+      textDocument,
+      position,
+    }));
+  }
+
+  async references(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+    return this.queryLocations(repo, source, text, 'textDocument/references', textDocument => ({
+      textDocument,
+      position,
+      context: { includeDeclaration: false },
+    }));
   }
 
   private retire(entry: Entry) {
