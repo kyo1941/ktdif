@@ -46,6 +46,13 @@ test('diff sides retain their commit, path, and line through a rename', async ()
     });
     const commits = await repository.commits(root, 0);
     assert.deepEqual(commits.entries.map(entry => entry.revision), [revision, parent]);
+    await run('branch', 'old-review', parent);
+    await run('tag', 'initial', parent);
+    const refs = await app.refs(root);
+    assert.ok(refs.some(ref => ref.id === 'refs/heads/old-review' && ref.kind === 'local'));
+    assert.ok(refs.some(ref => ref.id === 'refs/tags/initial' && ref.kind === 'tag'));
+    const filtered = await app.commits(root, 0, 'refs/heads/old-review');
+    assert.deepEqual(filtered.entries.map(entry => entry.revision), [parent]);
     const snapshot = await app.commit(root, revision);
     assert.deepEqual(snapshot.files, [{ status: 'R', before, after }]);
 

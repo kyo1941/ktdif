@@ -2,8 +2,8 @@ const recentKey = 'ktdif.recentRepositories';
 const previousKey = 'ktdif.repo';
 const recentLimit = 5;
 
-function recentRepositories() {
-  const saved = localStorage.getItem(recentKey);
+function recentRepositories(storage = localStorage) {
+  const saved = storage.getItem(recentKey);
   if (saved) {
     try {
       const paths = JSON.parse(saved);
@@ -12,13 +12,13 @@ function recentRepositories() {
       // Recover the last repository from the original storage format.
     }
   }
-  const previous = localStorage.getItem(previousKey);
+  const previous = storage.getItem(previousKey);
   return previous ? [previous] : [];
 }
 
-export function rememberRepository(path) {
-  const paths = [path, ...recentRepositories().filter(previous => previous !== path)].slice(0, recentLimit);
-  localStorage.setItem(recentKey, JSON.stringify(paths));
+export function rememberRepository(path, storage = localStorage) {
+  const paths = [path, ...recentRepositories(storage).filter(previous => previous !== path)].slice(0, recentLimit);
+  storage.setItem(recentKey, JSON.stringify(paths));
 }
 
 function button(label, onClick) {
