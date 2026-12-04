@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import type {
   AnalysisState,
   CallGraphDiagram,
@@ -16,6 +16,7 @@ import {
   layoutClassDiagram,
   layoutSequenceDiagram,
 } from '../lib/diagramLayout';
+import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
 
 export interface DiagramInspectTarget {
   source: SourceRevision;
@@ -506,11 +507,15 @@ export function DiagramView({
   onInspect,
 }: DiagramViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [viewport, setViewport] = useState({ scale: 1, x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const dragStartRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number } | null>(null);
+  const isMac = useMemo(
+    () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent),
+    [],
+  );
+  const modLabel = isMac ? '⌘' : 'Ctrl+';
 
   const dims = useMemo(() => {
     if (!diagram) return { width: 640, height: 320 };
@@ -526,6 +531,37 @@ export function DiagramView({
     return { width: l.width, height: l.height };
   }, [diagram]);
 
+  const zoomAt = useCallback((computeNextScale: (prevScale: number) => number, anchor?: { x: number; y: number }) => {
+    const el = viewportRef.current;
+    const ax = anchor ? anchor.x : (el ? el.clientWidth / 2 : 0);
+    const ay = anchor ? anchor.y : (el ? el.clientHeight / 2 : 0);
+    setViewport(prev => {
+      const nextScale = Number(Math.min(2.5, Math.max(0.35, computeNextScale(prev.scale))).toFixed(2));
+      if (nextScale === prev.scale) return prev;
+      if (!el && !anchor) return { ...prev, scale: nextScale };
+      const ratio = nextScale / prev.scale;
+      return {
+        scale: nextScale,
+        x: Math.round(ax - (ax - prev.x) * ratio),
+        y: Math.round(ay - (ay - prev.y) * ratio),
+      };
+    });
+  }, []);
+
+  const zoomIn = useCallback(() => {
+    zoomAt(prev => prev + 0.15);
+  }, [zoomAt]);
+
+  const zoomOut = useCallback(() => {
+    zoomAt(prev => prev - 0.15);
+  }, [zoomAt]);
+
+  const resetZoom = useCallback(() => {
+    const el = viewportRef.current;
+    const x = el ? Math.max(24, Math.round((el.clientWidth - dims.width) / 2)) : 24;
+    setViewport({ scale: 1, x, y: 20 });
+  }, [dims.width]);
+
   const fitToView = useCallback(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -536,8 +572,7 @@ export function DiagramView({
     const fitScale = Math.min(1, Math.max(0.45, Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height)));
     const x = Math.round((vw - dims.width * fitScale) / 2);
     const y = Math.max(16, Math.round((vh - dims.height * fitScale) / 2));
-    setScale(Number(fitScale.toFixed(2)));
-    setOffset({ x, y });
+    setViewport({ scale: Number(fitScale.toFixed(2)), x, y });
   }, [dims.height, dims.width]);
 
   useEffect(() => {
@@ -546,6 +581,59 @@ export function DiagramView({
     const raf = window.requestAnimationFrame(() => fitToView());
     return () => window.cancelAnimationFrame(raf);
   }, [diagram, fitToView]);
+
+  const hasRenderableDiagram = Boolean(
+    hasKotlinFiles &&
+    revision &&
+    statusSynced &&
+    analysisState?.status === 'ready' &&
+    !loading &&
+    !error &&
+    diagram &&
+    (diagram.kind === 'sequence' ? diagram.participants.length > 0 : diagram.nodes.length > 0),
+  );
+
+  useEffect(() => {
+    if (!hasRenderableDiagram) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
+      if (isEditableTarget(event.target)) return;
+      const action = resolveDiagramZoomAction(event, isMac);
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'zoomIn') zoomIn();
+      else if (action === 'zoomOut') zoomOut();
+      else if (action === 'resetZoom') resetZoom();
+      else if (action === 'fitToView') fitToView();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fitToView, hasRenderableDiagram, isMac, resetZoom, zoomIn, zoomOut]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !hasRenderableDiagram) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const factor = event.deltaY < 0 ? 1.12 : 0.9;
+        zoomAt(prev => prev * factor, {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+        });
+        return;
+      }
+      // Regular trackpad/wheel pans smoothly inside the canvas.
+      setViewport(prev => ({
+        ...prev,
+        x: prev.x - event.deltaX,
+        y: prev.y - event.deltaY,
+      }));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [hasRenderableDiagram, zoomAt]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -557,8 +645,8 @@ export function DiagramView({
     dragStartRef.current = {
       clientX: event.clientX,
       clientY: event.clientY,
-      ox: offset.x,
-      oy: offset.y,
+      ox: viewport.x,
+      oy: viewport.y,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -566,29 +654,16 @@ export function DiagramView({
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
     if (!start) return;
-    setOffset({
+    setViewport(prev => ({
+      ...prev,
       x: start.ox + (event.clientX - start.clientX),
       y: start.oy + (event.clientY - start.clientY),
-    });
+    }));
   };
 
   const handlePointerUp = () => {
     setDragging(false);
     dragStartRef.current = null;
-  };
-
-  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    if (event.ctrlKey || event.metaKey) {
-      event.preventDefault();
-      const factor = event.deltaY < 0 ? 1.12 : 0.9;
-      setScale(prev => Number(Math.min(2, Math.max(0.35, prev * factor)).toFixed(2)));
-      return;
-    }
-    // Regular trackpad/wheel pans smoothly inside the canvas.
-    setOffset(prev => ({
-      x: prev.x - event.deltaX,
-      y: prev.y - event.deltaY,
-    }));
   };
 
   if (!hasKotlinFiles || !revision) {
@@ -707,36 +782,38 @@ export function DiagramView({
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">ドラッグで移動 · ノードクリックでコード表示</span>
+          <span className="diagram-hint">ドラッグで移動 · +/−/0/F でズーム · クリックでコード表示</span>
           <div className="diagram-zoom-group" role="group" aria-label="ズーム操作">
             <button
               type="button"
               className="ghost-btn small-btn"
-              title="縮小"
-              onClick={() => setScale(prev => Number(Math.max(0.35, prev - 0.15).toFixed(2)))}
+              title={`縮小 (- / ${modLabel}-)`}
+              onClick={zoomOut}
             >
               −
             </button>
             <button
               type="button"
               className="ghost-btn small-btn diagram-zoom-readout"
-              title="100% にリセット"
-              onClick={() => {
-                setScale(1);
-                setOffset({ x: 24, y: 20 });
-              }}
+              title={`100% にリセット (0 / ${modLabel}0)`}
+              onClick={resetZoom}
             >
-              {Math.round(scale * 100)}%
+              {Math.round(viewport.scale * 100)}%
             </button>
             <button
               type="button"
               className="ghost-btn small-btn"
-              title="拡大"
-              onClick={() => setScale(prev => Number(Math.min(2, prev + 0.15).toFixed(2)))}
+              title={`拡大 (+ / ${modLabel}+)`}
+              onClick={zoomIn}
             >
               +
             </button>
-            <button type="button" className="ghost-btn small-btn" onClick={fitToView}>
+            <button
+              type="button"
+              className="ghost-btn small-btn"
+              title="全体表示 (F)"
+              onClick={fitToView}
+            >
               全体表示
             </button>
           </div>
@@ -750,11 +827,10 @@ export function DiagramView({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onWheel={handleWheel}
       >
         <div
           className="diagram-stage"
-          style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
+          style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
         >
           {diagram.kind === 'class' && (
             <ClassDiagramSvg
