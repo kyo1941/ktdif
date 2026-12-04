@@ -8,6 +8,7 @@ import type {
   SourceRevision,
 } from '../api';
 import { layoutClassDiagram } from '../lib/diagramLayout';
+import type { ClassDiagramLayout } from '../lib/diagramLayout';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
 
 export interface DiagramInspectTarget {
@@ -47,28 +48,32 @@ function statusBadgeLabel(status: 'added' | 'modified' | 'deleted' | 'context'):
 
 function ClassDiagramSvg({
   diagram,
+  layout,
   hoveredId,
   focusedId,
+  draggingNodeId,
   onHover,
+  onNodePointerDown,
   onInspect,
 }: {
   diagram: ClassDiagram;
+  layout: ClassDiagramLayout;
   hoveredId: string | null;
   focusedId: string | null;
+  draggingNodeId: string | null;
   onHover: (id: string | null) => void;
+  onNodePointerDown: (nodeId: string, event: ReactPointerEvent<SVGGElement>) => void;
   onInspect: (target: DiagramInspectTarget) => void;
 }) {
-  const layout = useMemo(() => layoutClassDiagram(diagram), [diagram]);
-
   const connectedNodes = useMemo(() => {
     if (!hoveredId) return null;
     const set = new Set<string>([hoveredId]);
-    for (const edge of diagram.edges) {
+    for (const { edge } of layout.edges) {
       if (edge.from === hoveredId) set.add(edge.to);
       if (edge.to === hoveredId) set.add(edge.from);
     }
     return set;
-  }, [diagram.edges, hoveredId]);
+  }, [hoveredId, layout.edges]);
 
   return (
     <svg
@@ -128,6 +133,7 @@ function ClassDiagramSvg({
           const { node } = box;
           const dimmed = Boolean(connectedNodes && !connectedNodes.has(node.id));
           const isFocused = focusedId === node.id;
+          const isDragging = draggingNodeId === node.id;
           const badge = statusBadgeLabel(node.status);
           const propsY = box.y + box.headerHeight;
           const methodsY = propsY + box.propsHeight;
@@ -136,9 +142,14 @@ function ClassDiagramSvg({
           return (
             <g
               key={node.id}
-              className={`diagram-class-node status-${node.status}${dimmed ? ' dimmed' : ''}${isFocused ? ' focused' : ''}`}
-              onMouseEnter={() => onHover(node.id)}
-              onMouseLeave={() => onHover(null)}
+              className={`diagram-class-node status-${node.status}${dimmed ? ' dimmed' : ''}${isFocused ? ' focused' : ''}${isDragging ? ' dragging' : ''}`}
+              onPointerDown={event => onNodePointerDown(node.id, event)}
+              onMouseEnter={() => {
+                if (!draggingNodeId) onHover(node.id);
+              }}
+              onMouseLeave={() => {
+                if (!draggingNodeId) onHover(null);
+              }}
               onClick={event => {
                 event.stopPropagation();
                 onInspect({
@@ -258,20 +269,45 @@ export function DiagramView({
 }: DiagramViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ scale: 1, x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
+  const [draggingCanvas, setDraggingCanvas] = useState(false);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const dragStartRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number } | null>(null);
+  const [showDepends, setShowDepends] = useState(true);
+  const [nodeOffsets, setNodeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+
+  const viewportScaleRef = useRef(1);
+  viewportScaleRef.current = viewport.scale;
+  const canvasDragRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number } | null>(null);
+  const nodeDragRef = useRef<{
+    nodeId: string;
+    startX: number;
+    startY: number;
+    baseDx: number;
+    baseDy: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
   const isMac = useMemo(
     () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent),
     [],
   );
   const modLabel = isMac ? '⌘' : 'Ctrl+';
 
-  const dims = useMemo(() => {
-    if (!diagram) return { width: 640, height: 320 };
-    const l = layoutClassDiagram(diagram);
-    return { width: l.width, height: l.height };
-  }, [diagram]);
+  const layout = useMemo(
+    () => (diagram ? layoutClassDiagram(diagram, { showDepends, nodeOffsets }) : null),
+    [diagram, nodeOffsets, showDepends],
+  );
+  const layoutDimsRef = useRef({ width: 640, height: 320 });
+  if (layout) {
+    layoutDimsRef.current = { width: layout.width, height: layout.height };
+  }
+
+  const dependsCount = useMemo(
+    () => (diagram ? diagram.edges.filter(e => e.kind === 'depends').length : 0),
+    [diagram],
+  );
+  const hasCustomOffsets = Object.keys(nodeOffsets).length > 0;
 
   const zoomAt = useCallback((computeNextScale: (prevScale: number) => number, anchor?: { x: number; y: number }) => {
     const el = viewportRef.current;
@@ -300,9 +336,9 @@ export function DiagramView({
 
   const resetZoom = useCallback(() => {
     const el = viewportRef.current;
-    const x = el ? Math.max(24, Math.round((el.clientWidth - dims.width) / 2)) : 24;
+    const x = el ? Math.max(24, Math.round((el.clientWidth - layoutDimsRef.current.width) / 2)) : 24;
     setViewport({ scale: 1, x, y: 20 });
-  }, [dims.width]);
+  }, []);
 
   const fitToView = useCallback(() => {
     const el = viewportRef.current;
@@ -310,15 +346,19 @@ export function DiagramView({
     const vw = el.clientWidth;
     const vh = el.clientHeight;
     if (!vw || !vh) return;
+    const dims = layoutDimsRef.current;
     const pad = 28;
-    const fitScale = Math.min(1, Math.max(0.45, Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height)));
+    const fitScale = Math.min(1, Math.max(0.4, Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height)));
     const x = Math.round((vw - dims.width * fitScale) / 2);
     const y = Math.max(16, Math.round((vh - dims.height * fitScale) / 2));
     setViewport({ scale: Number(fitScale.toFixed(2)), x, y });
-  }, [dims.height, dims.width]);
+  }, []);
 
   useEffect(() => {
     setHoveredId(null);
+    setNodeOffsets({});
+    setDraggingNodeId(null);
+    nodeDragRef.current = null;
     if (!diagram) return;
     const raf = window.requestAnimationFrame(() => fitToView());
     return () => window.cancelAnimationFrame(raf);
@@ -332,7 +372,8 @@ export function DiagramView({
     !loading &&
     !error &&
     diagram &&
-    diagram.nodes.length > 0,
+    layout &&
+    layout.nodes.length > 0,
   );
 
   useEffect(() => {
@@ -376,14 +417,29 @@ export function DiagramView({
     return () => el.removeEventListener('wheel', onWheel);
   }, [hasRenderableDiagram, zoomAt]);
 
+  const handleNodePointerDown = useCallback((nodeId: string, event: ReactPointerEvent<SVGGElement>) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    const existing = nodeOffsets[nodeId] ?? { dx: 0, dy: 0 };
+    nodeDragRef.current = {
+      nodeId,
+      startX: event.clientX,
+      startY: event.clientY,
+      baseDx: existing.dx,
+      baseDy: existing.dy,
+      moved: false,
+    };
+    viewportRef.current?.setPointerCapture(event.pointerId);
+  }, [nodeOffsets]);
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
     if (target.closest('.diagram-class-node, button')) {
       return;
     }
-    setDragging(true);
-    dragStartRef.current = {
+    setDraggingCanvas(true);
+    canvasDragRef.current = {
       clientX: event.clientX,
       clientY: event.clientY,
       ox: viewport.x,
@@ -393,7 +449,27 @@ export function DiagramView({
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const start = dragStartRef.current;
+    const nodeDrag = nodeDragRef.current;
+    if (nodeDrag) {
+      const dxScreen = event.clientX - nodeDrag.startX;
+      const dyScreen = event.clientY - nodeDrag.startY;
+      if (!nodeDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
+      if (!nodeDrag.moved) {
+        nodeDrag.moved = true;
+        setDraggingNodeId(nodeDrag.nodeId);
+        setHoveredId(nodeDrag.nodeId);
+      }
+      const scale = viewportScaleRef.current || 1;
+      const nextDx = Math.round(nodeDrag.baseDx + dxScreen / scale);
+      const nextDy = Math.round(nodeDrag.baseDy + dyScreen / scale);
+      setNodeOffsets(prev => ({
+        ...prev,
+        [nodeDrag.nodeId]: { dx: nextDx, dy: nextDy },
+      }));
+      return;
+    }
+
+    const start = canvasDragRef.current;
     if (!start) return;
     setViewport(prev => ({
       ...prev,
@@ -403,9 +479,24 @@ export function DiagramView({
   };
 
   const handlePointerUp = () => {
-    setDragging(false);
-    dragStartRef.current = null;
+    if (nodeDragRef.current) {
+      if (nodeDragRef.current.moved) {
+        suppressNextClickRef.current = true;
+        window.requestAnimationFrame(() => {
+          suppressNextClickRef.current = false;
+        });
+      }
+      nodeDragRef.current = null;
+      setDraggingNodeId(null);
+    }
+    setDraggingCanvas(false);
+    canvasDragRef.current = null;
   };
+
+  const handleInspectSafe = useCallback((target: DiagramInspectTarget) => {
+    if (suppressNextClickRef.current) return;
+    onInspect(target);
+  }, [onInspect]);
 
   if (!hasKotlinFiles || !revision) {
     return (
@@ -488,7 +579,7 @@ export function DiagramView({
     );
   }
 
-  if (!diagram) return null;
+  if (!diagram || !layout) return null;
 
   if (diagram.nodes.length === 0) {
     return (
@@ -508,8 +599,19 @@ export function DiagramView({
             {diagram.side === 'before' ? '変更前' : '変更後'}
           </span>
           <span className="diagram-toolbar-meta">
-            {`${diagram.nodes.length} クラス · ${diagram.edges.length} 関連`}
+            {`${layout.nodes.length} クラス · ${layout.edges.length} 関連`}
           </span>
+          {dependsCount > 0 && (
+            <button
+              type="button"
+              className={`ghost-btn small-btn diagram-filter-chip${showDepends ? ' active' : ''}`}
+              aria-pressed={showDepends}
+              title="プロパティ・コンストラクタ経由の型依存線を表示 / 非表示"
+              onClick={() => setShowDepends(prev => !prev)}
+            >
+              {`型依存 (${dependsCount})`}
+            </button>
+          )}
           {diagram.warnings.length > 0 && (
             <span className="diagram-warning-pill" title={diagram.warnings.join('\n')}>
               一部省略
@@ -517,7 +619,20 @@ export function DiagramView({
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">ドラッグで移動 · ;/−/0/F でズーム · クリックでコード表示</span>
+          <span className="diagram-hint">カード移動・ドラッグ · ;/−/0/F でズーム</span>
+          {hasCustomOffsets && (
+            <button
+              type="button"
+              className="ghost-btn small-btn"
+              title="ドラッグで動かしたカードを自動配置に戻す"
+              onClick={() => {
+                setNodeOffsets({});
+                window.requestAnimationFrame(() => fitToView());
+              }}
+            >
+              配置リセット
+            </button>
+          )}
           <div className="diagram-zoom-group" role="group" aria-label="ズーム操作">
             <button
               type="button"
@@ -557,7 +672,7 @@ export function DiagramView({
 
       <div
         ref={viewportRef}
-        className={`diagram-canvas${dragging ? ' dragging' : ''}`}
+        className={`diagram-canvas${draggingCanvas || draggingNodeId ? ' dragging' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -569,10 +684,13 @@ export function DiagramView({
         >
           <ClassDiagramSvg
             diagram={diagram}
+            layout={layout}
             hoveredId={hoveredId}
             focusedId={focusedNodeId}
+            draggingNodeId={draggingNodeId}
             onHover={setHoveredId}
-            onInspect={onInspect}
+            onNodePointerDown={handleNodePointerDown}
+            onInspect={handleInspectSafe}
           />
         </div>
       </div>

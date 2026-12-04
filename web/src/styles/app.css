@@ -3750,6 +3750,19 @@ dialog::backdrop {
   color: var(--mod-text);
 }
 
+.diagram-filter-chip {
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.diagram-filter-chip.active {
+  background: var(--accent-subtle);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
 .diagram-hint {
   font-size: 11px;
   color: var(--text-muted);
@@ -3883,12 +3896,17 @@ dialog::backdrop {
 }
 
 .diagram-class-node {
-  cursor: pointer;
+  cursor: grab;
   transition: opacity 140ms ease;
 }
 
+.diagram-class-node.dragging {
+  cursor: grabbing;
+}
+
 .diagram-class-node:hover > .diagram-card-bg,
-.diagram-class-node.focused > .diagram-card-bg {
+.diagram-class-node.focused > .diagram-card-bg,
+.diagram-class-node.dragging > .diagram-card-bg {
   stroke: var(--accent);
   stroke-width: 2.2;
   filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.22));
@@ -3925,6 +3943,10 @@ dialog::backdrop {
 .diagram-divider {
   stroke: var(--border);
   stroke-width: 1;
+}
+
+.diagram-member {
+  cursor: pointer;
 }
 
 .diagram-member-text {
@@ -3977,16 +3999,26 @@ dialog::backdrop {
 .diagram-edge.kind-depends path {
   stroke: var(--text-muted);
   stroke-dasharray: 2.5 3.5;
+  opacity: 0.62;
 }
 
 .diagram-edge.highlighted path {
   stroke: var(--accent);
   stroke-width: 2.2;
+  opacity: 1;
 }
 
 .diagram-edge-label {
   font: 500 10px var(--mono);
   fill: var(--text-muted);
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.diagram-edge.highlighted .diagram-edge-label {
+  fill: var(--accent);
 }
 
 /* ─── Responsive ─── */

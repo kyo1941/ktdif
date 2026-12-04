@@ -337,3 +337,89 @@ test('resolveDiagramZoomAction maps single-key and Cmd/Ctrl zoom shortcuts safel
   assert.equal(isEditableTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget), true);
   assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: false } as unknown as EventTarget), false);
 });
+
+test('layoutClassDiagram clusters components, spreads ports, detours around obstacles, filters depends, and supports drag offsets', () => {
+  const makeNode = (id: string, name: string, status: 'added' | 'modified' | 'deleted' | 'context' = 'modified') => ({
+    id,
+    name,
+    stereotype: 'class' as const,
+    packageName: 'demo',
+    path: `src/${name}.kt`,
+    line: 2,
+    character: 6,
+    status,
+    properties: [],
+    methods: [],
+  });
+
+  const diagram = {
+    kind: 'class' as const,
+    revision: '7'.repeat(40),
+    side: 'after' as const,
+    nodes: [
+      makeNode('ui', 'UiState', 'modified'),
+      makeNode('s1', 'UiState.Shown', 'modified'),
+      makeNode('s2', 'UiState.Loading', 'context'),
+      makeNode('s3', 'UiState.Failed', 'context'),
+      makeNode('vm', 'ViewModel', 'modified'),
+      makeNode('dao', 'ItemDao', 'context'),
+      makeNode('graph', 'AppGraph', 'modified'),
+      makeNode('base', 'ScreenViewModels', 'context'),
+    ],
+    edges: [
+      { id: 's1->ui:implements', from: 's1', to: 'ui', kind: 'implements' as const },
+      { id: 's2->ui:implements', from: 's2', to: 'ui', kind: 'implements' as const },
+      { id: 's3->ui:implements', from: 's3', to: 'ui', kind: 'implements' as const },
+      { id: 'vm->dao:depends', from: 'vm', to: 'dao', kind: 'depends' as const, label: 'dao' },
+      { id: 'graph->base:implements', from: 'graph', to: 'base', kind: 'implements' as const },
+    ],
+    truncated: false,
+    warnings: [],
+  };
+
+  const full = layoutClassDiagram(diagram);
+  assert.equal(full.nodes.length, 8);
+  assert.equal(full.edges.length, 5);
+
+  // Verify no two laid-out cards overlap.
+  for (let i = 0; i < full.nodes.length; i++) {
+    for (let j = i + 1; j < full.nodes.length; j++) {
+      const a = full.nodes[i];
+      const b = full.nodes[j];
+      const overlapX = a.x < b.x + b.width && a.x + a.width > b.x;
+      const overlapY = a.y < b.y + b.height && a.y + a.height > b.y;
+      assert.equal(overlapX && overlapY, false, `Cards ${a.node.name} and ${b.node.name} must not overlap`);
+    }
+  }
+
+  // Verify the 3 edges landing on UiState's bottom edge use 3 distinct port X coordinates.
+  const uiEdges = full.edges.filter(e => e.edge.to === 'ui');
+  assert.equal(uiEdges.length, 3);
+  const landingXs = uiEdges.map(e => {
+    const match = /L\s+([0-9.]+)\s+([0-9.]+)$/.exec(e.path);
+    assert.ok(match, `Expected orthogonal path ending with L x y, got: ${e.path}`);
+    return Number(match[1]);
+  });
+  assert.equal(new Set(landingXs).size, 3, `Expected 3 distinct landing ports on UiState, got ${landingXs.join(', ')}`);
+
+  // Hiding depends removes the depends edge and the context-only ItemDao node, while keeping ViewModel.
+  const noDepends = layoutClassDiagram(diagram, { showDepends: false });
+  assert.equal(noDepends.edges.some(e => e.edge.kind === 'depends'), false);
+  assert.equal(noDepends.nodes.some(n => n.node.id === 'dao'), false);
+  assert.equal(noDepends.nodes.some(n => n.node.id === 'vm'), true);
+
+  // Dragging one card shifts only that card and re-routes its edge.
+  const baseVm = full.nodes.find(n => n.node.id === 'vm')!;
+  const baseDao = full.nodes.find(n => n.node.id === 'dao')!;
+  const dragged = layoutClassDiagram(diagram, { nodeOffsets: { vm: { dx: 80, dy: 40 } } });
+  const movedVm = dragged.nodes.find(n => n.node.id === 'vm')!;
+  const stillDao = dragged.nodes.find(n => n.node.id === 'dao')!;
+  assert.equal(movedVm.x, baseVm.x + 80);
+  assert.equal(movedVm.y, baseVm.y + 40);
+  assert.equal(stillDao.x, baseDao.x);
+  assert.equal(stillDao.y, baseDao.y);
+  assert.notEqual(
+    dragged.edges.find(e => e.edge.id === 'vm->dao:depends')!.path,
+    full.edges.find(e => e.edge.id === 'vm->dao:depends')!.path,
+  );
+});
