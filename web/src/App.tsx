@@ -157,6 +157,7 @@ export function App() {
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const pendingThreadJumpRef = useRef<{ fileIndex: number; threadId: string } | null>(null);
+  const pendingDiffLineJumpRef = useRef<{ fileIndex: number; side: DiagramSide; line: number } | null>(null);
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const historyInitializedRef = useRef(false);
   const lastHistoryRouteRef = useRef<AppRouteState | null>(null);
@@ -762,7 +763,7 @@ export function App() {
   }, []);
 
   const jumpToFile = useCallback((index: number) => {
-    if (mode === 'pr' && prTab !== 'files') {
+    if (prTab !== 'files') {
       if (prTab === 'commits') setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
       setPrTab('files');
     }
@@ -803,6 +804,86 @@ export function App() {
     window.setTimeout(() => el.classList.remove('jump-highlight'), 1400);
     return true;
   }, []);
+
+  const scrollToDiffLineInCard = useCallback((fileIndex: number, side: DiagramSide, line: number): boolean => {
+    const container = mainPaneRef.current;
+    const card = cardNodesRef.current.get(fileIndex);
+    if (!container || !card) return false;
+    let targetEl = card.querySelector<HTMLElement>(`[data-diff-line="${side}:${line}"]`);
+    if (!targetEl && side === 'before') {
+      targetEl = card.querySelector<HTMLElement>(`[data-diff-before="${line}"]`);
+    }
+    if (!targetEl) {
+      // If the exact declaration line is outside diff hunks, snap to the nearest visible line in the card if close,
+      // otherwise scroll to the top of the file card.
+      const cardRect = card.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const top = cardRect.top - containerRect.top + container.scrollTop - 12;
+      container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      return true;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const elRect = targetEl.getBoundingClientRect();
+    const top = elRect.top - containerRect.top + container.scrollTop - Math.max(64, (container.clientHeight - elRect.height) / 3);
+    container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    targetEl.classList.remove('jump-highlight');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('jump-highlight');
+    window.setTimeout(() => targetEl?.classList.remove('jump-highlight'), 1400);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingDiffLineJumpRef.current;
+    if (!pending || prTab !== 'files') return;
+    if (diffCache[pending.fileIndex]?.status !== 'loaded') return;
+    pendingDiffLineJumpRef.current = null;
+    window.requestAnimationFrame(() => {
+      scrollToDiffLineInCard(pending.fileIndex, pending.side, pending.line);
+    });
+  }, [diffCache, prTab, scrollToDiffLineInCard]);
+
+  const jumpToDiffFromDiagram = useCallback((target: DiagramInspectTarget) => {
+    const idx = activeSet.files.findIndex(f =>
+      target.side === 'before'
+        ? f.before === target.source.path || f.after === target.source.path
+        : f.after === target.source.path || f.before === target.source.path,
+    );
+    if (idx < 0) {
+      showStatus(`「${target.symbol}」は今回の diff に含まれないファイルです（左クリックでコード表示できます）。`);
+      return;
+    }
+    const targetLine = target.position.line + 1;
+    pendingDiffLineJumpRef.current = { fileIndex: idx, side: target.side, line: targetLine };
+    if (prTab !== 'files') {
+      setPrTab('files');
+    }
+    setCollapsedFiles(prev => {
+      if (!prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.delete(idx);
+      return next;
+    });
+    ensureDiff(idx);
+    setActiveFileIndex(idx);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (diffCache[idx]?.status === 'loaded') {
+          pendingDiffLineJumpRef.current = null;
+          scrollToDiffLineInCard(idx, target.side, targetLine);
+        } else {
+          const container = mainPaneRef.current;
+          const card = cardNodesRef.current.get(idx);
+          if (container && card) {
+            const containerRect = container.getBoundingClientRect();
+            const cardRect = card.getBoundingClientRect();
+            const top = cardRect.top - containerRect.top + container.scrollTop - 12;
+            container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+          }
+        }
+      });
+    });
+  }, [activeSet.files, diffCache, ensureDiff, prTab, scrollToDiffLineInCard, showStatus]);
 
   useEffect(() => {
     const pending = pendingThreadJumpRef.current;
@@ -1860,6 +1941,7 @@ export function App() {
                 setFocusedDiagramNodeId(nodeId);
                 void inspectFromDiagram(target);
               }}
+              onJumpToDiffFromDiagram={jumpToDiffFromDiagram}
             />
 
             <div
@@ -1902,6 +1984,7 @@ export function App() {
               onWarmNow={() => void analysis.warmNow()}
               onRetry={() => setDiagramReloadNonce(prev => prev + 1)}
               onInspect={target => void inspectFromDiagram(target)}
+              onJumpToDiff={jumpToDiffFromDiagram}
             />
           ) : mode === 'pr' && prTab === 'commits' ? (
             <PrCommitsView

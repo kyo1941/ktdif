@@ -32,6 +32,7 @@ interface DiagramViewProps {
   onWarmNow: () => void;
   onRetry: () => void;
   onInspect: (target: DiagramInspectTarget) => void;
+  onJumpToDiff: (target: DiagramInspectTarget) => void;
 }
 
 function truncateSvgText(text: string, maxChars: number): string {
@@ -55,6 +56,7 @@ function ClassDiagramSvg({
   onHover,
   onNodePointerDown,
   onInspect,
+  onJumpToDiff,
 }: {
   diagram: ClassDiagram;
   layout: ClassDiagramLayout;
@@ -64,6 +66,7 @@ function ClassDiagramSvg({
   onHover: (id: string | null) => void;
   onNodePointerDown: (nodeId: string, event: ReactPointerEvent<SVGGElement>) => void;
   onInspect: (target: DiagramInspectTarget) => void;
+  onJumpToDiff: (target: DiagramInspectTarget) => void;
 }) {
   const connectedNodes = useMemo(() => {
     if (!hoveredId) return null;
@@ -159,6 +162,16 @@ function ClassDiagramSvg({
                   symbol: node.name,
                 });
               }}
+              onContextMenu={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                onJumpToDiff({
+                  source: { revision: diagram.revision, path: node.path },
+                  position: { line: node.line, character: node.character },
+                  side: diagram.side,
+                  symbol: node.name,
+                });
+              }}
             >
               <rect
                 x={box.x}
@@ -205,6 +218,16 @@ function ClassDiagramSvg({
                           symbol: prop.name,
                         });
                       }}
+                      onContextMenu={event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onJumpToDiff({
+                          source: { revision: diagram.revision, path: node.path },
+                          position: { line: prop.line, character: prop.character },
+                          side: diagram.side,
+                          symbol: prop.name,
+                        });
+                      }}
                     >
                       {prop.changed && (
                         <circle cx={box.x + 9} cy={propsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
@@ -227,6 +250,16 @@ function ClassDiagramSvg({
                       onClick={event => {
                         event.stopPropagation();
                         onInspect({
+                          source: { revision: diagram.revision, path: node.path },
+                          position: { line: method.line, character: method.character },
+                          side: diagram.side,
+                          symbol: method.name,
+                        });
+                      }}
+                      onContextMenu={event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onJumpToDiff({
                           source: { revision: diagram.revision, path: node.path },
                           position: { line: method.line, character: method.character },
                           side: diagram.side,
@@ -266,6 +299,7 @@ export function DiagramView({
   onWarmNow,
   onRetry,
   onInspect,
+  onJumpToDiff,
 }: DiagramViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ scale: 1, x: 0, y: 0 });
@@ -619,7 +653,7 @@ export function DiagramView({
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">カード移動・ドラッグ · ;/−/0/F でズーム</span>
+          <span className="diagram-hint">左クリック: コード · 右クリック: 差分へ移動 · ;/−/0/F: ズーム</span>
           {hasCustomOffsets && (
             <button
               type="button"
@@ -691,6 +725,7 @@ export function DiagramView({
             onHover={setHoveredId}
             onNodePointerDown={handleNodePointerDown}
             onInspect={handleInspectSafe}
+            onJumpToDiff={onJumpToDiff}
           />
         </div>
       </div>

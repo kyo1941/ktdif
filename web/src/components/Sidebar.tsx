@@ -48,6 +48,7 @@ interface SidebarProps {
   onSelectFile: (index: number) => void;
   onDiagramSideChange: (side: DiagramSide) => void;
   onFocusDiagramNode: (nodeId: string, inspect: DiagramInspectTarget) => void;
+  onJumpToDiffFromDiagram: (target: DiagramInspectTarget) => void;
 }
 
 export function Sidebar({
@@ -82,6 +83,7 @@ export function Sidebar({
   onSelectFile,
   onDiagramSideChange,
   onFocusDiagramNode,
+  onJumpToDiffFromDiagram,
 }: SidebarProps) {
   const [historyTab, setHistoryTab] = useState<'list' | 'graph'>('list');
   const [diagramFilter, setDiagramFilter] = useState('');
@@ -352,13 +354,22 @@ export function Sidebar({
                   type="button"
                   className={`list-button diagram-element-item${focusedDiagramNodeId === node.id ? ' active' : ''}`}
                   aria-current={focusedDiagramNodeId === node.id ? 'true' : 'false'}
-                  title={node.path}
+                  title={`${node.path}\n左クリック: コード表示 / 右クリック: 差分へ移動`}
                   onClick={() => onFocusDiagramNode(node.id, {
                     source: { revision: diagram.revision, path: node.path },
                     position: { line: node.line, character: node.character },
                     side: diagram.side,
                     symbol: node.name,
                   })}
+                  onContextMenu={event => {
+                    event.preventDefault();
+                    onJumpToDiffFromDiagram({
+                      source: { revision: diagram.revision, path: node.path },
+                      position: { line: node.line, character: node.character },
+                      side: diagram.side,
+                      symbol: node.name,
+                    });
+                  }}
                 >
                   <span className="diagram-el-row">
                     <span className={`diagram-status-dot status-${node.status}`} />

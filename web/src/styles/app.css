@@ -3073,6 +3073,15 @@ dialog::backdrop {
   animation: thread-jump-flash 1.3s ease;
 }
 
+.code-line.jump-highlight {
+  animation: code-line-jump-flash 1.4s ease;
+}
+
+@keyframes code-line-jump-flash {
+  0% { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+  100% { background: transparent; }
+}
+
 @keyframes thread-jump-flash {
   0% { box-shadow: 0 0 0 2px var(--accent); }
   100% { box-shadow: 0 0 0 0 transparent; }

@@ -310,6 +310,7 @@ function SplitDiff({
                 <div key={rowIndex} style={{ display: 'contents' }}>
                   <div
                     className={`code-line ${row.left?.kind ?? 'blank'}${leftSelected ? ' range-selected' : ''}`}
+                    data-diff-line={row.left ? `before:${row.left.number}` : undefined}
                     onMouseEnter={() => {
                       if (row.left) onHoverLineDrag('before', row.left.number);
                     }}
@@ -343,6 +344,7 @@ function SplitDiff({
                   </div>
                   <div
                     className={`code-line right-side ${row.right?.kind ?? 'blank'}${rightSelected ? ' range-selected' : ''}`}
+                    data-diff-line={row.right ? `after:${row.right.number}` : undefined}
                     onMouseEnter={() => {
                       if (row.right) onHoverLineDrag('after', row.right.number);
                     }}
@@ -476,6 +478,8 @@ function UnifiedDiff({
               <div key={idx}>
                 <div
                   className={`code-line ${item.line.kind}${selected ? ' range-selected' : ''}`}
+                  data-diff-line={`${item.side}:${item.line.number}`}
+                  data-diff-before={item.leftNum ?? undefined}
                   onMouseEnter={() => onHoverLineDrag(item.side, item.line.number)}
                 >
                   <span
