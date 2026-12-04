@@ -381,6 +381,13 @@ test('layoutClassDiagram clusters components, spreads ports, detours around obst
   assert.equal(full.nodes.length, 8);
   assert.equal(full.edges.length, 5);
 
+  // Separate connected components should sit side by side on the same top horizontal band.
+  const uiTop = full.nodes.find(n => n.node.id === 'ui')!.y;
+  const vmTop = full.nodes.find(n => n.node.id === 'vm')!.y;
+  const baseTop = full.nodes.find(n => n.node.id === 'base')!.y;
+  assert.equal(uiTop, vmTop);
+  assert.equal(uiTop, baseTop);
+
   // Verify no two laid-out cards overlap.
   for (let i = 0; i < full.nodes.length; i++) {
     for (let j = i + 1; j < full.nodes.length; j++) {

@@ -755,16 +755,16 @@ export function layoutClassDiagram(
 
   const padX = 56;
   const padY = 48;
-  const compGapX = 92;
-  const compGapY = 86;
-  const maxBandWidth = 1260;
+  const compGapX = 84;
+  const compGapY = 84;
+  const maxBandWidth = 2400;
 
   const positioned: PositionedClassNode[] = [];
   let cursorX = padX;
   let cursorY = padY;
   let bandMaxH = 0;
 
-  // Pack multi-node components in horizontal bands so unrelated hierarchies stay cleanly separated.
+  // Pack multi-node components horizontally side by side before wrapping to a new band.
   for (const comp of multiComponents) {
     const compIds = new Set(comp.map(n => n.id));
     const compEdges = visibleEdges.filter(e => compIds.has(e.from) && compIds.has(e.to));
@@ -787,32 +787,56 @@ export function layoutClassDiagram(
     bandMaxH = Math.max(bandMaxH, laid.height);
   }
 
-  if (bandMaxH > 0) {
-    cursorY += bandMaxH + compGapY;
-    cursorX = padX;
-  }
-
-  // Place isolated singleton nodes in tidy rows at the bottom.
+  // Place isolated singleton nodes alongside the current horizontal band when possible.
   if (singletons.length) {
-    const maxPerRow = 4;
     const gapX = 48;
-    const gapY = 56;
-    for (let i = 0; i < singletons.length; i += maxPerRow) {
-      const slice = singletons.slice(i, i + maxPerRow);
-      let sx = padX;
-      let rowH = 0;
-      for (const node of slice) {
+    const gapY = 44;
+    if (multiComponents.length > 0 && bandMaxH > 0) {
+      let colX = cursorX;
+      let colY = cursorY;
+      let colW = 0;
+      for (const node of singletons) {
         const m = measureNode(node);
+        if (colY > cursorY && colY + m.height > cursorY + bandMaxH) {
+          colX += colW + gapX;
+          colY = cursorY;
+          colW = 0;
+        }
+        if (colX > padX && colX + m.width > maxBandWidth) {
+          cursorY += Math.max(bandMaxH, colY - cursorY) + compGapY;
+          bandMaxH = 0;
+          colX = padX;
+          colY = cursorY;
+          colW = 0;
+        }
         positioned.push({
           node,
-          x: sx,
-          y: cursorY,
+          x: colX,
+          y: colY,
           ...m,
         });
-        sx += m.width + gapX;
-        rowH = Math.max(rowH, m.height);
+        colY += m.height + gapY;
+        colW = Math.max(colW, m.width);
       }
-      cursorY += rowH + gapY;
+    } else {
+      const maxPerRow = 5;
+      for (let i = 0; i < singletons.length; i += maxPerRow) {
+        const slice = singletons.slice(i, i + maxPerRow);
+        let sx = padX;
+        let rowH = 0;
+        for (const node of slice) {
+          const m = measureNode(node);
+          positioned.push({
+            node,
+            x: sx,
+            y: cursorY,
+            ...m,
+          });
+          sx += m.width + gapX;
+          rowH = Math.max(rowH, m.height);
+        }
+        cursorY += rowH + gapY;
+      }
     }
   }
 

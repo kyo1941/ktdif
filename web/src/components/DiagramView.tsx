@@ -382,7 +382,7 @@ export function DiagramView({
     if (!vw || !vh) return;
     const dims = layoutDimsRef.current;
     const pad = 28;
-    const fitScale = Math.min(1, Math.max(0.4, Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height)));
+    const fitScale = Math.min(1, Math.max(0.3, Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height)));
     const x = Math.round((vw - dims.width * fitScale) / 2);
     const y = Math.max(16, Math.round((vh - dims.height * fitScale) / 2));
     setViewport({ scale: Number(fitScale.toFixed(2)), x, y });
