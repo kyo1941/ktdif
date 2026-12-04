@@ -2,6 +2,7 @@ export interface CliOptions {
   targetPath: string | null;
   port: number;
   noOpen: boolean;
+  keepAlive: boolean;
   help: boolean;
   version: boolean;
 }
@@ -15,6 +16,7 @@ export function parseCliArgs(
   const defaultPortRaw = env.KTDIF_PORT;
   let port = defaultPortRaw ? parsePort(defaultPortRaw) : 4173;
   let noOpen = env.KTDIF_NO_OPEN === '1' || env.KTDIF_NO_OPEN === 'true';
+  let keepAlive = env.KTDIF_KEEP_ALIVE === '1' || env.KTDIF_KEEP_ALIVE === 'true';
   let help = false;
   let version = false;
   let targetPath: string | null = null;
@@ -31,6 +33,10 @@ export function parseCliArgs(
     }
     if (arg === '--no-open') {
       noOpen = true;
+      continue;
+    }
+    if (arg === '--keep-alive') {
+      keepAlive = true;
       continue;
     }
     if (arg === '-p' || arg === '--port') {
@@ -57,7 +63,7 @@ export function parseCliArgs(
     targetPath = arg;
   }
 
-  return { targetPath, port, noOpen, help, version };
+  return { targetPath, port, noOpen, keepAlive, help, version };
 }
 
 function parsePort(raw: string): number {
@@ -84,6 +90,7 @@ export function formatCliHelp(version: string): string {
     'オプション:',
     '  -p, --port <number>  待ち受けポート番号（既定: 4173 / 環境変数 KTDIF_PORT）',
     '  --no-open            起動時にブラウザを自動で開かない（環境変数 KTDIF_NO_OPEN=1）',
+    '  --keep-alive         すべてのタブを閉じても終了せず常駐する（環境変数 KTDIF_KEEP_ALIVE=1）',
     '  -v, --version        バージョンを表示',
     '  -h, --help           このヘルプを表示',
     '',

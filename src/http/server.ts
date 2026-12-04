@@ -87,12 +87,41 @@ function string(value: unknown, label: string) {
 
 export interface ServerOptions {
   defaultRepoPath?: string | null;
+  autoExitDelayMs?: number;
+  onAutoExit?: () => void;
 }
 
 export function createReviewServer(service: ReturnType<typeof review>, options: ServerOptions = {}) {
   const repositories = new Map<string, string>();
   const defaultRepoPath = options.defaultRepoPath ?? null;
-  return createServer(async (request, response) => {
+  const autoExitDelayMs = options.autoExitDelayMs ?? 0;
+  const onAutoExit = options.onAutoExit;
+
+  const activeSessions = new Map<ServerResponse, ReturnType<typeof setInterval>>();
+  let hasHadSession = false;
+  let autoExitTriggered = false;
+  let exitTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearExitTimer = () => {
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+  };
+
+  const scheduleAutoExitIfEmpty = () => {
+    if (!hasHadSession || autoExitTriggered || autoExitDelayMs <= 0 || !onAutoExit) return;
+    if (activeSessions.size > 0) return;
+    clearExitTimer();
+    exitTimer = setTimeout(() => {
+      exitTimer = null;
+      if (activeSessions.size > 0 || autoExitTriggered) return;
+      autoExitTriggered = true;
+      onAutoExit();
+    }, autoExitDelayMs);
+  };
+
+  const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
     try {
@@ -111,6 +140,36 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       }
       if (request.method === 'GET' && url.pathname === '/api/config') {
         json(response, 200, { defaultRepoPath });
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/session') {
+        hasHadSession = true;
+        clearExitTimer();
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        });
+        response.flushHeaders?.();
+        response.write(': connected\n\n');
+        const heartbeat = setInterval(() => {
+          if (!response.writableEnded) {
+            response.write(': ping\n\n');
+          }
+        }, 25_000);
+        heartbeat.unref();
+        activeSessions.set(response, heartbeat);
+
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          clearInterval(heartbeat);
+          activeSessions.delete(response);
+          scheduleAutoExitIfEmpty();
+        };
+        request.on('close', cleanup);
+        response.on('close', cleanup);
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/directories') {
@@ -216,4 +275,15 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       }
     }
   });
+
+  server.on('close', () => {
+    clearExitTimer();
+    for (const [res, heartbeat] of activeSessions) {
+      clearInterval(heartbeat);
+      if (!res.writableEnded) res.end();
+    }
+    activeSessions.clear();
+  });
+
+  return server;
 }

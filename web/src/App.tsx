@@ -296,6 +296,35 @@ export function App() {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
   }, []);
 
+  // Keep a lightweight SSE connection open while this tab is alive so the CLI can
+  // automatically exit a few seconds after the last browser tab is closed.
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    let source: EventSource | null = null;
+    const connect = () => {
+      if (source) return;
+      source = new EventSource('/api/session');
+    };
+    const disconnect = () => {
+      if (!source) return;
+      source.close();
+      source = null;
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) connect();
+    };
+    connect();
+    window.addEventListener('pagehide', disconnect);
+    window.addEventListener('beforeunload', disconnect);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pagehide', disconnect);
+      window.removeEventListener('beforeunload', disconnect);
+      window.removeEventListener('pageshow', onPageShow);
+      disconnect();
+    };
+  }, []);
+
   const clearInspectorTimer = useCallback(() => {
     if (inspectorTimerRef.current !== null) {
       window.clearTimeout(inspectorTimerRef.current);

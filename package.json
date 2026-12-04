@@ -18,9 +18,9 @@
   "scripts": {
     "build": "vite build",
     "prepare": "npm run build",
-    "dev": "vite build && KTDIF_NO_OPEN=1 KTDIF_NO_CWD_REPO=1 node src/main.ts",
+    "dev": "vite build && KTDIF_NO_OPEN=1 KTDIF_NO_CWD_REPO=1 KTDIF_KEEP_ALIVE=1 node src/main.ts",
     "dev:ui": "vite",
-    "start": "KTDIF_NO_OPEN=1 KTDIF_NO_CWD_REPO=1 node src/main.ts",
+    "start": "KTDIF_NO_OPEN=1 KTDIF_NO_CWD_REPO=1 KTDIF_KEEP_ALIVE=1 node src/main.ts",
     "typecheck": "tsc --noEmit -p web/tsconfig.json",
     "test": "node --test",
     "probe": "node scripts/probe.ts"

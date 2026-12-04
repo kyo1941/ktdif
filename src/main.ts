@@ -74,7 +74,25 @@ async function main() {
     defaultRepoPath = await service.open(process.cwd()).catch(() => null);
   }
 
-  const server = createReviewServer(service, { defaultRepoPath });
+  const AUTO_EXIT_DELAY_MS = 3_000;
+  let stopping = false;
+  let server!: ReturnType<typeof createReviewServer>;
+  async function stop() {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    await definitions.close();
+    server.closeAllConnections();
+  }
+
+  server = createReviewServer(service, {
+    defaultRepoPath,
+    autoExitDelayMs: options.keepAlive ? 0 : AUTO_EXIT_DELAY_MS,
+    onAutoExit: () => {
+      console.log('ktdif · すべてのタブが閉じられたため終了します');
+      void stop();
+    },
+  });
 
   server.on('error', async (error: NodeJS.ErrnoException) => {
     if (error.code === 'EADDRINUSE') {
@@ -101,14 +119,6 @@ async function main() {
     }
   });
 
-  let stopping = false;
-  async function stop() {
-    if (stopping) return;
-    stopping = true;
-    server.close();
-    await definitions.close();
-    server.closeAllConnections();
-  }
   process.on('SIGINT', () => void stop());
   process.on('SIGTERM', () => void stop());
 }
