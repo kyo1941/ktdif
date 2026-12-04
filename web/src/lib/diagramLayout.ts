@@ -38,8 +38,9 @@ export function layoutClassDiagram(diagram: ClassDiagram): ClassDiagramLayout {
   const ranks = new Map<string, number>();
   for (const n of diagram.nodes) ranks.set(n.id, 0);
 
-  // Place supertypes above subtypes (extends/implements edges go child -> parent).
+  // Place supertypes above subtypes (extends/implements go child -> parent; nested goes parent -> child).
   const hierarchyEdges = diagram.edges.filter(e => e.kind === 'extends' || e.kind === 'implements');
+  const nestedEdges = diagram.edges.filter(e => e.kind === 'nested');
   const dependsEdges = diagram.edges.filter(e => e.kind === 'depends');
 
   for (let iter = 0; iter < diagram.nodes.length; iter++) {
@@ -52,13 +53,25 @@ export function layoutClassDiagram(diagram: ClassDiagram): ClassDiagramLayout {
         changed = true;
       }
     }
+    for (const edge of nestedEdges) {
+      const parentRank = ranks.get(edge.from) ?? 0;
+      const childRank = ranks.get(edge.to) ?? 0;
+      if (childRank <= parentRank) {
+        ranks.set(edge.to, parentRank + 1);
+        changed = true;
+      }
+    }
     if (!changed) break;
   }
 
-  // Push dependency targets slightly below nodes that don't already participate in inheritance,
+  // Push dependency targets slightly below nodes that don't already participate in inheritance/nesting,
   // avoiding cycles via a bounded pass.
   const hasHierarchy = new Set<string>();
   for (const e of hierarchyEdges) {
+    hasHierarchy.add(e.from);
+    hasHierarchy.add(e.to);
+  }
+  for (const e of nestedEdges) {
     hasHierarchy.add(e.from);
     hasHierarchy.add(e.to);
   }

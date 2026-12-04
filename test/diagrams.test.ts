@@ -11,6 +11,7 @@ import { isEditableTarget, resolveDiagramZoomAction } from '../web/src/lib/diagr
 
 test('detectStereotype and extractDependencyTypeRefs parse Kotlin class metadata deterministically', () => {
   assert.equal(detectStereotype('sealed interface UiState', 11), 'sealed interface');
+  assert.equal(detectStereotype('fun interface Factory {', 11), 'fun interface');
   assert.equal(detectStereotype('data class ShoppingItem(val id: String)', 5), 'data class');
   assert.equal(detectStereotype('enum class UnitKind', 5), 'enum');
   assert.equal(detectStereotype('object EmptyRepo', 5), 'object');
@@ -141,6 +142,167 @@ test('diagram builds class diagram from LSP primitives, caches it, and lays out 
     const cachedClass = await app.diagram('/repo', { kind: 'class', side: 'after', revision: rev, files });
     assert.equal(docSymbolCalls, callsBeforeCache);
     assert.deepEqual(cachedClass, classResult);
+  } finally {
+    await rm(worktree, { recursive: true, force: true });
+  }
+});
+
+test('class diagram omits Companion cards, skips primary constructor methods, hides unchanged nested types, and links changed nested types', async () => {
+  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-diagram-nested-'));
+  const rev = '5'.repeat(40);
+  const prevRev = '6'.repeat(40);
+  try {
+    await mkdir(join(worktree, 'src'));
+    await writeFile(join(worktree, 'src/AppGraph.kt'), [
+      'package demo.app',
+      '',
+      'interface AppGraph {',
+      '  fun interface Factory {',
+      '    fun create(): AppGraph',
+      '  }',
+      '  fun provideViewModel(): ShoppingViewModel',
+      '}',
+      '',
+    ].join('\n'));
+    await writeFile(join(worktree, 'src/ViewModel.kt'), [
+      'package demo.shop',
+      '',
+      'class ShoppingViewModel(',
+      '  private val flag: Boolean,',
+      ') {',
+      '  fun retry() {}',
+      '  private companion object {',
+      '    const val TIMEOUT = 5_000L',
+      '  }',
+      '}',
+      '',
+    ].join('\n'));
+
+    // Mock repository diff: only line 7 (provideViewModel) changed in AppGraph.kt, while Factory (lines 4-6) was untouched.
+    const mockRepo = {
+      ...repository,
+      async diff(_root: string, _a: string, _ap: string, _b: string, bp: string) {
+        if (bp === 'src/AppGraph.kt') {
+          return '@@ -7,1 +7,1 @@\n-  fun provideOld(): Unit\n+  fun provideViewModel(): ShoppingViewModel\n';
+        }
+        return '@@ -6,1 +6,1 @@\n-  fun old() {}\n+  fun retry() {}\n';
+      },
+    };
+
+    const app = review(mockRepo, {
+      worktreeRoot: (_root, revision) => (revision === rev ? worktree : null),
+      status: (_root, revisions) => revisions.map(revision => ({ revision, status: 'ready' })),
+      async find() { return []; },
+      async documentSymbols(_root, source) {
+        if (source.path === 'src/AppGraph.kt') {
+          return [{
+            name: 'AppGraph',
+            kind: 11,
+            range: { start: { line: 2, character: 0 }, end: { line: 7, character: 1 } },
+            selectionRange: { start: { line: 2, character: 10 }, end: { line: 2, character: 18 } },
+            children: [
+              {
+                name: 'Factory',
+                kind: 11,
+                range: { start: { line: 3, character: 2 }, end: { line: 5, character: 3 } },
+                selectionRange: { start: { line: 3, character: 16 }, end: { line: 3, character: 23 } },
+                children: [{
+                  name: 'create',
+                  kind: 6,
+                  range: { start: { line: 4, character: 4 }, end: { line: 4, character: 26 } },
+                  selectionRange: { start: { line: 4, character: 8 }, end: { line: 4, character: 14 } },
+                  children: [],
+                }],
+              },
+              {
+                name: 'provideViewModel',
+                kind: 6,
+                range: { start: { line: 6, character: 2 }, end: { line: 6, character: 43 } },
+                selectionRange: { start: { line: 6, character: 6 }, end: { line: 6, character: 22 } },
+                children: [],
+              },
+            ],
+          }];
+        }
+        if (source.path === 'src/ViewModel.kt') {
+          return [{
+            name: 'ShoppingViewModel',
+            kind: 5,
+            range: { start: { line: 2, character: 0 }, end: { line: 9, character: 1 } },
+            selectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 23 } },
+            children: [
+              {
+                // Primary constructor reported on the class header line.
+                name: 'ShoppingViewModel',
+                kind: 9,
+                range: { start: { line: 2, character: 0 }, end: { line: 4, character: 1 } },
+                selectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 23 } },
+                children: [],
+              },
+              {
+                name: 'retry',
+                kind: 6,
+                range: { start: { line: 5, character: 2 }, end: { line: 5, character: 16 } },
+                selectionRange: { start: { line: 5, character: 6 }, end: { line: 5, character: 11 } },
+                children: [],
+              },
+              {
+                name: 'Companion',
+                kind: 19,
+                range: { start: { line: 6, character: 2 }, end: { line: 8, character: 3 } },
+                selectionRange: { start: { line: 6, character: 10 }, end: { line: 6, character: 26 } },
+                children: [{
+                  name: 'TIMEOUT',
+                  kind: 14,
+                  range: { start: { line: 7, character: 4 }, end: { line: 7, character: 30 } },
+                  selectionRange: { start: { line: 7, character: 14 }, end: { line: 7, character: 21 } },
+                  children: [],
+                }],
+              },
+            ],
+          }];
+        }
+        return [];
+      },
+      async typeHierarchyGraph() {
+        return { item: null, supertypes: [], subtypes: [] };
+      },
+    });
+
+    // Modified file where nested Factory was untouched: Companion and Factory must NOT appear as standalone cards.
+    const modifiedResult = await app.diagram('/repo', {
+      kind: 'class',
+      side: 'after',
+      revision: rev,
+      otherRevision: prevRev,
+      files: [
+        { before: 'src/AppGraph.kt', after: 'src/AppGraph.kt', status: 'M' },
+        { before: 'src/ViewModel.kt', after: 'src/ViewModel.kt', status: 'M' },
+      ],
+    });
+    assert.deepEqual(modifiedResult.nodes.map(n => n.name).sort(), ['AppGraph', 'ShoppingViewModel']);
+    const vmNode = modifiedResult.nodes.find(n => n.name === 'ShoppingViewModel')!;
+    assert.deepEqual(vmNode.methods.map(m => m.name), ['retry']);
+
+    // Newly added AppGraph.kt: nested Factory IS added, so it appears as AppGraph.Factory linked by a `nested` edge.
+    const addedResult = await app.diagram('/repo', {
+      kind: 'class',
+      side: 'after',
+      revision: rev,
+      files: [{ before: null, after: 'src/AppGraph.kt', status: 'A' }],
+    });
+    assert.deepEqual(addedResult.nodes.map(n => n.name).sort(), ['AppGraph', 'AppGraph.Factory']);
+    const factoryNode = addedResult.nodes.find(n => n.name === 'AppGraph.Factory')!;
+    assert.equal(factoryNode.stereotype, 'fun interface');
+    assert.equal(addedResult.edges.length, 1);
+    assert.equal(addedResult.edges[0].kind, 'nested');
+    assert.equal(addedResult.edges[0].from, addedResult.nodes.find(n => n.name === 'AppGraph')!.id);
+    assert.equal(addedResult.edges[0].to, factoryNode.id);
+
+    const layout = layoutClassDiagram(addedResult);
+    const graphBox = layout.nodes.find(n => n.node.name === 'AppGraph')!;
+    const factoryBox = layout.nodes.find(n => n.node.name === 'AppGraph.Factory')!;
+    assert.ok(graphBox.y < factoryBox.y, 'Enclosing type should be placed above its nested type');
   } finally {
     await rm(worktree, { recursive: true, force: true });
   }

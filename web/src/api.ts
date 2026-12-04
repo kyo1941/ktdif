@@ -159,6 +159,7 @@ export type ClassStereotype =
   | 'abstract class'
   | 'enum'
   | 'interface'
+  | 'fun interface'
   | 'sealed interface'
   | 'object'
   | 'file';
@@ -180,7 +181,7 @@ export interface ClassDiagramEdge {
   id: string;
   from: string;
   to: string;
-  kind: 'extends' | 'implements' | 'depends';
+  kind: 'extends' | 'implements' | 'nested' | 'depends';
   label?: string;
 }
 

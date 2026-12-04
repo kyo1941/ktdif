@@ -3970,6 +3970,10 @@ dialog::backdrop {
   stroke-dasharray: 5 3;
 }
 
+.diagram-edge.kind-nested path {
+  stroke: var(--text-muted);
+}
+
 .diagram-edge.kind-depends path {
   stroke: var(--text-muted);
   stroke-dasharray: 2.5 3.5;

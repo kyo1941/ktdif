@@ -86,6 +86,10 @@ function ClassDiagramSvg({
         <marker id="kt-arrow-implements" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto">
           <path d="M 1 1 L 11 6 L 1 11 Z" className="diagram-marker-hollow" />
         </marker>
+        <marker id="kt-marker-nested" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="10" markerHeight="10" orient="auto">
+          <circle cx="6" cy="6" r="4.5" className="diagram-marker-hollow" />
+          <path d="M 6 3.5 L 6 8.5 M 3.5 6 L 8.5 6" className="diagram-marker-open" />
+        </marker>
         <marker id="kt-arrow-depends" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
           <path d="M 1 1.5 L 9 5 L 1 8.5" className="diagram-marker-open" />
         </marker>
@@ -99,13 +103,16 @@ function ClassDiagramSvg({
             ? 'url(#kt-arrow-extends)'
             : edge.kind === 'implements'
               ? 'url(#kt-arrow-implements)'
-              : 'url(#kt-arrow-depends)';
+              : edge.kind === 'nested'
+                ? undefined
+                : 'url(#kt-arrow-depends)';
+          const markerStart = edge.kind === 'nested' ? 'url(#kt-marker-nested)' : undefined;
           return (
             <g
               key={edge.id}
               className={`diagram-edge kind-${edge.kind}${highlighted ? ' highlighted' : ''}${dimmed ? ' dimmed' : ''}`}
             >
-              <path d={path} fill="none" markerEnd={markerEnd} />
+              <path d={path} fill="none" markerStart={markerStart} markerEnd={markerEnd} />
               {edge.label && (
                 <text x={labelX} y={labelY} textAnchor="middle" className="diagram-edge-label">
                   {truncateSvgText(edge.label, 18)}

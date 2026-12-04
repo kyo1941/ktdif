@@ -34,6 +34,7 @@ export type ClassStereotype =
   | 'abstract class'
   | 'enum'
   | 'interface'
+  | 'fun interface'
   | 'sealed interface'
   | 'object'
   | 'file';
@@ -55,7 +56,7 @@ export type ClassDiagramEdge = {
   id: string;
   from: string;
   to: string;
-  kind: 'extends' | 'implements' | 'depends';
+  kind: 'extends' | 'implements' | 'nested' | 'depends';
   label?: string;
 };
 
@@ -127,6 +128,7 @@ function parsePackageName(lines: ReadonlyArray<string>): string {
 export function detectStereotype(lineText: string, kind: number): ClassStereotype {
   const trimmed = lineText.trim();
   if (/\bsealed\s+interface\b/.test(trimmed)) return 'sealed interface';
+  if (/\bfun\s+interface\b/.test(trimmed)) return 'fun interface';
   if (/\bsealed\s+class\b/.test(trimmed)) return 'sealed class';
   if (/\bdata\s+class\b/.test(trimmed)) return 'data class';
   if (/\benum\s+class\b/.test(trimmed)) return 'enum';
@@ -287,13 +289,76 @@ function fallbackSymbolsFromSource(lines: ReadonlyArray<string>): LspDocumentSym
   return topLevel;
 }
 
-function collectTypeSymbols(symbols: ReadonlyArray<LspDocumentSymbol>, out: LspDocumentSymbol[] = []): LspDocumentSymbol[] {
+function isCompanionSymbol(sym: LspDocumentSymbol, lines: ReadonlyArray<string>, hasEnclosing: boolean): boolean {
+  if (!hasEnclosing) return false;
+  const declLine = lines[sym.selectionRange.start.line] ?? '';
+  if (/\bcompanion\s+object\b/.test(declLine)) return true;
+  return sym.kind === SYMBOL_OBJECT && sym.name === 'Companion';
+}
+
+function findEnclosingTypeChain(lines: ReadonlyArray<string>, lineIdx: number): string[] {
+  const classDecl = /\b(?:(?:data|sealed|abstract|enum|inner|open|value|fun)\s+)*(?:class|interface|object)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u;
+  const ancestors: string[] = [];
+  let braceBalance = 0;
+  for (let row = Math.min(lineIdx, lines.length) - 1; row >= 0; row--) {
+    const raw = lines[row];
+    const commentIdx = raw.indexOf('//');
+    const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
+    for (let i = code.length - 1; i >= 0; i--) {
+      if (code[i] === '}') braceBalance++;
+      else if (code[i] === '{') braceBalance--;
+    }
+    if (braceBalance < 0) {
+      if (!/\bcompanion\s+object\b/.test(code)) {
+        const m = classDecl.exec(code);
+        if (m) ancestors.unshift(m[1]);
+      }
+      braceBalance = 0;
+    }
+  }
+  return ancestors;
+}
+
+type CollectedTypeSymbol = {
+  symbol: LspDocumentSymbol;
+  enclosingName: string | null;
+  enclosingId: string | null;
+  companionChildren: LspDocumentSymbol[];
+};
+
+function collectTypeSymbols(
+  symbols: ReadonlyArray<LspDocumentSymbol>,
+  lines: ReadonlyArray<string>,
+  path: string,
+  enclosingName: string | null = null,
+  enclosingId: string | null = null,
+  out: CollectedTypeSymbol[] = [],
+): CollectedTypeSymbol[] {
   for (const sym of symbols) {
     if (TYPE_KINDS.has(sym.kind)) {
-      out.push(sym);
-    }
-    if (sym.children.length) {
-      collectTypeSymbols(sym.children, out);
+      if (isCompanionSymbol(sym, lines, enclosingName !== null)) {
+        // Companion objects are folded into their enclosing type rather than shown as standalone cards.
+        continue;
+      }
+      const companionChildren: LspDocumentSymbol[] = [];
+      for (const child of sym.children) {
+        if (TYPE_KINDS.has(child.kind) && isCompanionSymbol(child, lines, true)) {
+          companionChildren.push(...child.children);
+        }
+      }
+      const symId = `${path}:${sym.selectionRange.start.line}`;
+      const qualifiedName = enclosingName ? `${enclosingName}.${sym.name}` : sym.name;
+      out.push({
+        symbol: sym,
+        enclosingName,
+        enclosingId,
+        companionChildren,
+      });
+      if (sym.children.length) {
+        collectTypeSymbols(sym.children, lines, path, qualifiedName, symId, out);
+      }
+    } else if (sym.children.length) {
+      collectTypeSymbols(sym.children, lines, path, enclosingName, enclosingId, out);
     }
   }
   return out;
@@ -369,18 +434,26 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
 
   const makeTypeId = (path: string, line: number) => `${path}:${line}`;
 
-  const registerNode = (node: ClassDiagramNode) => {
+  const registerNode = (node: ClassDiagramNode, shortName?: string) => {
     nodesById.set(node.id, node);
     nodeIdByPathAndLine.set(`${node.path}:${node.line}`, node.id);
     if (!nodeIdByName.has(node.name)) nodeIdByName.set(node.name, node.id);
+    if (shortName && !nodeIdByName.has(shortName)) nodeIdByName.set(shortName, node.id);
   };
 
   const addEdge = (from: string, to: string, kind: ClassDiagramEdge['kind'], label?: string) => {
     if (from === to) return;
     if (!nodesById.has(from) || !nodesById.has(to)) return;
-    // Prefer extends/implements over a redundant depends edge between the same pair.
-    if (kind === 'depends') {
-      if (edgesById.has(`${from}->${to}:extends`) || edgesById.has(`${from}->${to}:implements`)) return;
+    // Prefer extends/implements over redundant nested/depends edges between the same pair.
+    if (kind === 'depends' || kind === 'nested') {
+      if (
+        edgesById.has(`${from}->${to}:extends`) ||
+        edgesById.has(`${from}->${to}:implements`) ||
+        edgesById.has(`${to}->${from}:extends`) ||
+        edgesById.has(`${to}->${from}:implements`)
+      ) {
+        return;
+      }
     }
     const id = `${from}->${to}:${kind}`;
     if (!edgesById.has(id)) {
@@ -393,6 +466,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
     symbol: LspDocumentSymbol;
     text: string;
     lines: string[];
+    enclosingId: string | null;
   };
   const diffTypes: DiffTypeMeta[] = [];
 
@@ -414,8 +488,9 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
       symbols = fallbackSymbolsFromSource(lines);
     }
 
-    const typeSymbols = collectTypeSymbols(symbols);
-    for (const sym of typeSymbols) {
+    const typeSymbols = collectTypeSymbols(symbols, lines, validPath);
+    for (const collected of typeSymbols) {
+      const { symbol: sym, enclosingName, enclosingId, companionChildren } = collected;
       if (nodesById.size >= MAX_NODES) {
         truncated = true;
         break;
@@ -434,40 +509,60 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
         nodeStatus = 'context';
       }
 
+      // Skip unchanged nested types (e.g. untouched `AppGraph.Factory`) so they don't float
+      // as unrelated cards; hierarchy/dependency resolution still pulls them in when relevant.
+      if (enclosingName !== null && nodeStatus === 'context') {
+        continue;
+      }
+
       const properties: ClassDiagramMember[] = [];
       const methods: ClassDiagramMember[] = [];
-      for (const child of sym.children) {
+      const pushMember = (child: LspDocumentSymbol, fromCompanion: boolean) => {
         const cLine = child.selectionRange.start.line;
         const cChar = child.selectionRange.start.character;
+        const memberLine = lines[cLine] ?? '';
         const memberChanged = fileStatus === 'added' || fileStatus === 'deleted' || rangeIntersectsLines(child.range, changedLines);
+        // Only surface companion object members when they were actually changed in the diff.
+        if (fromCompanion && !memberChanged) return;
         if (PROPERTY_KINDS.has(child.kind)) {
           properties.push({
             kind: 'property',
             name: child.name,
-            signature: cleanMemberSignature(lines[cLine] ?? child.name, child.name),
+            signature: cleanMemberSignature(memberLine || child.name, child.name),
             line: cLine,
             character: cChar,
             changed: memberChanged,
           });
         } else if (FUNCTION_KINDS.has(child.kind)) {
+          // Skip primary constructors reported on the class/data class header line.
+          if (
+            child.kind === SYMBOL_CONSTRUCTOR &&
+            (cLine === lineIdx || (/\b(?:class|interface|object)\b/.test(memberLine) && !/\bconstructor\b/.test(memberLine)))
+          ) {
+            return;
+          }
           methods.push({
             kind: 'method',
             name: cleanMethodName(child.name),
-            signature: cleanMemberSignature(lines[cLine] ?? child.name, child.name),
+            signature: cleanMemberSignature(memberLine || child.name, child.name),
             line: cLine,
             character: cChar,
             changed: memberChanged,
           });
         }
-      }
+      };
+
+      for (const child of sym.children) pushMember(child, false);
+      for (const child of companionChildren) pushMember(child, true);
 
       // Prioritize changed members, then keep concise limits for readability.
       const sortMembers = (list: ClassDiagramMember[], cap: number) =>
         [...list].sort((a, b) => Number(Boolean(b.changed)) - Number(Boolean(a.changed)) || a.line - b.line).slice(0, cap);
 
+      const displayName = enclosingName ? `${enclosingName}.${sym.name}` : sym.name;
       const node: ClassDiagramNode = {
         id: makeTypeId(validPath, lineIdx),
-        name: sym.name,
+        name: displayName,
         stereotype,
         packageName,
         path: validPath,
@@ -477,8 +572,8 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
         properties: sortMembers(properties, 7),
         methods: sortMembers(methods, 9),
       };
-      registerNode(node);
-      diffTypes.push({ node, symbol: sym, text, lines });
+      registerNode(node, enclosingName ? undefined : sym.name);
+      diffTypes.push({ node, symbol: sym, text, lines, enclosingId });
     }
   }
 
@@ -491,12 +586,17 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
     }
     const { lines } = await ctx.readFile(ctx.root, item.revision, item.path).catch(() => ({ text: null, lines: null }));
     const declLine = lines?.[item.line] ?? '';
+    if (/\bcompanion\s+object\b/.test(declLine)) return null;
     const stereotype = detectStereotype(declLine, item.kind);
     const packageName = lines ? parsePackageName(lines) : (item.detail ?? '');
+    const enclosingChain = lines ? findEnclosingTypeChain(lines, item.line) : [];
+    const displayName = enclosingChain.length && !item.name.includes('.')
+      ? `${enclosingChain.join('.')}.${item.name}`
+      : item.name;
     const id = makeTypeId(item.path, item.line);
     registerNode({
       id,
-      name: item.name,
+      name: displayName,
       stereotype,
       packageName,
       path: item.path,
@@ -505,7 +605,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
       status: 'context',
       properties: [],
       methods: [],
-    });
+    }, enclosingChain.length ? undefined : item.name);
     return id;
   };
 
@@ -526,7 +626,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
         const supId = await ensureContextTypeNode(sup);
         if (!supId) continue;
         const supNode = nodesById.get(supId);
-        const edgeKind = supNode && (supNode.stereotype === 'interface' || supNode.stereotype === 'sealed interface')
+        const edgeKind = supNode && (supNode.stereotype === 'interface' || supNode.stereotype === 'sealed interface' || supNode.stereotype === 'fun interface')
           ? 'implements'
           : 'extends';
         addEdge(meta.node.id, supId, edgeKind);
@@ -534,11 +634,18 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
       for (const sub of graph.subtypes.slice(0, 6)) {
         const subId = await ensureContextTypeNode(sub);
         if (!subId) continue;
-        const edgeKind = meta.node.stereotype === 'interface' || meta.node.stereotype === 'sealed interface'
+        const edgeKind = meta.node.stereotype === 'interface' || meta.node.stereotype === 'sealed interface' || meta.node.stereotype === 'fun interface'
           ? 'implements'
           : 'extends';
         addEdge(subId, meta.node.id, edgeKind);
       }
+    }
+  }
+
+  // Link nested diff types to their enclosing type when they aren't already linked by inheritance.
+  for (const meta of diffTypes) {
+    if (meta.enclosingId && nodesById.has(meta.enclosingId)) {
+      addEdge(meta.enclosingId, meta.node.id, 'nested');
     }
   }
 
