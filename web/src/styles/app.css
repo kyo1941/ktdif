@@ -3918,11 +3918,17 @@ dialog::backdrop {
 }
 
 .diagram-class-node {
-  cursor: grab;
+  cursor: pointer;
   transition: opacity 140ms ease;
 }
 
-.diagram-class-node.dragging {
+.diagram-canvas.mod-drag-ready .diagram-class-node,
+.diagram-canvas.mod-drag-ready .diagram-member {
+  cursor: grab;
+}
+
+.diagram-class-node.dragging,
+.diagram-class-node.dragging .diagram-member {
   cursor: grabbing;
 }
 

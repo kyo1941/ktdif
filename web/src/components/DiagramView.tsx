@@ -337,6 +337,7 @@ export function DiagramView({
   const [viewport, setViewport] = useState({ scale: 1, x: 0, y: 0 });
   const [draggingCanvas, setDraggingCanvas] = useState(false);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [modPressed, setModPressed] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [showDepends, setShowDepends] = useState(true);
   const [nodeOffsets, setNodeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
@@ -500,17 +501,28 @@ export function DiagramView({
         nodeDragRef.current = null;
       }
     };
+    const syncMod = (event: KeyboardEvent) => {
+      setModPressed(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
+    };
+    const clearMod = () => {
+      setModPressed(false);
+      onWindowPointerUp();
+    };
     window.addEventListener('pointerup', onWindowPointerUp);
-    window.addEventListener('blur', onWindowPointerUp);
+    window.addEventListener('keydown', syncMod);
+    window.addEventListener('keyup', syncMod);
+    window.addEventListener('blur', clearMod);
     return () => {
       window.removeEventListener('pointerup', onWindowPointerUp);
-      window.removeEventListener('blur', onWindowPointerUp);
+      window.removeEventListener('keydown', syncMod);
+      window.removeEventListener('keyup', syncMod);
+      window.removeEventListener('blur', clearMod);
     };
-  }, []);
+  }, [isMac]);
 
   const handleNodePointerDown = useCallback((nodeId: string, event: ReactPointerEvent<SVGGElement>) => {
-    // Ignore right-click and macOS Control+click so contextmenu reaches the SVG element cleanly.
-    if (event.button !== 0 || event.ctrlKey) return;
+    const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (event.button !== 0 || !mod) return;
     event.stopPropagation();
     const existing = nodeOffsets[nodeId] ?? { dx: 0, dy: 0 };
     nodeDragRef.current = {
@@ -521,8 +533,8 @@ export function DiagramView({
       baseDy: existing.dy,
       moved: false,
     };
-    // Defer setPointerCapture until actual movement (>= 4px) so normal clicks still fire on the card/member.
-  }, [nodeOffsets]);
+    // Defer setPointerCapture until actual movement (>= 4px) so Cmd+click without drag doesn't hijack events.
+  }, [isMac, nodeOffsets]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.ctrlKey) return;
@@ -715,7 +727,7 @@ export function DiagramView({
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">左クリック: コード · 右クリック: 差分へ移動 · ;/−/0/F: ズーム</span>
+          <span className="diagram-hint">{`左クリック: コード · 右クリック: 差分 · ${modLabel}ドラッグ: カード移動 · ;/−/0/F: ズーム`}</span>
           {hasCustomOffsets && (
             <button
               type="button"
@@ -768,7 +780,7 @@ export function DiagramView({
 
       <div
         ref={viewportRef}
-        className={`diagram-canvas${draggingCanvas || draggingNodeId ? ' dragging' : ''}`}
+        className={`diagram-canvas${draggingCanvas || draggingNodeId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
