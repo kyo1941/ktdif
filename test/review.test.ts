@@ -553,3 +553,49 @@ test('hover on declaration prefetches references, click joins in-flight prefetch
     await rm(worktree, { recursive: true, force: true });
   }
 });
+
+test('definition jump automatically prefetches references of the target declaration', async () => {
+  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-def-prefetch-'));
+  const rev = '3'.repeat(40);
+  try {
+    await mkdir(join(worktree, 'src'));
+    await writeFile(join(worktree, 'src/Service.kt'), 'package demo\n\nfun greet() = "hi"\n');
+    await writeFile(join(worktree, 'src/Caller.kt'), 'package demo\n\nfun run() = greet()\n');
+
+    let refsCalls = 0;
+    const fakeRepo = {
+      ...repository,
+      async blob() {
+        throw new Error('worktree should serve files');
+      },
+    };
+    const app = review(fakeRepo, {
+      worktreeRoot: (_root, revision) => (revision === rev ? worktree : null),
+      status: (_root, revisions) => revisions.map(revision => ({ revision, status: 'ready' })),
+      async find(_root, source) {
+        if (source.path === 'src/Caller.kt') {
+          return [{ revision: rev, path: 'src/Service.kt', line: 2, character: 4 }];
+        }
+        return [{ revision: rev, path: 'src/Service.kt', line: 2, character: 4 }];
+      },
+      async references() {
+        refsCalls++;
+        return [{ revision: rev, path: 'src/Caller.kt', line: 2, character: 12 }];
+      },
+    });
+
+    // Jumping from usage to definition immediately triggers background reference prefetch for Service.kt:2:4.
+    const defResult = await app.navigate('/repo', { revision: rev, path: 'src/Caller.kt' }, { line: 2, character: 12 }, 'auto');
+    assert.equal(defResult.kind, 'definition');
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(refsCalls, 1);
+
+    // Subsequent click on the target declaration in the inspector hits the cache without calling LSP again.
+    const refResult = await app.navigate('/repo', { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
+    assert.equal(refResult.kind, 'references');
+    assert.equal(refResult.targets.length, 1);
+    assert.equal(refsCalls, 1);
+  } finally {
+    await rm(worktree, { recursive: true, force: true });
+  }
+});

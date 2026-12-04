@@ -167,12 +167,12 @@ type PrefetchItem = {
   revision: string;
   path: string;
   position: Position;
-  priority: 'hover' | 'batch';
+  aliasPositions?: Position[];
+  priority: 'hover' | 'definition' | 'batch';
 };
 
 type InFlightPrefetch = {
-  autoKey: string;
-  refsKey: string;
+  keys: Set<string>;
   item: PrefetchItem;
   controller: AbortController;
   promise: Promise<{ kind: NavigationKind; targets: ResolvedTarget[] } | null>;
@@ -235,13 +235,22 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return states[0]?.status === 'ready';
   }
 
+  function collectPrefetchKeys(item: PrefetchItem): Set<string> {
+    const keys = new Set<string>();
+    const positions = [item.position, ...(item.aliasPositions ?? [])];
+    for (const pos of positions) {
+      keys.add(makeNavKey(item.root, item.revision, item.path, pos, 'auto'));
+      keys.add(makeNavKey(item.root, item.revision, item.path, pos, 'references'));
+    }
+    return keys;
+  }
+
   async function runNextPrefetch() {
     if (inFlightPrefetch || !definitions.references) return;
     while (prefetchQueue.length) {
       const item = prefetchQueue.shift()!;
-      const autoKey = makeNavKey(item.root, item.revision, item.path, item.position, 'auto');
-      const refsKey = makeNavKey(item.root, item.revision, item.path, item.position, 'references');
-      if (navCache.has(autoKey) && navCache.has(refsKey)) continue;
+      const keys = collectPrefetchKeys(item);
+      if ([...keys].every(key => navCache.has(key))) continue;
       if (!isRevisionReady(item.root, item.revision)) continue;
 
       const controller = new AbortController();
@@ -259,8 +268,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
           const refs = sortTargets(await verifyTargets(item.root, item.revision, filtered, true));
           if (controller.signal.aborted) return null;
           const entry = { kind: 'references' as const, targets: refs };
-          navCacheSet(autoKey, entry);
-          navCacheSet(refsKey, entry);
+          for (const key of keys) navCacheSet(key, entry);
           if (trace) {
             const ms = Math.round(performance.now() - t0);
             console.log(
@@ -274,7 +282,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
         }
       })();
 
-      const active: InFlightPrefetch = { autoKey, refsKey, item, controller, promise };
+      const active: InFlightPrefetch = { keys, item, controller, promise };
       inFlightPrefetch = active;
       await promise;
       if (inFlightPrefetch === active) {
@@ -287,26 +295,62 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     }
   }
 
-  function enqueueHoverPrefetch(root: string, source: Revision, position: Position) {
+  function enqueuePriorityPrefetch(
+    root: string,
+    source: Revision,
+    position: Position,
+    priority: 'hover' | 'definition',
+    aliasPositions?: Position[],
+  ) {
     if (!definitions.references || !isRevisionReady(root, source.revision)) return;
-    const autoKey = makeNavKey(root, source.revision, source.path, position, 'auto');
-    if (navCache.has(autoKey)) return;
-    if (inFlightPrefetch && (inFlightPrefetch.autoKey === autoKey || inFlightPrefetch.refsKey === autoKey)) return;
-    if (inFlightPrefetch?.item.priority === 'batch') {
-      cancelInFlightPrefetch(true);
-    }
-    prefetchQueue = prefetchQueue.filter(
-      q => makeNavKey(q.root, q.revision, q.path, q.position, 'auto') !== autoKey,
-    );
-    prefetchQueue.unshift({
+    const item: PrefetchItem = {
       root,
       revision: source.revision,
       path: source.path,
       position,
-      priority: 'hover',
+      aliasPositions,
+      priority,
+    };
+    const keys = collectPrefetchKeys(item);
+    if ([...keys].every(key => navCache.has(key))) return;
+    if (inFlightPrefetch && [...keys].some(key => inFlightPrefetch!.keys.has(key))) return;
+    if (inFlightPrefetch?.item.priority === 'batch') {
+      cancelInFlightPrefetch(true);
+    }
+    prefetchQueue = prefetchQueue.filter(q => {
+      const qKey = makeNavKey(q.root, q.revision, q.path, q.position, 'auto');
+      return !keys.has(qKey);
     });
+    prefetchQueue.unshift(item);
     clearPrefetchTimer();
     void runNextPrefetch();
+  }
+
+  async function prefetchDefinitionTarget(root: string, target: ResolvedTarget) {
+    if (!definitions.references || !isRevisionReady(root, target.revision)) return;
+    if (!target.path.endsWith('.kt') && !target.path.endsWith('.kts')) return;
+    let position: Position = { line: target.line, character: target.character };
+    const aliases: Position[] = [];
+    try {
+      const { lines } = await readRevisionFile(root, target.revision, target.path);
+      const lineText = lines?.[target.line];
+      if (lineText && !looksLikeKotlinDeclaration(lineText, target.character)) {
+        const decl = extractKotlinDeclarations([lineText], undefined, 1)[0];
+        if (decl && decl.character !== target.character) {
+          aliases.push(position);
+          position = { line: target.line, character: decl.character };
+        }
+      }
+    } catch {
+      // Keep original target position if file lookup fails.
+    }
+    enqueuePriorityPrefetch(
+      root,
+      { revision: target.revision, path: target.path },
+      position,
+      'definition',
+      aliases.length ? aliases : undefined,
+    );
   }
 
   async function prefetch(
@@ -387,12 +431,12 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
 
     if (gen !== prefetchGeneration || !candidates.length) return { queued: 0 };
 
-    // Replace older batch items while preserving any high-priority hover prefetch.
-    const hoverItems = prefetchQueue.filter(item => item.priority === 'hover');
+    // Replace older batch items while preserving any high-priority hover/definition prefetch.
+    const priorityItems = prefetchQueue.filter(item => item.priority !== 'batch');
     if (inFlightPrefetch && inFlightPrefetch.item.priority === 'batch' && inFlightPrefetch.item.revision !== validRev) {
       cancelInFlightPrefetch(false);
     }
-    prefetchQueue = [...hoverItems, ...candidates];
+    prefetchQueue = [...priorityItems, ...candidates];
     scheduleNextPrefetch(150);
     return { queued: candidates.length };
   }
@@ -744,6 +788,9 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       navCache.delete(navKey);
       navCache.set(navKey, cachedNav);
       const finalResult = await finalizeNavigation(root, cachedNav);
+      if (finalResult.kind === 'definition' && finalResult.targets.length === 1) {
+        void prefetchDefinitionTarget(root, finalResult.targets[0]);
+      }
       if (trace) {
         const total = Math.round(performance.now() - t0);
         console.log(
@@ -756,7 +803,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
 
     // If a background prefetch is already querying this exact symbol, join it instead of
     // duplicating work; otherwise cancel any other prefetch so user navigation runs immediately.
-    if (inFlightPrefetch && (inFlightPrefetch.autoKey === navKey || inFlightPrefetch.refsKey === navKey)) {
+    if (inFlightPrefetch && inFlightPrefetch.keys.has(navKey)) {
       const joined = await inFlightPrefetch.promise;
       if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
       if (joined) {
@@ -780,6 +827,9 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       const finish = async (result: { kind: NavigationKind; targets: ResolvedTarget[] }, cacheable = result.targets.length > 0) => {
         if (cacheable) navCacheSet(navKey, result);
         const finalResult = await finalizeNavigation(root, result);
+        if (finalResult.kind === 'definition' && finalResult.targets.length === 1) {
+          void prefetchDefinitionTarget(root, finalResult.targets[0]);
+        }
         if (trace) {
           const now = performance.now();
           const total = Math.round(now - t0);
@@ -887,13 +937,13 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     if (!definitions.hover) return null;
     const { position, text, lines } = await validateKotlinSource(root, source, input);
     const hoverKey = makeNavKey(root, source.revision, source.path, position, 'auto');
-    if (inFlightPrefetch && inFlightPrefetch.item.priority === 'batch' && inFlightPrefetch.autoKey !== hoverKey) {
+    if (inFlightPrefetch && inFlightPrefetch.item.priority === 'batch' && !inFlightPrefetch.keys.has(hoverKey)) {
       cancelInFlightPrefetch(true);
     }
     try {
       const info = await definitions.hover(root, source, position, text, signal);
       if (info && !signal?.aborted && looksLikeKotlinDeclaration(lines[position.line] ?? '', position.character)) {
-        enqueueHoverPrefetch(root, source, position);
+        enqueuePriorityPrefetch(root, source, position, 'hover');
       }
       return info;
     } finally {
