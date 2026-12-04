@@ -364,6 +364,7 @@ test('warm preloads diff Kotlin files via didOpen and exposes worktreeRoot once 
     await writeFile(join(wt, 'src/Main.kt'), 'fun main() {}\n');
 
     const openedUris: string[] = [];
+    const requests: Array<{ method: string; params: unknown }> = [];
     const factory: SessionFactory = async (_repo, _commit, signal) => ({
       root: wt,
       client: {
@@ -374,7 +375,10 @@ test('warm preloads diff Kotlin files via didOpen and exposes worktreeRoot once 
             openedUris.push(doc.uri);
           }
         },
-        async request() { return null; },
+        async request(method, params) {
+          requests.push({ method, params });
+          return null;
+        },
       },
       opened: new Set(),
       async ready() {},
@@ -389,10 +393,73 @@ test('warm preloads diff Kotlin files via didOpen and exposes worktreeRoot once 
 
       assert.equal(defs.worktreeRoot('/repo', revA), wt);
       assert.deepEqual(openedUris, [pathToFileURL(join(wt, 'src/Main.kt')).href]);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, 'textDocument/hover');
     } finally {
       await defs.close();
     }
   } finally {
     await rm(wt, { recursive: true, force: true });
+  }
+});
+
+test('navigation cancels in-flight hover and propagates caller AbortSignal to LSP client', async () => {
+  let hoverSignal: AbortSignal | undefined;
+  let refsSignal: AbortSignal | undefined;
+  const hoverGate = deferred<unknown>();
+  const refsGate = deferred<unknown>();
+
+  const factory: SessionFactory = async (_repo, _commit, signal) => ({
+    root: '/tmp/fake-cancel',
+    client: {
+      get alive() { return !signal.aborted; },
+      notify() {},
+      request(method, _params, _timeout, reqSignal) {
+        if (method === 'textDocument/hover') {
+          hoverSignal = reqSignal;
+          return hoverGate.promise;
+        }
+        if (method === 'textDocument/references') {
+          refsSignal = reqSignal;
+          return refsGate.promise;
+        }
+        return Promise.resolve([]);
+      },
+    },
+    opened: new Set(),
+    async ready() {},
+    async dispose() {},
+  });
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    defs.warm('/repo', [revA]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    const hoverPromise = defs.hover('/repo', { revision: revA, path: 'src/A.kt' }, { line: 0, character: 0 }, 'fun a() {}');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(hoverSignal?.aborted, false);
+
+    // Starting a user navigation must immediately abort the in-flight hover.
+    const callerAbort = new AbortController();
+    const refsPromise = defs.references(
+      '/repo',
+      { revision: revA, path: 'src/A.kt' },
+      { line: 0, character: 0 },
+      'fun a() {}',
+      callerAbort.signal,
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(hoverSignal?.aborted, true);
+    assert.equal(refsSignal?.aborted, false);
+
+    callerAbort.abort();
+    assert.equal(refsSignal?.aborted, true);
+
+    hoverGate.resolve(null);
+    refsGate.resolve([]);
+    await Promise.all([hoverPromise, refsPromise]);
+  } finally {
+    await defs.close();
   }
 });

@@ -97,12 +97,12 @@ export type HoverInfo = {
 };
 
 export interface DefinitionPort {
-  find(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
-  references?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
-  implementations?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
-  supertypes?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
-  typeDefinition?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
-  hover?(root: string, source: Revision, position: Position, text: string): Promise<HoverInfo | null>;
+  find(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
+  references?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
+  implementations?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
+  supertypes?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
+  typeDefinition?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
+  hover?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null>;
   warm?(root: string, revisions: string[], filesByRevision?: Record<string, string[]>): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
@@ -124,11 +124,22 @@ type CachedFile = {
 
 const MAX_CACHED_FILES = 300;
 const MAX_CACHED_BYTES = 16 * 1024 * 1024;
+const MAX_CACHED_NAV = 200;
 
 export function review(repository: RepositoryPort, definitions: DefinitionPort) {
   const blobCache = new Map<string, CachedFile>();
   const inFlightBlobs = new Map<string, Promise<CachedFile>>();
+  const navCache = new Map<string, { kind: NavigationKind; targets: ResolvedTarget[] }>();
   let cachedBytes = 0;
+
+  function navCacheSet(key: string, value: { kind: NavigationKind; targets: ResolvedTarget[] }) {
+    navCache.delete(key);
+    navCache.set(key, value);
+    if (navCache.size > MAX_CACHED_NAV) {
+      const oldest = navCache.keys().next().value;
+      if (oldest !== undefined) navCache.delete(oldest);
+    }
+  }
 
   function cacheSet(key: string, entry: CachedFile) {
     const existing = blobCache.get(key);
@@ -393,9 +404,15 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     }
   }
 
-  async function resolveSupertypes(root: string, source: Revision, position: Position, text: string): Promise<ResolvedTarget[]> {
+  async function resolveSupertypes(
+    root: string,
+    source: Revision,
+    position: Position,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedTarget[]> {
     if (!definitions.supertypes) return [];
-    const direct = await definitions.supertypes(root, source, position, text);
+    const direct = await definitions.supertypes(root, source, position, text, signal);
     const filteredDirect = direct.filter(target => !isSameSymbolLocation(target, source, position));
     if (filteredDirect.length > 0) {
       return sortTargets(await verifyTargets(root, source.revision, filteredDirect));
@@ -406,7 +423,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     if (!memberName) return [];
     const enclosing = findEnclosingTypePosition(lines, position.line);
     if (!enclosing) return [];
-    const parentTypes = await definitions.supertypes(root, source, enclosing, text);
+    const parentTypes = await definitions.supertypes(root, source, enclosing, text, signal);
     const memberMatches = (await Promise.all(
       parentTypes.map(typeTarget => findMemberInTypeTarget(root, typeTarget, memberName)),
     )).filter((t): t is Target => t !== null);
@@ -414,9 +431,15 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return sortTargets(await verifyTargets(root, source.revision, candidates));
   }
 
-  async function resolveImplementations(root: string, source: Revision, position: Position, text: string): Promise<ResolvedTarget[]> {
+  async function resolveImplementations(
+    root: string,
+    source: Revision,
+    position: Position,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedTarget[]> {
     if (!definitions.implementations) return [];
-    const raw = await definitions.implementations(root, source, position, text);
+    const raw = await definitions.implementations(root, source, position, text, signal);
     const filtered = raw.filter(target => !isSameSymbolLocation(target, source, position));
     return sortTargets(await verifyTargets(root, source.revision, filtered));
   }
@@ -448,6 +471,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     source: Revision,
     input: unknown,
     mode: NavigateMode = 'auto',
+    signal?: AbortSignal,
   ): Promise<NavigationResult> {
     const trace = Boolean(process.env.KTDIF_LSP_TRACE);
     const t0 = trace ? performance.now() : 0;
@@ -455,7 +479,27 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     let tLsp = t0;
     let parallel = false;
 
-    const finish = async (result: { kind: NavigationKind; targets: ResolvedTarget[] }) => {
+    const { position, text, lines } = await validateKotlinSource(root, source, input);
+    tValidated = trace ? performance.now() : 0;
+
+    const navKey = `${root}\0${source.revision}\0${source.path}\0${position.line}:${position.character}\0${mode}`;
+    const cachedNav = navCache.get(navKey);
+    if (cachedNav) {
+      navCache.delete(navKey);
+      navCache.set(navKey, cachedNav);
+      const finalResult = await finalizeNavigation(root, cachedNav);
+      if (trace) {
+        const total = Math.round(performance.now() - t0);
+        console.log(
+          `[ktdif:nav] mode=${mode} kind=${finalResult.kind} total=${total}ms ` +
+          `(cached=true targets=${finalResult.targets.length})`,
+        );
+      }
+      return finalResult;
+    }
+
+    const finish = async (result: { kind: NavigationKind; targets: ResolvedTarget[] }, cacheable = result.targets.length > 0) => {
+      if (cacheable) navCacheSet(navKey, result);
       const finalResult = await finalizeNavigation(root, result);
       if (trace) {
         const now = performance.now();
@@ -473,24 +517,20 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     };
 
     if (mode === 'references') {
-      const { position, text } = await validateKotlinSource(root, source, input);
-      tValidated = trace ? performance.now() : 0;
-      if (!definitions.references) return finish({ kind: 'references', targets: [] });
-      const candidates = await definitions.references(root, source, position, text);
+      if (!definitions.references) return finish({ kind: 'references', targets: [] }, false);
+      const candidates = await definitions.references(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       const filtered = candidates.filter(target => !isSameSymbolLocation(target, source, position));
       const verified = sortTargets(await verifyTargets(root, source.revision, filtered, true));
       return finish({ kind: 'references', targets: verified });
     }
-    const { position, text, lines } = await validateKotlinSource(root, source, input);
-    tValidated = trace ? performance.now() : 0;
     if (mode === 'implementations') {
-      const targets = await resolveImplementations(root, source, position, text);
+      const targets = await resolveImplementations(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       return finish({ kind: 'implementations', targets });
     }
     if (mode === 'supertypes') {
-      const targets = await resolveSupertypes(root, source, position, text);
+      const targets = await resolveSupertypes(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       return finish({ kind: 'supertypes', targets });
     }
@@ -499,29 +539,29 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       const before = line.slice(0, position.character);
       const isOverrideMember = /\boverride\b/.test(before) && !/\babstract\b/.test(before);
       if (isOverrideMember) {
-        const supers = await resolveSupertypes(root, source, position, text);
+        const supers = await resolveSupertypes(root, source, position, text, signal);
         tLsp = trace ? performance.now() : 0;
         if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
-        const impls = await resolveImplementations(root, source, position, text);
+        const impls = await resolveImplementations(root, source, position, text, signal);
         if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
-        return finish({ kind: 'supertypes', targets: [] });
+        return finish({ kind: 'supertypes', targets: [] }, false);
       }
-      const impls = await resolveImplementations(root, source, position, text);
+      const impls = await resolveImplementations(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
-      const supers = await resolveSupertypes(root, source, position, text);
+      const supers = await resolveSupertypes(root, source, position, text, signal);
       if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
-      return finish({ kind: 'implementations', targets: [] });
+      return finish({ kind: 'implementations', targets: [] }, false);
     }
     if (mode === 'typeDefinition') {
-      if (!definitions.typeDefinition) return finish({ kind: 'typeDefinition', targets: [] });
-      const raw = await definitions.typeDefinition(root, source, position, text);
+      if (!definitions.typeDefinition) return finish({ kind: 'typeDefinition', targets: [] }, false);
+      const raw = await definitions.typeDefinition(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       return finish({ kind: 'typeDefinition', targets: sortTargets(await verifyTargets(root, source.revision, raw)) });
     }
 
     if (mode === 'definition') {
-      const rawDefs = await definitions.find(root, source, position, text);
+      const rawDefs = await definitions.find(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       const defs = await verifyTargets(root, source.revision, rawDefs);
       return finish({ kind: 'definition', targets: defs });
@@ -532,33 +572,39 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     const line = lines[position.line] ?? '';
     const speculativeRefs = Boolean(definitions.references) && looksLikeKotlinDeclaration(line, position.character);
     parallel = speculativeRefs;
+    const refsController = speculativeRefs ? new AbortController() : null;
+    const refsSignal = refsController
+      ? (signal ? AbortSignal.any([signal, refsController.signal]) : refsController.signal)
+      : signal;
     const refsPromise = speculativeRefs
-      ? definitions.references!(root, source, position, text).catch(() => null)
+      ? definitions.references!(root, source, position, text, refsSignal).catch(() => null)
       : null;
 
-    const rawDefs = await definitions.find(root, source, position, text);
+    const rawDefs = await definitions.find(root, source, position, text, signal);
     const sameRevDefs = rawDefs.filter(target => target.revision === source.revision);
     const clickedDefinition = sameRevDefs.length > 0 && sameRevDefs.every(target => isSameSymbolLocation(target, source, position));
     if ((clickedDefinition || sameRevDefs.length === 0) && definitions.references) {
       const rawRefs = refsPromise
-        ? ((await refsPromise) ?? await definitions.references(root, source, position, text))
-        : await definitions.references(root, source, position, text);
+        ? ((await refsPromise) ?? await definitions.references(root, source, position, text, signal))
+        : await definitions.references(root, source, position, text, signal);
       tLsp = trace ? performance.now() : 0;
       const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
       const refs = sortTargets(await verifyTargets(root, source.revision, filtered, true));
       if (refs.length > 0 || clickedDefinition) {
-        return finish({ kind: 'references', targets: refs });
+        return finish({ kind: 'references', targets: refs }, refs.length > 0 || clickedDefinition);
       }
+    } else {
+      refsController?.abort();
     }
     tLsp = trace ? performance.now() : 0;
     const defs = await verifyTargets(root, source.revision, rawDefs);
     return finish({ kind: 'definition', targets: defs });
   }
 
-  async function hover(root: string, source: Revision, input: unknown): Promise<HoverInfo | null> {
+  async function hover(root: string, source: Revision, input: unknown, signal?: AbortSignal): Promise<HoverInfo | null> {
     if (!definitions.hover) return null;
     const { position, text } = await validateKotlinSource(root, source, input);
-    return definitions.hover(root, source, position, text);
+    return definitions.hover(root, source, position, text, signal);
   }
 
   return {

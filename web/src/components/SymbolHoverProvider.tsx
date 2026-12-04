@@ -69,6 +69,7 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
   const cacheRef = useRef<Map<string, HoverInfo | null>>(new Map());
   const openTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const hoverAbortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
   const analysisStatesRef = useRef(analysisStates);
   analysisStatesRef.current = analysisStates;
@@ -86,6 +87,8 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
 
   const dismissHover = useCallback(() => {
     clearTimers();
+    hoverAbortRef.current?.abort();
+    hoverAbortRef.current = null;
     reqIdRef.current++;
     setActive(null);
     setCoords(null);
@@ -120,6 +123,8 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
       window.clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
     }
+    hoverAbortRef.current?.abort();
+    hoverAbortRef.current = null;
     reqIdRef.current++;
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
@@ -167,7 +172,12 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
         return;
       }
       try {
-        const { hover } = await api.hover(repoId, source, position);
+        hoverAbortRef.current?.abort();
+        const controller = new AbortController();
+        hoverAbortRef.current = controller;
+        const { hover } = await api.hover(repoId, source, position, controller.signal);
+        if (hoverAbortRef.current === controller) hoverAbortRef.current = null;
+        if (reqId !== reqIdRef.current) return;
         if (cacheRef.current.size >= CACHE_LIMIT) {
           const oldest = cacheRef.current.keys().next().value;
           if (oldest !== undefined) cacheRef.current.delete(oldest);
@@ -175,7 +185,7 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
         cacheRef.current.set(cacheKey, hover);
         showForElement(hover);
       } catch {
-        // Silently ignore hover lookup errors.
+        // Silently ignore hover lookup errors or cancellations.
       }
     }, HOVER_DELAY_MS);
   }, [repoId]);

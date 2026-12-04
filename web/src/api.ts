@@ -158,6 +158,7 @@ async function request<T>(
   repoId?: string,
   query: Record<string, string | number | undefined | null> = {},
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const params = new URLSearchParams();
   if (repoId) params.set('repo', repoId);
@@ -172,8 +173,9 @@ async function request<T>(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     }
-    : undefined);
+    : (signal ? { signal } : undefined));
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Request failed');
   return data as T;
@@ -221,11 +223,17 @@ export const api = {
   findDefinition(repoId: string, source: SourceRevision, position: SourcePosition) {
     return request<DefinitionTarget[]>('definition', repoId, {}, { ...source, position });
   },
-  navigate(repoId: string, source: SourceRevision, position: SourcePosition, mode: NavigateMode = 'auto') {
-    return request<NavigationResult>('navigate', repoId, {}, { ...source, position, mode });
+  navigate(
+    repoId: string,
+    source: SourceRevision,
+    position: SourcePosition,
+    mode: NavigateMode = 'auto',
+    signal?: AbortSignal,
+  ) {
+    return request<NavigationResult>('navigate', repoId, {}, { ...source, position, mode }, signal);
   },
-  hover(repoId: string, source: SourceRevision, position: SourcePosition) {
-    return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position });
+  hover(repoId: string, source: SourceRevision, position: SourcePosition, signal?: AbortSignal) {
+    return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position }, signal);
   },
   warmAnalysis(repoId: string, revisions: string[], files?: Record<string, string[]>) {
     return request<{ states: AnalysisState[] }>('warm', repoId, {}, files ? { revisions, files } : { revisions });

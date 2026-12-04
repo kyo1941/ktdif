@@ -447,6 +447,12 @@ test('navigate reads from warm worktree, caches blobs, fires declaration refs in
       path: 'src/Caller.kt',
       text: 'package demo\n\nfun run() = greet()\n',
     });
+
+    // Second lookup of the exact same symbol must be served from the navigation cache without hitting LSP again.
+    events.length = 0;
+    const cachedResult = await app.navigate('/repo', { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
+    assert.deepEqual(events, []);
+    assert.deepEqual(cachedResult, result);
   } finally {
     await rm(worktree, { recursive: true, force: true });
   }

@@ -2,7 +2,12 @@ import { spawn } from 'node:child_process';
 import { ReviewError } from '../application/review.ts';
 
 type Message = { id?: number | string; method?: string; params?: any; result?: any; error?: { message: string } };
-type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+type Pending = {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+  cleanup?: () => void;
+};
 
 export class RpcClient {
   private child;
@@ -53,8 +58,9 @@ export class RpcClient {
 
   private fail(error: Error) {
     this.failure ??= error;
-    for (const { reject, timer } of this.pending.values()) {
+    for (const { reject, timer, cleanup } of this.pending.values()) {
       clearTimeout(timer);
+      cleanup?.();
       reject(this.failure);
     }
     this.pending.clear();
@@ -66,19 +72,41 @@ export class RpcClient {
     this.child.stdin.write('Content-Length: ' + Buffer.byteLength(content) + '\r\n\r\n' + content);
   }
 
-  request(method: string, params?: unknown, timeout = 30_000): Promise<any> {
+  request(method: string, params?: unknown, timeout = 30_000, signal?: AbortSignal): Promise<any> {
+    if (signal?.aborted) {
+      return Promise.reject(new ReviewError('Kotlin LSP request was cancelled.', 499));
+    }
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
+      let onAbort: (() => void) | undefined;
+      const cleanup = () => {
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        }
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        cleanup();
         reject(new ReviewError('Kotlin LSP timed out during ' + method + '.', 504));
         if (this.alive) this.notify('$/cancelRequest', { id });
       }, timeout);
-      this.pending.set(id, { resolve, reject, timer });
+      if (signal) {
+        onAbort = () => {
+          if (!this.pending.delete(id)) return;
+          clearTimeout(timer);
+          cleanup();
+          if (this.alive) this.notify('$/cancelRequest', { id });
+          reject(new ReviewError('Kotlin LSP request was cancelled.', 499));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.pending.set(id, { resolve, reject, timer, cleanup });
       try {
         this.write({ id, method, params });
       } catch (error) {
         clearTimeout(timer);
+        cleanup();
         this.pending.delete(id);
         reject(error);
       }
@@ -117,6 +145,7 @@ export class RpcClient {
     const pending = this.pending.get(id);
     if (!pending) return;
     clearTimeout(pending.timer);
+    pending.cleanup?.();
     this.pending.delete(id);
     if (message.error) pending.reject(new ReviewError('Kotlin LSP: ' + message.error.message, 502));
     else pending.resolve(message.result);

@@ -237,18 +237,47 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         if (typeof mode !== 'string' || !allowed.includes(mode)) {
           throw new ReviewError('Invalid navigation mode.');
         }
-        result = await service.navigate(root, {
-          revision: string(input.revision, 'commit'),
-          path: string(input.path, 'file path'),
-        }, input.position, mode as 'auto' | 'hierarchy' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition');
+        const abortController = new AbortController();
+        const onClose = () => {
+          if (!response.writableEnded) abortController.abort();
+        };
+        response.on('close', onClose);
+        try {
+          result = await service.navigate(
+            root,
+            {
+              revision: string(input.revision, 'commit'),
+              path: string(input.path, 'file path'),
+            },
+            input.position,
+            mode as 'auto' | 'hierarchy' | 'definition' | 'references' | 'implementations' | 'supertypes' | 'typeDefinition',
+            abortController.signal,
+          );
+        } finally {
+          response.off('close', onClose);
+        }
       } else if (request.method === 'POST' && url.pathname === '/api/hover') {
         const input = await body(request);
-        result = {
-          hover: await service.hover(root, {
-            revision: string(input.revision, 'commit'),
-            path: string(input.path, 'file path'),
-          }, input.position),
+        const abortController = new AbortController();
+        const onClose = () => {
+          if (!response.writableEnded) abortController.abort();
         };
+        response.on('close', onClose);
+        try {
+          result = {
+            hover: await service.hover(
+              root,
+              {
+                revision: string(input.revision, 'commit'),
+                path: string(input.path, 'file path'),
+              },
+              input.position,
+              abortController.signal,
+            ),
+          };
+        } finally {
+          response.off('close', onClose);
+        }
       } else if (request.method === 'POST' && url.pathname === '/api/warm') {
         const input = await body(request);
         if (!Array.isArray(input.revisions)) throw new ReviewError('Expected an array of revisions.');
@@ -276,9 +305,12 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       } else {
         throw new ReviewError('Page not found.', 404);
       }
+      if (response.writableEnded || response.destroyed) return;
       json(response, 200, result);
     } catch (error) {
+      if (response.writableEnded || response.destroyed) return;
       if (error instanceof ReviewError) {
+        if (error.status === 499) return;
         json(response, error.status, { error: error.message });
       } else {
         console.error(error);

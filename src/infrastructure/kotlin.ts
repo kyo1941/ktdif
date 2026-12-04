@@ -32,6 +32,8 @@ type Entry = {
   session: Promise<Session>;
   root?: string;
   preloadPaths: Set<string>;
+  primed: boolean;
+  activeHover?: AbortController;
   users: number;
   warm: boolean;
   controller: AbortController;
@@ -265,6 +267,19 @@ export function parseHoverContents(contents: unknown): HoverInfo | null {
 
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
+function findPrimePosition(text: string): Position {
+  const lines = text.split(/\r?\n/);
+  const decl = /\b(?:class|interface|object|fun|val|var|typealias)\s+(?:<[^>()]+>\s+)?(?:[^()=:{}]+\.)?(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u;
+  for (let line = 0; line < Math.min(lines.length, 200); line++) {
+    const m = decl.exec(lines[line]);
+    if (m) {
+      const character = m.index + m[0].length - m[1].length;
+      return { line, character };
+    }
+  }
+  return { line: 0, character: 0 };
+}
+
 export function parseIdleTimeoutMs(env: Record<string, string | undefined> = process.env): number {
   const raw = env.KTDIF_LSP_IDLE_MINUTES;
   if (raw === undefined || raw === '') return DEFAULT_IDLE_TIMEOUT_MS;
@@ -400,6 +415,7 @@ export class KotlinDefinitions implements DefinitionPort {
       revision,
       session: Promise.resolve(undefined as unknown as Session),
       preloadPaths: new Set(),
+      primed: false,
       users: 0,
       warm,
       controller: new AbortController(),
@@ -429,6 +445,7 @@ export class KotlinDefinitions implements DefinitionPort {
     try {
       const session = await entry.session;
       if (!session.client.alive || this.shutdown.signal.aborted || entry.controller.signal.aborted) return;
+      let primeTarget: { uri: string; position: Position } | null = null;
       for (const relPath of pending) {
         if (!session.client.alive || this.shutdown.signal.aborted || entry.controller.signal.aborted) break;
         const fullPath = resolve(session.root, relPath);
@@ -443,8 +460,31 @@ export class KotlinDefinitions implements DefinitionPort {
             textDocument: { uri, text, version: 1, languageId: 'kotlin' },
           });
           session.opened.add(uri);
+          if (!entry.primed && !primeTarget) {
+            primeTarget = { uri, position: findPrimePosition(text) };
+          }
         } catch {
           // Skip files that don't exist in this revision's worktree.
+        }
+      }
+      // Run one lightweight background hover after opening the first diff file to warm up
+      // Kotlin Analysis API before the user's first click. Cancelled immediately if the user clicks.
+      if (!entry.primed && primeTarget && !entry.activeHover && session.client.alive) {
+        entry.primed = true;
+        const primeController = new AbortController();
+        entry.activeHover = primeController;
+        const primeSignal = AbortSignal.any([entry.controller.signal, primeController.signal]);
+        try {
+          await session.client.request(
+            'textDocument/hover',
+            { textDocument: { uri: primeTarget.uri }, position: primeTarget.position },
+            10_000,
+            primeSignal,
+          );
+        } catch {
+          // Best-effort priming; ignore cancellation or errors.
+        } finally {
+          if (entry.activeHover === primeController) entry.activeHover = undefined;
         }
       }
     } catch {
@@ -520,9 +560,11 @@ export class KotlinDefinitions implements DefinitionPort {
     repo: string,
     source: Revision,
     text: string,
-    run: (session: Session, textDocument: { uri: string }) => Promise<T>,
+    signal: AbortSignal | undefined,
+    run: (session: Session, textDocument: { uri: string }, effectiveSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
+    if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
     const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
     if (entry && entry.status === 'error' && entry.users === 0) {
@@ -537,6 +579,8 @@ export class KotlinDefinitions implements DefinitionPort {
     } else {
       entry.warm = false;
     }
+    // Cancel any in-flight background priming or hover so user navigation takes priority immediately.
+    entry.activeHover?.abort();
     this.entries.delete(key);
     this.entries.set(key, entry);
     this.touch();
@@ -544,6 +588,7 @@ export class KotlinDefinitions implements DefinitionPort {
     let session: Session | undefined;
     try {
       session = await entry.session;
+      if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
       const uri = pathToFileURL(join(session.root, source.path)).href;
       const textDocument = { uri };
       if (!session.opened.has(uri)) {
@@ -552,7 +597,11 @@ export class KotlinDefinitions implements DefinitionPort {
         });
         session.opened.add(uri);
       }
-      return await run(session, textDocument);
+      entry.primed = true;
+      const effectiveSignal = signal
+        ? AbortSignal.any([entry.controller.signal, signal])
+        : entry.controller.signal;
+      return await run(session, textDocument, effectiveSignal);
     } catch (error) {
       if (session && !session.client.alive && this.entries.get(key) === entry) {
         this.entries.delete(key);
@@ -570,33 +619,34 @@ export class KotlinDefinitions implements DefinitionPort {
     text: string,
     method: string,
     paramsFor: (textDocument: { uri: string }) => Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Target[]> {
-    return this.withOpenedDocument(repo, source, text, async (session, textDocument) => {
-      const result = await session.client.request(method, paramsFor(textDocument), 40_000);
+    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const result = await session.client.request(method, paramsFor(textDocument), 40_000, effectiveSignal);
       const locations: Location[] = Array.isArray(result) ? result : result ? [result] : [];
       const targets = locations.map(location => targetFromLocation(session.root, source.revision, location));
       return targets.filter((target): target is Target => target !== null);
     });
   }
 
-  async find(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+  async find(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]> {
     return this.queryLocations(repo, source, text, 'textDocument/definition', textDocument => ({
       textDocument,
       position,
-    }));
+    }), signal);
   }
 
-  async references(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+  async references(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]> {
     return this.queryLocations(repo, source, text, 'textDocument/references', textDocument => ({
       textDocument,
       position,
       context: { includeDeclaration: false },
-    }));
+    }), signal);
   }
 
-  async implementations(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
-    return this.withOpenedDocument(repo, source, text, async (session, textDocument) => {
-      const result = await session.client.request('textDocument/implementation', { textDocument, position }, 40_000);
+  async implementations(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]> {
+    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const result = await session.client.request('textDocument/implementation', { textDocument, position }, 40_000, effectiveSignal);
       const locations: Location[] = Array.isArray(result) ? result : result ? [result] : [];
       const direct = locations
         .map(location => targetFromLocation(session.root, source.revision, location))
@@ -604,11 +654,11 @@ export class KotlinDefinitions implements DefinitionPort {
       if (direct.length > 0) return direct;
 
       // Fallback to typeHierarchy/subtypes for open/sealed/abstract classes if implementation returns empty.
-      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000)
+      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000, effectiveSignal)
         .catch(() => null);
       const items: TypeHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
       if (!items.length) return [];
-      const subResult = await session.client.request('typeHierarchy/subtypes', { item: items[0] }, 20_000)
+      const subResult = await session.client.request('typeHierarchy/subtypes', { item: items[0] }, 20_000, effectiveSignal)
         .catch(() => null);
       const subtypes: TypeHierarchyItem[] = Array.isArray(subResult) ? subResult : [];
       return subtypes
@@ -617,13 +667,13 @@ export class KotlinDefinitions implements DefinitionPort {
     });
   }
 
-  async supertypes(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
-    return this.withOpenedDocument(repo, source, text, async (session, textDocument) => {
-      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000)
+  async supertypes(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]> {
+    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000, effectiveSignal)
         .catch(() => null);
       const items: TypeHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
       if (!items.length) return [];
-      const superResult = await session.client.request('typeHierarchy/supertypes', { item: items[0] }, 20_000)
+      const superResult = await session.client.request('typeHierarchy/supertypes', { item: items[0] }, 20_000, effectiveSignal)
         .catch(() => null);
       const supers: TypeHierarchyItem[] = Array.isArray(superResult) ? superResult : [];
       return supers
@@ -632,25 +682,33 @@ export class KotlinDefinitions implements DefinitionPort {
     });
   }
 
-  async typeDefinition(repo: string, source: Revision, position: Position, text: string): Promise<Target[]> {
+  async typeDefinition(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]> {
     return this.queryLocations(repo, source, text, 'textDocument/typeDefinition', textDocument => ({
       textDocument,
       position,
-    }));
+    }), signal);
   }
 
-  async hover(repo: string, source: Revision, position: Position, text: string): Promise<HoverInfo | null> {
-    if (this.shutdown.signal.aborted) return null;
+  async hover(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null> {
+    if (this.shutdown.signal.aborted || signal?.aborted) return null;
     const key = this.key(repo, source.revision);
     const entry = this.entries.get(key);
     // Only answer hover when the revision's LSP session is already warm & ready.
     if (!entry || entry.status !== 'ready') return null;
     this.touch();
 
+    entry.activeHover?.abort();
+    const hoverController = new AbortController();
+    entry.activeHover = hoverController;
+    const effectiveSignal = signal
+      ? AbortSignal.any([entry.controller.signal, hoverController.signal, signal])
+      : AbortSignal.any([entry.controller.signal, hoverController.signal]);
+
     entry.users++;
     let session: Session | undefined;
     try {
       session = await entry.session;
+      if (effectiveSignal.aborted) return null;
       const uri = pathToFileURL(join(session.root, source.path)).href;
       const textDocument = { uri };
       if (!session.opened.has(uri)) {
@@ -659,16 +717,19 @@ export class KotlinDefinitions implements DefinitionPort {
         });
         session.opened.add(uri);
       }
-      const result = await session.client.request('textDocument/hover', { textDocument, position }, 5_000);
+      entry.primed = true;
+      const result = await session.client.request('textDocument/hover', { textDocument, position }, 5_000, effectiveSignal);
       return parseHoverContents(result?.contents);
     } catch {
       return null;
     } finally {
+      if (entry.activeHover === hoverController) entry.activeHover = undefined;
       entry.users--;
     }
   }
 
   private retire(entry: Entry) {
+    entry.activeHover?.abort();
     entry.root = undefined;
     const disposal = entry.session.then(session => session.dispose()).catch(error => {
       if (process.env.KTDIF_LSP_TRACE) console.error(error.message);

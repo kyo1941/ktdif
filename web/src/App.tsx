@@ -140,6 +140,7 @@ export function App() {
   const reviewReqRef = useRef(0);
   const historyReqRef = useRef(0);
   const inspectorReqRef = useRef(0);
+  const navigateAbortRef = useRef<AbortController | null>(null);
   const commitAnchorRef = useRef<string | null>(null);
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -609,6 +610,8 @@ export function App() {
     if (req !== repoReqRef.current) return;
 
     clearInspectorTimer();
+    navigateAbortRef.current?.abort();
+    navigateAbortRef.current = null;
     ++inspectorReqRef.current;
     setInspectorOpen(false);
     setInspectorLoading(false);
@@ -1032,6 +1035,9 @@ export function App() {
   ) => {
     if (!repo || !kotlinPath(source.path)) return;
     const req = ++inspectorReqRef.current;
+    navigateAbortRef.current?.abort();
+    const abortController = new AbortController();
+    navigateAbortRef.current = abortController;
     clearInspectorTimer();
     const pending: InspectorPending = {
       side: meta.side,
@@ -1053,7 +1059,8 @@ export function App() {
     analysis.refreshStatusSoon(400);
 
     try {
-      const result = await api.navigate(repo.id, source, position, navMode);
+      const result = await api.navigate(repo.id, source, position, navMode, abortController.signal);
+      if (navigateAbortRef.current === abortController) navigateAbortRef.current = null;
       analysis.markRevisionStatus(source.revision, 'ready', '');
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
@@ -1117,6 +1124,8 @@ export function App() {
       setInspectorOpen(true);
       showStatus('');
     } catch (error) {
+      if (navigateAbortRef.current === abortController) navigateAbortRef.current = null;
+      if (abortController.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
       stopInspectorLoading();
@@ -1196,6 +1205,8 @@ export function App() {
   }, [clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
 
   const handleCloseInspector = useCallback(() => {
+    navigateAbortRef.current?.abort();
+    navigateAbortRef.current = null;
     ++inspectorReqRef.current;
     clearInspectorTimer();
     setInspectorLoading(false);
@@ -1205,6 +1216,8 @@ export function App() {
 
   const handleInspectorBack = useCallback(() => {
     if (inspectorStateRef.current.index <= 0) return;
+    navigateAbortRef.current?.abort();
+    navigateAbortRef.current = null;
     ++inspectorReqRef.current;
     clearInspectorTimer();
     setInspectorLoading(false);
@@ -1215,6 +1228,8 @@ export function App() {
   const handleInspectorForward = useCallback(() => {
     const { entries, index } = inspectorStateRef.current;
     if (index >= entries.length - 1) return;
+    navigateAbortRef.current?.abort();
+    navigateAbortRef.current = null;
     ++inspectorReqRef.current;
     clearInspectorTimer();
     setInspectorLoading(false);
