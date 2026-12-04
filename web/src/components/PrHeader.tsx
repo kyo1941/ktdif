@@ -147,7 +147,7 @@ export function PrHeader({
 
   const totals = computeTotals(files);
   const viewedCount = files.filter(f => viewedFiles.has(f.after ?? f.before ?? '')).length;
-  const showDiffControls = mode === 'commit' || prTab === 'files';
+  const showDiffControls = prTab === 'files';
   const pendingGroups = useMemo(() => collectPendingReviewGroups(threads), [threads]);
   const openThreads = useMemo(() =>
     threads
@@ -271,7 +271,7 @@ export function PrHeader({
           >
             <SidebarIcon />
           </button>
-          {mode === 'pr' && (
+          {mode === 'pr' ? (
             <div className="pr-tabs" role="tablist">
               <button
                 type="button"
@@ -295,6 +295,36 @@ export function PrHeader({
                     +{newPrCommitCount}
                   </span>
                 )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={prTab === 'diagram'}
+                className={`pr-tab${prTab === 'diagram' ? ' active' : ''}`}
+                onClick={() => onPrTabChange('diagram')}
+              >
+                Diagram
+              </button>
+            </div>
+          ) : (
+            <div className="pr-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={prTab !== 'diagram'}
+                className={`pr-tab${prTab !== 'diagram' ? ' active' : ''}`}
+                onClick={() => onPrTabChange('files')}
+              >
+                Files changed <span className="count-pill">{files.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={prTab === 'diagram'}
+                className={`pr-tab${prTab === 'diagram' ? ' active' : ''}`}
+                onClick={() => onPrTabChange('diagram')}
+              >
+                Diagram
               </button>
             </div>
           )}

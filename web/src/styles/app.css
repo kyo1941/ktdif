@@ -3613,6 +3613,497 @@ dialog::backdrop {
   pointer-events: none;
 }
 
+/* ─── Kotlin Diagram View & Sidebar ─── */
+.main-pane.diagram-mode {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.diagram-sidebar-section {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.diagram-kind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.diagram-kind-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  text-align: left;
+  transition: background 90ms ease, border-color 90ms ease;
+}
+
+.diagram-kind-btn:hover {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
+}
+
+.diagram-kind-btn.active {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.diagram-kind-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.diagram-kind-btn.active .diagram-kind-title {
+  color: var(--accent);
+}
+
+.diagram-kind-desc {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.diagram-side-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diagram-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.diagram-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  background: var(--surface-raised);
+}
+
+.legend-chip.status-added {
+  color: var(--add-text);
+  background: var(--add-bg);
+  border-color: color-mix(in srgb, var(--add-text) 45%, transparent);
+}
+
+.legend-chip.status-modified {
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.legend-chip.status-deleted {
+  color: var(--del-text);
+  background: var(--del-bg);
+  border-color: color-mix(in srgb, var(--del-text) 45%, transparent);
+}
+
+.diagram-list-header {
+  border-top: 0;
+}
+
+.diagram-el-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diagram-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted);
+}
+
+.diagram-status-dot.status-added { background: var(--add-text); }
+.diagram-status-dot.status-modified { background: var(--accent); }
+.diagram-status-dot.status-deleted { background: var(--del-text); }
+
+.diagram-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.diagram-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex: none;
+}
+
+.diagram-toolbar-left,
+.diagram-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diagram-toolbar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.diagram-toolbar-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.diagram-warning-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--mod-bg);
+  color: var(--mod-text);
+}
+
+.diagram-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.diagram-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diagram-zoom-readout {
+  min-width: 48px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  background-color: var(--bg);
+  background-image: radial-gradient(color-mix(in srgb, var(--border-strong) 45%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+  user-select: none;
+}
+
+.diagram-canvas.dragging {
+  cursor: grabbing;
+}
+
+.diagram-stage {
+  transform-origin: 0 0;
+  will-change: transform;
+  display: inline-block;
+}
+
+.diagram-svg {
+  display: block;
+  overflow: visible;
+}
+
+.diagram-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.diagram-empty-state h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.diagram-empty-state p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.diagram-loading-spinner {
+  width: 20px !important;
+  height: 20px !important;
+  border-width: 2.5px !important;
+}
+
+.diagram-wait-bar {
+  width: 240px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.diagram-wait-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 320ms ease;
+}
+
+/* SVG diagram primitives */
+.diagram-card-bg {
+  fill: var(--surface);
+  stroke: var(--border-strong);
+  stroke-width: 1.4;
+  transition: stroke 120ms ease, filter 120ms ease;
+}
+
+.diagram-card-header {
+  fill: var(--surface-raised);
+}
+
+.status-added > .diagram-card-bg {
+  stroke: var(--add-text);
+  stroke-width: 1.8;
+}
+
+.status-added > .diagram-card-header {
+  fill: var(--add-bg);
+}
+
+.status-modified > .diagram-card-bg {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.status-modified > .diagram-card-header {
+  fill: var(--accent-subtle);
+}
+
+.status-deleted > .diagram-card-bg {
+  stroke: var(--del-text);
+  stroke-width: 1.8;
+}
+
+.status-deleted > .diagram-card-header {
+  fill: var(--del-bg);
+}
+
+.diagram-class-node,
+.diagram-call-node,
+.diagram-participant,
+.diagram-seq-step {
+  cursor: pointer;
+  transition: opacity 140ms ease;
+}
+
+.diagram-class-node:hover > .diagram-card-bg,
+.diagram-call-node:hover > .diagram-card-bg,
+.diagram-participant:hover > .diagram-card-bg,
+.diagram-class-node.focused > .diagram-card-bg,
+.diagram-call-node.focused > .diagram-card-bg,
+.diagram-participant.focused > .diagram-card-bg {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.22));
+}
+
+.diagram-class-node.dimmed,
+.diagram-call-node.dimmed,
+.diagram-edge.dimmed,
+.diagram-call-edge.dimmed {
+  opacity: 0.22;
+}
+
+.diagram-stereotype {
+  font: 500 10px var(--mono);
+  fill: var(--text-muted);
+}
+
+.diagram-node-title {
+  font: 600 13px var(--sans);
+  fill: var(--text);
+}
+
+.diagram-node-pkg {
+  font: 400 10px var(--mono);
+  fill: var(--text-muted);
+}
+
+.diagram-status-tag {
+  font: 700 10px var(--sans);
+}
+
+.diagram-status-tag.status-added { fill: var(--add-text); }
+.diagram-status-tag.status-modified { fill: var(--accent); }
+.diagram-status-tag.status-deleted { fill: var(--del-text); }
+
+.diagram-divider {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.diagram-member-text {
+  font: 400 11px var(--mono);
+  fill: var(--text-secondary);
+}
+
+.diagram-member.changed .diagram-member-text {
+  fill: var(--text);
+  font-weight: 500;
+}
+
+.diagram-member:hover .diagram-member-text {
+  fill: var(--accent);
+}
+
+.diagram-member-dot.status-added { fill: var(--add-text); }
+.diagram-member-dot.status-modified { fill: var(--accent); }
+.diagram-member-dot.status-deleted { fill: var(--del-text); }
+.diagram-member-dot.status-context { fill: var(--text-muted); }
+
+.diagram-marker-hollow {
+  fill: var(--bg);
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+}
+
+.diagram-marker-open {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.diagram-marker-solid {
+  fill: var(--text-muted);
+}
+
+.diagram-marker-accent {
+  fill: var(--accent);
+}
+
+.diagram-edge path {
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  transition: stroke 120ms ease, stroke-width 120ms ease, opacity 140ms ease;
+}
+
+.diagram-edge.kind-implements path {
+  stroke-dasharray: 5 3;
+}
+
+.diagram-edge.kind-depends path {
+  stroke: var(--text-muted);
+  stroke-dasharray: 2.5 3.5;
+}
+
+.diagram-edge.highlighted path {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.diagram-edge-label {
+  font: 500 10px var(--mono);
+  fill: var(--text-muted);
+}
+
+.diagram-col-title {
+  font: 600 12px var(--sans);
+  fill: var(--text-secondary);
+}
+
+.diagram-call-container {
+  font: 500 10.5px var(--mono);
+  fill: var(--text-muted);
+}
+
+.diagram-call-fn {
+  font: 600 12.5px var(--mono);
+  fill: var(--text);
+}
+
+.diagram-call-edge {
+  stroke: var(--border-hover);
+  stroke-width: 1.5;
+  transition: stroke 120ms ease, stroke-width 120ms ease, opacity 140ms ease;
+}
+
+.diagram-call-edge.highlighted {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.diagram-lifeline {
+  stroke: var(--border-strong);
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+}
+
+.diagram-activation-bar {
+  fill: var(--accent-subtle);
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.diagram-seq-arrow {
+  stroke: var(--accent);
+  stroke-width: 1.6;
+}
+
+.diagram-seq-label {
+  font: 500 11.5px var(--mono);
+  fill: var(--text);
+}
+
+.diagram-seq-step:hover .diagram-seq-arrow {
+  stroke-width: 2.4;
+}
+
+.diagram-seq-step:hover .diagram-seq-label {
+  fill: var(--accent);
+  font-weight: 600;
+}
+
 /* ─── Responsive ─── */
 @media (max-width: 900px) {
   .analysis-toggle { display: none; }

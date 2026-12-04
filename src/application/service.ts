@@ -2,6 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyReferenceAccess } from './access.ts';
 import type { ReferenceAccess } from './access.ts';
+import {
+  buildCallGraphDiagram,
+  buildClassDiagram,
+  buildSequenceDiagram,
+  normalizeDiagramRevision,
+} from './diagrams.ts';
+import type {
+  DiagramFileInput,
+  DiagramKind,
+  DiagramResult,
+  DiagramSide,
+} from './diagrams.ts';
 import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
 import { requirePath, requirePosition, requireRevision, ReviewError } from './review.ts';
 import type { Position, Revision, Target } from './review.ts';
@@ -97,6 +109,40 @@ export type HoverInfo = {
   docs?: string;
 };
 
+export type LspDocumentSymbol = {
+  name: string;
+  detail?: string;
+  kind: number;
+  range: { start: Position; end: Position };
+  selectionRange: { start: Position; end: Position };
+  children: LspDocumentSymbol[];
+};
+
+export type LspTypeNode = {
+  name: string;
+  detail?: string;
+  kind: number;
+  revision: string;
+  path: string;
+  line: number;
+  character: number;
+};
+
+export type LspCallNode = {
+  name: string;
+  detail?: string;
+  kind: number;
+  revision: string;
+  path: string;
+  line: number;
+  character: number;
+};
+
+export type LspCallEdge = {
+  node: LspCallNode;
+  callSites: Position[];
+};
+
 export interface DefinitionPort {
   find(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   references?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
@@ -104,6 +150,22 @@ export interface DefinitionPort {
   supertypes?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   typeDefinition?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   hover?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null>;
+  documentSymbols?(root: string, source: Revision, text: string, signal?: AbortSignal): Promise<LspDocumentSymbol[]>;
+  typeHierarchyGraph?(
+    root: string,
+    source: Revision,
+    position: Position,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<{ item: LspTypeNode | null; supertypes: LspTypeNode[]; subtypes: LspTypeNode[] }>;
+  callHierarchy?(
+    root: string,
+    source: Revision,
+    position: Position,
+    text: string,
+    direction: 'both' | 'incoming' | 'outgoing',
+    signal?: AbortSignal,
+  ): Promise<{ item: LspCallNode | null; incoming: LspCallEdge[]; outgoing: LspCallEdge[] }>;
   warm?(root: string, revisions: string[], filesByRevision?: Record<string, string[]>): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
@@ -160,6 +222,7 @@ type CachedFile = {
 const MAX_CACHED_FILES = 300;
 const MAX_CACHED_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_NAV = 200;
+const MAX_CACHED_DIAGRAMS = 40;
 const MAX_PREFETCH_TARGETS = 12;
 const PREFETCH_GAP_MS = 120;
 
@@ -183,7 +246,17 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
   const blobCache = new Map<string, CachedFile>();
   const inFlightBlobs = new Map<string, Promise<CachedFile>>();
   const navCache = new Map<string, { kind: NavigationKind; targets: ResolvedTarget[] }>();
+  const diagramCache = new Map<string, DiagramResult>();
   let cachedBytes = 0;
+
+  function diagramCacheSet(key: string, value: DiagramResult) {
+    diagramCache.delete(key);
+    diagramCache.set(key, value);
+    if (diagramCache.size > MAX_CACHED_DIAGRAMS) {
+      const oldest = diagramCache.keys().next().value;
+      if (oldest !== undefined) diagramCache.delete(oldest);
+    }
+  }
 
   let prefetchQueue: PrefetchItem[] = [];
   let inFlightPrefetch: InFlightPrefetch | null = null;
@@ -952,6 +1025,71 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     }
   }
 
+  async function diagram(
+    root: string,
+    params: {
+      kind: DiagramKind;
+      side: DiagramSide;
+      revision: string;
+      otherRevision?: string | null;
+      files: ReadonlyArray<DiagramFileInput>;
+      entryId?: string | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<DiagramResult> {
+    const validRev = normalizeDiagramRevision(params.revision);
+    const validOther = params.otherRevision ? normalizeDiagramRevision(params.otherRevision) : null;
+    const filesKey = params.files.map(f => `${f.before ?? ''}>${f.after ?? ''}`).join('|');
+    const cacheKey = `${root}\0${params.kind}\0${params.side}\0${validRev}\0${validOther ?? ''}\0${params.entryId ?? ''}\0${filesKey}`;
+    const cached = diagramCache.get(cacheKey);
+    if (cached) {
+      diagramCache.delete(cacheKey);
+      diagramCache.set(cacheKey, cached);
+      return cached;
+    }
+
+    if (inFlightPrefetch) cancelInFlightPrefetch(true);
+    else clearPrefetchTimer();
+
+    const trace = Boolean(process.env.KTDIF_LSP_TRACE);
+    const t0 = trace ? performance.now() : 0;
+
+    try {
+      const ctx = {
+        root,
+        revision: validRev,
+        otherRevision: validOther,
+        side: params.side,
+        files: params.files,
+        repository,
+        definitions,
+        readFile: readRevisionFile,
+        signal,
+      };
+      let result: DiagramResult;
+      if (params.kind === 'class') {
+        result = await buildClassDiagram(ctx);
+      } else if (params.kind === 'callGraph') {
+        result = await buildCallGraphDiagram(ctx);
+      } else {
+        result = await buildSequenceDiagram(ctx, params.entryId ?? null);
+      }
+      if (!signal?.aborted) {
+        diagramCacheSet(cacheKey, result);
+        if (trace) {
+          const ms = Math.round(performance.now() - t0);
+          const summary = result.kind === 'sequence'
+            ? `participants=${result.participants.length} steps=${result.steps.length}`
+            : `nodes=${result.nodes.length} edges=${result.edges.length}`;
+          console.log(`[ktdif:diagram] kind=${result.kind} side=${result.side} total=${ms}ms (${summary})`);
+        }
+      }
+      return result;
+    } finally {
+      if (prefetchQueue.length) scheduleNextPrefetch(300);
+    }
+  }
+
   return {
     open: repository.open,
     defaults: repository.defaults,
@@ -1000,5 +1138,6 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     references,
     navigate,
     hover,
+    diagram,
   };
 }

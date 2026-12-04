@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateDiagramFiles, validateDiagramKind, validateDiagramSide } from '../application/diagrams.ts';
 import { ReviewError } from '../application/review.ts';
 import type { review } from '../application/service.ts';
 import { browseDirectories } from '../infrastructure/directories.ts';
@@ -45,7 +46,7 @@ async function serveStatic(pathname: string, response: ServerResponse): Promise<
   }
 }
 
-async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(request: IncomingMessage, maxBytes = 16_384): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new ReviewError('Expected a JSON request.', 415);
   }
@@ -53,7 +54,7 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   let length = 0;
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 16_384) throw new ReviewError('Request is too large.', 413);
+    if (length > maxBytes) throw new ReviewError('Request is too large.', 413);
     data.push(chunk);
   }
   try {
@@ -276,6 +277,31 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
               abortController.signal,
             ),
           };
+        } finally {
+          response.off('close', onClose);
+        }
+      } else if (request.method === 'POST' && url.pathname === '/api/diagram') {
+        const input = await body(request, 65_536);
+        const kind = validateDiagramKind(input.kind);
+        if (!kind) throw new ReviewError('Invalid diagram kind.');
+        const side = validateDiagramSide(input.side);
+        const revision = string(input.revision, 'commit');
+        const otherRevision = typeof input.otherRevision === 'string' && input.otherRevision
+          ? string(input.otherRevision, 'other commit')
+          : null;
+        const entryId = typeof input.entryId === 'string' && input.entryId ? input.entryId : null;
+        const files = validateDiagramFiles(input.files);
+        const abortController = new AbortController();
+        const onClose = () => {
+          if (!response.writableEnded) abortController.abort();
+        };
+        response.on('close', onClose);
+        try {
+          result = await service.diagram(
+            root,
+            { kind, side, revision, otherRevision, files, entryId },
+            abortController.signal,
+          );
         } finally {
           response.off('close', onClose);
         }

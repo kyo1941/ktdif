@@ -41,7 +41,7 @@ export function extractRoutePayload(value: unknown): AppRouteState | null {
     mode: route.mode,
     baseRef: typeof route.baseRef === 'string' ? route.baseRef : '',
     headRef: typeof route.headRef === 'string' ? route.headRef : '',
-    prTab: route.prTab === 'commits' ? 'commits' : 'files',
+    prTab: route.prTab === 'commits' ? 'commits' : route.prTab === 'diagram' ? 'diagram' : 'files',
     prCommitFrom: typeof route.prCommitFrom === 'string' ? route.prCommitFrom : null,
     prCommitRev: typeof route.prCommitRev === 'string' ? route.prCommitRev : null,
     historyRef: typeof route.historyRef === 'string' ? route.historyRef : '',
@@ -78,6 +78,7 @@ export function buildRouteUrl(route: AppRouteState): string {
     if (route.baseRef) params.set('base', route.baseRef);
     if (route.headRef) params.set('head', route.headRef);
     if (route.prTab === 'commits') params.set('tab', 'commits');
+    else if (route.prTab === 'diagram') params.set('tab', 'diagram');
     if (route.prCommitFrom) params.set('prCommitFrom', route.prCommitFrom);
     if (route.prCommitRev) params.set('prCommit', route.prCommitRev);
   } else {
@@ -85,6 +86,7 @@ export function buildRouteUrl(route: AppRouteState): string {
     if (route.historyRef) params.set('ref', route.historyRef);
     if (route.commitFrom) params.set('commitFrom', route.commitFrom);
     if (route.commitRev) params.set('commit', route.commitRev);
+    if (route.prTab === 'diagram') params.set('tab', 'diagram');
   }
   const qs = params.toString();
   return qs ? `/?${qs}` : '/';
@@ -112,7 +114,7 @@ export function parseRouteUrl(search: string): ParsedRouteUrl {
   if (base) result.baseRef = base;
   const head = params.get('head');
   if (head) result.headRef = head;
-  if (tabParam === 'files' || tabParam === 'commits') result.prTab = tabParam;
+  if (tabParam === 'files' || tabParam === 'commits' || tabParam === 'diagram') result.prTab = tabParam;
   const prCommitFrom = params.get('prCommitFrom');
   if (prCommitFrom) result.prCommitFrom = prCommitFrom;
   const prCommit = params.get('prCommit');

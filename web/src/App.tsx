@@ -6,6 +6,9 @@ import type {
   CommitEntry,
   CommitRange,
   Comparison,
+  DiagramKind,
+  DiagramResult,
+  DiagramSide,
   DiffLayout,
   GitRef,
   NavigateMode,
@@ -17,6 +20,8 @@ import type {
 } from './api';
 import { DefinitionInspector } from './components/DefinitionInspector';
 import type { InspectorEntry, InspectorPending } from './components/DefinitionInspector';
+import { DiagramView } from './components/DiagramView';
+import type { DiagramInspectTarget } from './components/DiagramView';
 import { DiffStream } from './components/DiffStream';
 import { EmptyState } from './components/EmptyState';
 import type { DiffCacheEntry } from './components/FileCard';
@@ -129,6 +134,15 @@ export function App() {
   const [inspectorEntries, setInspectorEntries] = useState<InspectorEntry[]>([]);
   const [inspectorIndex, setInspectorIndex] = useState(-1);
 
+  const [diagramKind, setDiagramKind] = useState<DiagramKind>('class');
+  const [diagramSide, setDiagramSide] = useState<DiagramSide>('after');
+  const [sequenceEntryId, setSequenceEntryId] = useState<string | null>(null);
+  const [diagramData, setDiagramData] = useState<DiagramResult | null>(null);
+  const [diagramLoading, setDiagramLoading] = useState(false);
+  const [diagramError, setDiagramError] = useState('');
+  const [focusedDiagramNodeId, setFocusedDiagramNodeId] = useState<string | null>(null);
+  const [diagramReloadNonce, setDiagramReloadNonce] = useState(0);
+
   const [toast, setToast] = useState<ToastState>({ message: '', error: false });
 
   const workspaceRef = useRef<HTMLElement | null>(null);
@@ -141,6 +155,7 @@ export function App() {
   const historyReqRef = useRef(0);
   const inspectorReqRef = useRef(0);
   const navigateAbortRef = useRef<AbortController | null>(null);
+  const diagramAbortRef = useRef<AbortController | null>(null);
   const commitAnchorRef = useRef<string | null>(null);
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -612,6 +627,13 @@ export function App() {
     clearInspectorTimer();
     navigateAbortRef.current?.abort();
     navigateAbortRef.current = null;
+    diagramAbortRef.current?.abort();
+    diagramAbortRef.current = null;
+    setDiagramData(null);
+    setDiagramError('');
+    setDiagramLoading(false);
+    setSequenceEntryId(null);
+    setFocusedDiagramNodeId(null);
     ++inspectorReqRef.current;
     setInspectorOpen(false);
     setInspectorLoading(false);
@@ -889,6 +911,7 @@ export function App() {
         resetScope(repo.root, '', []);
       }
     } else {
+      if (prTab === 'commits') setPrTab('files');
       await changeHistory(
         repo,
         historyRef,
@@ -1263,6 +1286,145 @@ export function App() {
     }
   }, [handleCloseInspector, repo]);
 
+  const canSelectAfterDiagram = Boolean(
+    activeSet.rightRevision && activeSet.files.some(f => kotlinPath(f.after)),
+  );
+  const canSelectBeforeDiagram = Boolean(
+    activeSet.leftRevision &&
+    activeSet.leftRevision !== activeSet.rightRevision &&
+    activeSet.files.some(f => kotlinPath(f.before)),
+  );
+
+  useEffect(() => {
+    if (diagramSide === 'before' && !canSelectBeforeDiagram && canSelectAfterDiagram) {
+      setDiagramSide('after');
+    } else if (diagramSide === 'after' && !canSelectAfterDiagram && canSelectBeforeDiagram) {
+      setDiagramSide('before');
+    }
+  }, [canSelectAfterDiagram, canSelectBeforeDiagram, diagramSide]);
+
+  useEffect(() => {
+    setSequenceEntryId(null);
+    setFocusedDiagramNodeId(null);
+    setDiagramData(null);
+    setDiagramError('');
+  }, [activeSet.scopeKey]);
+
+  const diagramRevision = diagramSide === 'before' ? activeSet.leftRevision : activeSet.rightRevision;
+  const diagramOtherRevision = diagramSide === 'before' ? activeSet.rightRevision : activeSet.leftRevision;
+  const diagramHasKotlinFiles = diagramSide === 'before' ? canSelectBeforeDiagram : canSelectAfterDiagram;
+  const diagramAnalysisState = diagramRevision ? analysis.states[diagramRevision] : undefined;
+  const diagramReady = diagramAnalysisState?.status === 'ready';
+
+  useEffect(() => {
+    diagramAbortRef.current?.abort();
+    diagramAbortRef.current = null;
+    if (prTab !== 'diagram' || !repo || !diagramRevision || !diagramHasKotlinFiles || !diagramReady) {
+      setDiagramLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    diagramAbortRef.current = controller;
+    setDiagramLoading(true);
+    setDiagramError('');
+
+    const payloadFiles = activeSet.files
+      .filter(f => kotlinPath(f.after) || kotlinPath(f.before))
+      .map(f => ({ before: f.before, after: f.after, status: f.status }));
+
+    void api.diagram(
+      repo.id,
+      {
+        kind: diagramKind,
+        side: diagramSide,
+        revision: diagramRevision,
+        otherRevision: diagramOtherRevision,
+        files: payloadFiles,
+        entryId: diagramKind === 'sequence' ? sequenceEntryId : null,
+      },
+      controller.signal,
+    ).then(result => {
+      if (controller.signal.aborted) return;
+      if (diagramAbortRef.current === controller) diagramAbortRef.current = null;
+      setDiagramData(result);
+      if (result.kind === 'sequence' && !sequenceEntryId && result.selectedEntryId) {
+        setSequenceEntryId(result.selectedEntryId);
+      }
+      setDiagramLoading(false);
+    }).catch(error => {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
+      if (diagramAbortRef.current === controller) diagramAbortRef.current = null;
+      setDiagramError(error instanceof Error ? error.message : String(error));
+      setDiagramLoading(false);
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    activeSet.files,
+    diagramHasKotlinFiles,
+    diagramKind,
+    diagramOtherRevision,
+    diagramReady,
+    diagramReloadNonce,
+    diagramRevision,
+    diagramSide,
+    prTab,
+    repo,
+    sequenceEntryId,
+  ]);
+
+  const inspectFromDiagram = useCallback(async (target: DiagramInspectTarget) => {
+    if (!repo) return;
+    const req = ++inspectorReqRef.current;
+    navigateAbortRef.current?.abort();
+    navigateAbortRef.current = null;
+    clearInspectorTimer();
+
+    const cacheKey = `${target.source.revision}\0${target.source.path}`;
+    try {
+      let lines = fileLinesCacheRef.current.get(cacheKey);
+      if (!lines) {
+        const file = await api.getFile(repo.id, target.source.revision, target.source.path);
+        if (req !== inspectorReqRef.current) return;
+        if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
+        lines = file.text.split(/\r?\n/);
+        fileLinesCacheRef.current.delete(cacheKey);
+        fileLinesCacheRef.current.set(cacheKey, lines);
+      }
+      const lineText = lines[target.position.line] ?? '';
+      const entry: InspectorEntry = {
+        kind: 'definition',
+        side: target.side,
+        symbol: target.symbol,
+        sourceRevision: target.source.revision,
+        targets: [{
+          revision: target.source.revision,
+          path: target.source.path,
+          line: target.position.line,
+          character: target.position.character,
+          preview: lineText.trim(),
+        }],
+        selectedTarget: 0,
+        lines,
+        from: Math.max(0, target.position.line - 40),
+        to: Math.min(lines.length, target.position.line + 45),
+        scrollVersion: Date.now(),
+      };
+      setInspectorEntries(prev => [...prev.slice(0, inspectorStateRef.current.index + 1), entry]);
+      setInspectorIndex(inspectorStateRef.current.index + 1);
+      setInspectorLoading(false);
+      setInspectorPending(null);
+      setInspectorOpen(true);
+    } catch (error) {
+      if (req === inspectorReqRef.current) {
+        showStatus(error instanceof Error ? error.message : String(error), true);
+      }
+    }
+  }, [clearInspectorTimer, repo, showStatus]);
+
   useEffect(() => {
     const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1316,7 +1478,7 @@ export function App() {
       mode: 'commit',
       baseRef,
       headRef,
-      prTab: 'files',
+      prTab: prTab === 'diagram' ? 'diagram' : 'files',
       prCommitFrom: null,
       prCommitRev: null,
       historyRef,
@@ -1506,6 +1668,7 @@ export function App() {
             }
           } else {
             if (ctx.mode !== 'commit') setMode('commit');
+            setPrTab(target.prTab === 'diagram' ? 'diagram' : 'files');
             if (ctx.historyRef !== target.historyRef || ctx.historyLength === 0) {
               await ctx.changeHistory(
                 ctx.repo,
@@ -1668,6 +1831,7 @@ export function App() {
             <Sidebar
               sidebarRef={sidebarRef}
               mode={mode}
+              activeTab={prTab}
               refs={refs}
               historyRef={historyRef}
               history={history}
@@ -1684,6 +1848,13 @@ export function App() {
               viewedFiles={viewedFiles}
               openCommentCounts={openCommentCounts}
               fileFilter={fileFilter}
+              diagramKind={diagramKind}
+              diagramSide={diagramSide}
+              canSelectBeforeDiagram={canSelectBeforeDiagram}
+              canSelectAfterDiagram={canSelectAfterDiagram}
+              diagram={diagramData}
+              selectedSequenceEntryId={sequenceEntryId}
+              focusedDiagramNodeId={focusedDiagramNodeId}
               onHistoryRefChange={nextRef => {
                 if (repo) void changeHistory(repo, nextRef);
               }}
@@ -1693,6 +1864,23 @@ export function App() {
               onLoadMoreHistory={() => void loadMoreHistory()}
               onFileFilterChange={setFileFilter}
               onSelectFile={jumpToFile}
+              onDiagramKindChange={nextKind => {
+                setDiagramKind(nextKind);
+                setFocusedDiagramNodeId(null);
+              }}
+              onDiagramSideChange={nextSide => {
+                setDiagramSide(nextSide);
+                setSequenceEntryId(null);
+                setFocusedDiagramNodeId(null);
+              }}
+              onSelectSequenceEntry={entryId => {
+                setSequenceEntryId(entryId);
+                setFocusedDiagramNodeId(null);
+              }}
+              onFocusDiagramNode={(nodeId, target) => {
+                setFocusedDiagramNodeId(nodeId);
+                void inspectFromDiagram(target);
+              }}
             />
 
             <div
@@ -1709,12 +1897,31 @@ export function App() {
           </>
         )}
 
-        <section ref={mainPaneRef} className="main-pane" aria-label="差分レビュー">
+        <section
+          ref={mainPaneRef}
+          className={`main-pane${prTab === 'diagram' ? ' diagram-mode' : ''}`}
+          aria-label={prTab === 'diagram' ? 'Kotlin 図ビュー' : '差分レビュー'}
+        >
           {!repo ? (
             <EmptyState
               recentPaths={recentPaths}
               onOpenPicker={() => setPickerOpen(true)}
               onSelectRepo={path => void openRepository(path).catch(error => showStatus(error instanceof Error ? error.message : String(error), true))}
+            />
+          ) : prTab === 'diagram' ? (
+            <DiagramView
+              kind={diagramKind}
+              side={diagramSide}
+              revision={diagramRevision}
+              hasKotlinFiles={diagramHasKotlinFiles}
+              analysisState={diagramAnalysisState}
+              loading={diagramLoading}
+              error={diagramError}
+              diagram={diagramData}
+              focusedNodeId={focusedDiagramNodeId}
+              onWarmNow={() => void analysis.warmNow()}
+              onRetry={() => setDiagramReloadNonce(prev => prev + 1)}
+              onInspect={target => void inspectFromDiagram(target)}
             />
           ) : mode === 'pr' && prTab === 'commits' ? (
             <PrCommitsView

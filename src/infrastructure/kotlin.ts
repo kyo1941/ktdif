@@ -3,7 +3,15 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { AnalysisState, DefinitionPort, HoverInfo } from '../application/service.ts';
+import type {
+  AnalysisState,
+  DefinitionPort,
+  HoverInfo,
+  LspCallEdge,
+  LspCallNode,
+  LspDocumentSymbol,
+  LspTypeNode,
+} from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
 import { git } from './git.ts';
@@ -165,6 +173,8 @@ async function createSession(
           typeDefinition: { linkSupport: true },
           references: {},
           typeHierarchy: {},
+          callHierarchy: {},
+          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           hover: { contentFormat: ['markdown', 'plaintext'] },
         },
       },
@@ -226,8 +236,62 @@ async function createSession(
   }
 }
 
-type Location = { uri?: string; targetUri?: string; range?: { start: Position }; targetSelectionRange?: { start: Position } };
-type TypeHierarchyItem = { uri?: string; range?: { start: Position }; selectionRange?: { start: Position }; [key: string]: unknown };
+type Location = { uri?: string; targetUri?: string; range?: { start: Position; end?: Position }; targetSelectionRange?: { start: Position; end?: Position } };
+type TypeHierarchyItem = { name?: string; detail?: string; kind?: number; uri?: string; range?: { start: Position; end?: Position }; selectionRange?: { start: Position; end?: Position }; [key: string]: unknown };
+type CallHierarchyItem = { name?: string; detail?: string; kind?: number; uri?: string; range?: { start: Position; end?: Position }; selectionRange?: { start: Position; end?: Position }; [key: string]: unknown };
+type RawDocumentSymbol = {
+  name?: string;
+  detail?: string;
+  kind?: number;
+  range?: { start: Position; end: Position };
+  selectionRange?: { start: Position; end: Position };
+  location?: { uri?: string; range?: { start: Position; end: Position } };
+  children?: RawDocumentSymbol[];
+};
+
+function normalizeDocumentSymbols(raw: unknown): LspDocumentSymbol[] {
+  if (!Array.isArray(raw)) return [];
+  const results: LspDocumentSymbol[] = [];
+  for (const entry of raw as RawDocumentSymbol[]) {
+    if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string') continue;
+    const range = entry.range ?? entry.location?.range;
+    const selectionRange = entry.selectionRange ?? range;
+    if (!range?.start || !range?.end || !selectionRange?.start || !selectionRange?.end) continue;
+    results.push({
+      name: entry.name,
+      detail: typeof entry.detail === 'string' && entry.detail ? entry.detail : undefined,
+      kind: typeof entry.kind === 'number' ? entry.kind : 0,
+      range: {
+        start: { line: range.start.line, character: range.start.character },
+        end: { line: range.end.line, character: range.end.character },
+      },
+      selectionRange: {
+        start: { line: selectionRange.start.line, character: selectionRange.start.character },
+        end: { line: selectionRange.end.line, character: selectionRange.end.character },
+      },
+      children: normalizeDocumentSymbols(entry.children),
+    });
+  }
+  return results;
+}
+
+function nodeFromHierarchyItem(
+  root: string,
+  revision: string,
+  item: TypeHierarchyItem | CallHierarchyItem,
+): LspTypeNode | null {
+  const target = targetFromHierarchyItem(root, revision, item);
+  if (!target || typeof item.name !== 'string' || !item.name) return null;
+  return {
+    name: item.name,
+    detail: typeof item.detail === 'string' && item.detail ? item.detail : undefined,
+    kind: typeof item.kind === 'number' ? item.kind : 0,
+    revision: target.revision,
+    path: target.path,
+    line: target.line,
+    character: target.character,
+  };
+}
 
 function targetFromLocation(root: string, revision: string, location: Location): Target | null {
   const uri = location.targetUri ?? location.uri;
@@ -741,6 +805,106 @@ export class KotlinDefinitions implements DefinitionPort {
       textDocument,
       position,
     }), signal);
+  }
+
+  async documentSymbols(repo: string, source: Revision, text: string, signal?: AbortSignal): Promise<LspDocumentSymbol[]> {
+    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const raw = await session.client.request('textDocument/documentSymbol', { textDocument }, 20_000, effectiveSignal)
+        .catch(() => null);
+      return normalizeDocumentSymbols(raw);
+    });
+  }
+
+  async typeHierarchyGraph(
+    repo: string,
+    source: Revision,
+    position: Position,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<{ item: LspTypeNode | null; supertypes: LspTypeNode[]; subtypes: LspTypeNode[] }> {
+    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000, effectiveSignal)
+        .catch(() => null);
+      const items: TypeHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
+      if (!items.length) return { item: null, supertypes: [], subtypes: [] };
+      const rootItem = items[0];
+      const [superRaw, subRaw] = await Promise.all([
+        session.client.request('typeHierarchy/supertypes', { item: rootItem }, 20_000, effectiveSignal).catch(() => null),
+        session.client.request('typeHierarchy/subtypes', { item: rootItem }, 20_000, effectiveSignal).catch(() => null),
+      ]);
+      const supertypes = (Array.isArray(superRaw) ? superRaw as TypeHierarchyItem[] : [])
+        .map(it => nodeFromHierarchyItem(session.root, source.revision, it))
+        .filter((node): node is LspTypeNode => node !== null);
+      const subtypes = (Array.isArray(subRaw) ? subRaw as TypeHierarchyItem[] : [])
+        .map(it => nodeFromHierarchyItem(session.root, source.revision, it))
+        .filter((node): node is LspTypeNode => node !== null);
+      return {
+        item: nodeFromHierarchyItem(session.root, source.revision, rootItem),
+        supertypes,
+        subtypes,
+      };
+    });
+  }
+
+  async callHierarchy(
+    repo: string,
+    source: Revision,
+    position: Position,
+    text: string,
+    direction: 'both' | 'incoming' | 'outgoing',
+    signal?: AbortSignal,
+  ): Promise<{ item: LspCallNode | null; incoming: LspCallEdge[]; outgoing: LspCallEdge[] }> {
+    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const prepared = await session.client.request('textDocument/prepareCallHierarchy', { textDocument, position }, 20_000, effectiveSignal)
+        .catch(() => null);
+      const items: CallHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
+      if (!items.length) return { item: null, incoming: [], outgoing: [] };
+      const rootItem = items[0];
+
+      type RawIncoming = { from?: CallHierarchyItem; fromRanges?: Array<{ start: Position }> };
+      type RawOutgoing = { to?: CallHierarchyItem; fromRanges?: Array<{ start: Position }> };
+
+      const [inRaw, outRaw] = await Promise.all([
+        direction === 'outgoing'
+          ? Promise.resolve(null)
+          : session.client.request('callHierarchy/incomingCalls', { item: rootItem }, 25_000, effectiveSignal).catch(() => null),
+        direction === 'incoming'
+          ? Promise.resolve(null)
+          : session.client.request('callHierarchy/outgoingCalls', { item: rootItem }, 25_000, effectiveSignal).catch(() => null),
+      ]);
+
+      const incoming: LspCallEdge[] = [];
+      if (Array.isArray(inRaw)) {
+        for (const call of inRaw as RawIncoming[]) {
+          if (!call?.from) continue;
+          const node = nodeFromHierarchyItem(session.root, source.revision, call.from);
+          if (!node) continue;
+          const callSites = (Array.isArray(call.fromRanges) ? call.fromRanges : [])
+            .map(r => r?.start)
+            .filter((p): p is Position => Boolean(p && typeof p.line === 'number' && typeof p.character === 'number'));
+          incoming.push({ node, callSites });
+        }
+      }
+
+      const outgoing: LspCallEdge[] = [];
+      if (Array.isArray(outRaw)) {
+        for (const call of outRaw as RawOutgoing[]) {
+          if (!call?.to) continue;
+          const node = nodeFromHierarchyItem(session.root, source.revision, call.to);
+          if (!node) continue;
+          const callSites = (Array.isArray(call.fromRanges) ? call.fromRanges : [])
+            .map(r => r?.start)
+            .filter((p): p is Position => Boolean(p && typeof p.line === 'number' && typeof p.character === 'number'));
+          outgoing.push({ node, callSites });
+        }
+      }
+
+      return {
+        item: nodeFromHierarchyItem(session.root, source.revision, rootItem),
+        incoming,
+        outgoing,
+      };
+    });
   }
 
   async hover(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null> {

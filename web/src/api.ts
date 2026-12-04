@@ -1,5 +1,8 @@
 export type ReviewMode = 'pr' | 'commit';
-export type PrTab = 'files' | 'commits';
+export type PrTab = 'files' | 'commits' | 'diagram';
+export type DiagramKind = 'class' | 'callGraph' | 'sequence';
+export type DiagramSide = 'before' | 'after';
+export type DiagramDiffStatus = 'added' | 'modified' | 'deleted' | 'context';
 export type DiffLayout = 'split' | 'unified';
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
@@ -140,6 +143,135 @@ export interface AnalysisState {
   progress?: number;
 }
 
+export interface ClassDiagramMember {
+  kind: 'property' | 'method';
+  name: string;
+  signature: string;
+  line: number;
+  character: number;
+  changed?: boolean;
+}
+
+export type ClassStereotype =
+  | 'class'
+  | 'data class'
+  | 'sealed class'
+  | 'abstract class'
+  | 'enum'
+  | 'interface'
+  | 'sealed interface'
+  | 'object'
+  | 'file';
+
+export interface ClassDiagramNode {
+  id: string;
+  name: string;
+  stereotype: ClassStereotype;
+  packageName: string;
+  path: string;
+  line: number;
+  character: number;
+  status: DiagramDiffStatus;
+  properties: ClassDiagramMember[];
+  methods: ClassDiagramMember[];
+}
+
+export interface ClassDiagramEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: 'extends' | 'implements' | 'depends';
+  label?: string;
+}
+
+export interface ClassDiagram {
+  kind: 'class';
+  revision: string;
+  side: DiagramSide;
+  nodes: ClassDiagramNode[];
+  edges: ClassDiagramEdge[];
+  truncated: boolean;
+  warnings: string[];
+}
+
+export interface CallGraphNode {
+  id: string;
+  name: string;
+  container: string;
+  path: string;
+  line: number;
+  character: number;
+  status: DiagramDiffStatus;
+  role: 'caller' | 'changed' | 'callee';
+}
+
+export interface CallGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  callLine?: number;
+  callCharacter?: number;
+}
+
+export interface CallGraphDiagram {
+  kind: 'callGraph';
+  revision: string;
+  side: DiagramSide;
+  nodes: CallGraphNode[];
+  edges: CallGraphEdge[];
+  truncated: boolean;
+  warnings: string[];
+}
+
+export interface SequenceEntryOption {
+  id: string;
+  name: string;
+  container: string;
+  path: string;
+  line: number;
+  character: number;
+  status: DiagramDiffStatus;
+}
+
+export interface SequenceParticipant {
+  id: string;
+  name: string;
+  sublabel?: string;
+  path: string;
+  line: number;
+  character: number;
+  status: DiagramDiffStatus;
+}
+
+export interface SequenceStep {
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+  depth: number;
+  callPath: string;
+  callLine: number;
+  callCharacter: number;
+  targetPath: string;
+  targetLine: number;
+  targetCharacter: number;
+  selfCall: boolean;
+}
+
+export interface SequenceDiagram {
+  kind: 'sequence';
+  revision: string;
+  side: DiagramSide;
+  entries: SequenceEntryOption[];
+  selectedEntryId: string | null;
+  participants: SequenceParticipant[];
+  steps: SequenceStep[];
+  truncated: boolean;
+  warnings: string[];
+}
+
+export type DiagramResult = ClassDiagram | CallGraphDiagram | SequenceDiagram;
+
 export interface DirectoryEntry {
   name: string;
   path: string;
@@ -235,6 +367,20 @@ export const api = {
   },
   hover(repoId: string, source: SourceRevision, position: SourcePosition, signal?: AbortSignal) {
     return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position }, signal);
+  },
+  diagram(
+    repoId: string,
+    params: {
+      kind: DiagramKind;
+      side: DiagramSide;
+      revision: string;
+      otherRevision?: string | null;
+      files: Array<{ before: string | null; after: string | null; status?: string }>;
+      entryId?: string | null;
+    },
+    signal?: AbortSignal,
+  ) {
+    return request<DiagramResult>('diagram', repoId, {}, params, signal);
   },
   warmAnalysis(repoId: string, revisions: string[], files?: Record<string, string[]>) {
     return request<{ states: AnalysisState[] }>('warm', repoId, {}, files ? { revisions, files } : { revisions });
