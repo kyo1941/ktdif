@@ -802,6 +802,38 @@ export function DiagramView({
             onJumpToDiff={onJumpToDiff}
           />
         </div>
+
+        <div className="diagram-edge-legend" aria-label="矢印の凡例">
+          <span className="diagram-edge-legend-item">
+            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
+              <line x1="1" y1="5" x2="17" y2="5" className="legend-line kind-extends" />
+              <path d="M 17 1.5 L 25 5 L 17 8.5 Z" className="diagram-marker-hollow" />
+            </svg>
+            <span>継承</span>
+          </span>
+          <span className="diagram-edge-legend-item">
+            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
+              <line x1="1" y1="5" x2="17" y2="5" className="legend-line kind-implements" />
+              <path d="M 17 1.5 L 25 5 L 17 8.5 Z" className="diagram-marker-hollow" />
+            </svg>
+            <span>実装</span>
+          </span>
+          <span className="diagram-edge-legend-item">
+            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
+              <circle cx="5.5" cy="5" r="4" className="diagram-marker-hollow" />
+              <path d="M 5.5 2.8 L 5.5 7.2 M 3.3 5 L 7.7 5" className="diagram-marker-open" />
+              <line x1="9.5" y1="5" x2="25" y2="5" className="legend-line kind-nested" />
+            </svg>
+            <span>ネスト</span>
+          </span>
+          <span className={`diagram-edge-legend-item${!showDepends ? ' is-off' : ''}`}>
+            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
+              <line x1="1" y1="5" x2="23" y2="5" className="legend-line kind-depends" />
+              <path d="M 17.5 1.8 L 24 5 L 17.5 8.2" className="diagram-marker-open" />
+            </svg>
+            <span>型依存</span>
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -3805,6 +3805,55 @@ dialog::backdrop {
   cursor: grabbing;
 }
 
+.diagram-edge-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 11px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  backdrop-filter: blur(6px);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.78;
+  pointer-events: none;
+  user-select: none;
+}
+
+.diagram-edge-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1;
+}
+
+.diagram-edge-legend-item.is-off {
+  opacity: 0.42;
+}
+
+.diagram-edge-legend .legend-line {
+  stroke: var(--text-secondary);
+  stroke-width: 1.4;
+}
+
+.diagram-edge-legend .legend-line.kind-implements {
+  stroke-dasharray: 4 2.5;
+}
+
+.diagram-edge-legend .legend-line.kind-nested {
+  stroke: var(--text-muted);
+}
+
+.diagram-edge-legend .legend-line.kind-depends {
+  stroke: var(--text-muted);
+  stroke-dasharray: 2 2.5;
+}
+
 .diagram-stage {
   transform-origin: 0 0;
   will-change: transform;
