@@ -7,8 +7,6 @@ import type {
   AnalysisState,
   DefinitionPort,
   HoverInfo,
-  LspCallEdge,
-  LspCallNode,
   LspDocumentSymbol,
   LspTypeNode,
 } from '../application/service.ts';
@@ -173,7 +171,6 @@ async function createSession(
           typeDefinition: { linkSupport: true },
           references: {},
           typeHierarchy: {},
-          callHierarchy: {},
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           hover: { contentFormat: ['markdown', 'plaintext'] },
         },
@@ -238,7 +235,6 @@ async function createSession(
 
 type Location = { uri?: string; targetUri?: string; range?: { start: Position; end?: Position }; targetSelectionRange?: { start: Position; end?: Position } };
 type TypeHierarchyItem = { name?: string; detail?: string; kind?: number; uri?: string; range?: { start: Position; end?: Position }; selectionRange?: { start: Position; end?: Position }; [key: string]: unknown };
-type CallHierarchyItem = { name?: string; detail?: string; kind?: number; uri?: string; range?: { start: Position; end?: Position }; selectionRange?: { start: Position; end?: Position }; [key: string]: unknown };
 type RawDocumentSymbol = {
   name?: string;
   detail?: string;
@@ -278,7 +274,7 @@ function normalizeDocumentSymbols(raw: unknown): LspDocumentSymbol[] {
 function nodeFromHierarchyItem(
   root: string,
   revision: string,
-  item: TypeHierarchyItem | CallHierarchyItem,
+  item: TypeHierarchyItem,
 ): LspTypeNode | null {
   const target = targetFromHierarchyItem(root, revision, item);
   if (!target || typeof item.name !== 'string' || !item.name) return null;
@@ -846,67 +842,6 @@ export class KotlinDefinitions implements DefinitionPort {
         item: nodeFromHierarchyItem(session.root, source.revision, rootItem),
         supertypes,
         subtypes,
-      };
-    });
-  }
-
-  async callHierarchy(
-    repo: string,
-    source: Revision,
-    position: Position,
-    text: string,
-    direction: 'both' | 'incoming' | 'outgoing',
-    signal?: AbortSignal,
-  ): Promise<{ item: LspCallNode | null; incoming: LspCallEdge[]; outgoing: LspCallEdge[] }> {
-    return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
-      const prepared = await session.client.request('textDocument/prepareCallHierarchy', { textDocument, position }, 20_000, effectiveSignal)
-        .catch(() => null);
-      const items: CallHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
-      if (!items.length) return { item: null, incoming: [], outgoing: [] };
-      const rootItem = items[0];
-
-      type RawIncoming = { from?: CallHierarchyItem; fromRanges?: Array<{ start: Position }> };
-      type RawOutgoing = { to?: CallHierarchyItem; fromRanges?: Array<{ start: Position }> };
-
-      const [inRaw, outRaw] = await Promise.all([
-        direction === 'outgoing'
-          ? Promise.resolve(null)
-          : session.client.request('callHierarchy/incomingCalls', { item: rootItem }, 25_000, effectiveSignal).catch(() => null),
-        direction === 'incoming'
-          ? Promise.resolve(null)
-          : session.client.request('callHierarchy/outgoingCalls', { item: rootItem }, 25_000, effectiveSignal).catch(() => null),
-      ]);
-
-      const incoming: LspCallEdge[] = [];
-      if (Array.isArray(inRaw)) {
-        for (const call of inRaw as RawIncoming[]) {
-          if (!call?.from) continue;
-          const node = nodeFromHierarchyItem(session.root, source.revision, call.from);
-          if (!node) continue;
-          const callSites = (Array.isArray(call.fromRanges) ? call.fromRanges : [])
-            .map(r => r?.start)
-            .filter((p): p is Position => Boolean(p && typeof p.line === 'number' && typeof p.character === 'number'));
-          incoming.push({ node, callSites });
-        }
-      }
-
-      const outgoing: LspCallEdge[] = [];
-      if (Array.isArray(outRaw)) {
-        for (const call of outRaw as RawOutgoing[]) {
-          if (!call?.to) continue;
-          const node = nodeFromHierarchyItem(session.root, source.revision, call.to);
-          if (!node) continue;
-          const callSites = (Array.isArray(call.fromRanges) ? call.fromRanges : [])
-            .map(r => r?.start)
-            .filter((p): p is Position => Boolean(p && typeof p.line === 'number' && typeof p.character === 'number'));
-          outgoing.push({ node, callSites });
-        }
-      }
-
-      return {
-        item: nodeFromHierarchyItem(session.root, source.revision, rootItem),
-        incoming,
-        outgoing,
       };
     });
   }

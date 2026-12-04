@@ -2,11 +2,10 @@ import { Fragment, useMemo, useState } from 'react';
 import type { HTMLAttributes, RefObject } from 'react';
 import type {
   Change,
+  ClassDiagram,
   CommitDetail,
   CommitEntry,
   CommitRange,
-  DiagramKind,
-  DiagramResult,
   DiagramSide,
   GitRef,
   PrTab,
@@ -37,21 +36,17 @@ interface SidebarProps {
   viewedFiles: Set<string>;
   openCommentCounts: Record<string, number>;
   fileFilter: string;
-  diagramKind: DiagramKind;
   diagramSide: DiagramSide;
   canSelectBeforeDiagram: boolean;
   canSelectAfterDiagram: boolean;
-  diagram: DiagramResult | null;
-  selectedSequenceEntryId: string | null;
+  diagram: ClassDiagram | null;
   focusedDiagramNodeId: string | null;
   onHistoryRefChange: (ref: string) => void;
   onSelectCommit: (revision: string, extendRange?: boolean) => void;
   onLoadMoreHistory: () => void;
   onFileFilterChange: (value: string) => void;
   onSelectFile: (index: number) => void;
-  onDiagramKindChange: (kind: DiagramKind) => void;
   onDiagramSideChange: (side: DiagramSide) => void;
-  onSelectSequenceEntry: (entryId: string) => void;
   onFocusDiagramNode: (nodeId: string, inspect: DiagramInspectTarget) => void;
 }
 
@@ -75,21 +70,17 @@ export function Sidebar({
   viewedFiles,
   openCommentCounts,
   fileFilter,
-  diagramKind,
   diagramSide,
   canSelectBeforeDiagram,
   canSelectAfterDiagram,
   diagram,
-  selectedSequenceEntryId,
   focusedDiagramNodeId,
   onHistoryRefChange,
   onSelectCommit,
   onLoadMoreHistory,
   onFileFilterChange,
   onSelectFile,
-  onDiagramKindChange,
   onDiagramSideChange,
-  onSelectSequenceEntry,
   onFocusDiagramNode,
 }: SidebarProps) {
   const [historyTab, setHistoryTab] = useState<'list' | 'graph'>('list');
@@ -297,32 +288,12 @@ export function Sidebar({
       {activeTab === 'diagram' ? (
         <section className="files panel diagram-sidebar-panel">
           <div className="panel-header">
-            <h2>図の種類</h2>
+            <h2>クラス図</h2>
           </div>
           <div className="diagram-sidebar-section">
-            <div className="diagram-kind-list" role="radiogroup" aria-label="図の種類">
-              {([
-                ['class', 'クラス図', '継承・実装・型依存'],
-                ['callGraph', 'コールグラフ', '変更関数の呼出元・呼出先'],
-                ['sequence', 'シーケンス図', '関数起点の静的呼出順'],
-              ] as const).map(([kind, title, desc]) => (
-                <button
-                  key={kind}
-                  type="button"
-                  role="radio"
-                  aria-checked={diagramKind === kind}
-                  className={`diagram-kind-btn${diagramKind === kind ? ' active' : ''}`}
-                  onClick={() => onDiagramKindChange(kind)}
-                >
-                  <span className="diagram-kind-title">{title}</span>
-                  <span className="diagram-kind-desc">{desc}</span>
-                </button>
-              ))}
-            </div>
-
             <div className="diagram-side-switch">
               <span className="diagram-section-label">対象リビジョン</span>
-              <div className="segmented small" role="tablist" aria-label="図の対象リビジョン">
+              <div className="segmented small" role="tablist" aria-label="クラス図の対象リビジョン">
                 <button
                   type="button"
                   role="tab"
@@ -355,113 +326,49 @@ export function Sidebar({
           </div>
 
           <div className="panel-header diagram-list-header">
-            <h2>{diagramKind === 'sequence' ? '起点関数' : '図の要素'}</h2>
-            <span className="count-pill">
-              {diagram?.kind === 'sequence'
-                ? diagram.entries.length
-                : diagram
-                  ? diagram.nodes.length
-                  : 0}
-            </span>
+            <h2>クラス一覧</h2>
+            <span className="count-pill">{diagram ? diagram.nodes.length : 0}</span>
           </div>
 
           <div className="file-filter-wrap">
             <input
               type="search"
-              placeholder={diagramKind === 'sequence' ? '関数を絞り込む…' : 'ノードを絞り込む…'}
-              aria-label="図の要素を絞り込む"
+              placeholder="クラスを絞り込む…"
+              aria-label="クラスを絞り込む"
               value={diagramFilter}
               onChange={e => setDiagramFilter(e.target.value)}
             />
           </div>
 
           <div className="scroll-list diagram-element-list">
-            {diagram?.kind === 'sequence' ? (
-              diagram.entries
-                .filter(entry => {
-                  const q = diagramFilter.trim().toLowerCase();
-                  return !q || entry.name.toLowerCase().includes(q) || entry.container.toLowerCase().includes(q);
-                })
-                .map(entry => {
-                  const active = (selectedSequenceEntryId ?? diagram.selectedEntryId) === entry.id;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className={`list-button diagram-element-item${active ? ' active' : ''}`}
-                      aria-current={active ? 'true' : 'false'}
-                      title={`${entry.path}:${entry.line + 1}`}
-                      onClick={() => onSelectSequenceEntry(entry.id)}
-                    >
-                      <span className="diagram-el-row">
-                        <span className={`diagram-status-dot status-${entry.status}`} />
-                        <span className="entry-subject">{entry.name}()</span>
-                      </span>
-                      <span className="entry-meta">
-                        <span>{entry.container}</span>
-                      </span>
-                    </button>
-                  );
-                })
-            ) : diagram?.kind === 'class' ? (
-              diagram.nodes
-                .filter(node => {
-                  const q = diagramFilter.trim().toLowerCase();
-                  return !q || node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q);
-                })
-                .map(node => (
-                  <button
-                    key={node.id}
-                    type="button"
-                    className={`list-button diagram-element-item${focusedDiagramNodeId === node.id ? ' active' : ''}`}
-                    aria-current={focusedDiagramNodeId === node.id ? 'true' : 'false'}
-                    title={node.path}
-                    onClick={() => onFocusDiagramNode(node.id, {
-                      source: { revision: diagram.revision, path: node.path },
-                      position: { line: node.line, character: node.character },
-                      side: diagram.side,
-                      symbol: node.name,
-                    })}
-                  >
-                    <span className="diagram-el-row">
-                      <span className={`diagram-status-dot status-${node.status}`} />
-                      <span className="entry-subject">{node.name}</span>
-                    </span>
-                    <span className="entry-meta">
-                      <span>{node.stereotype}</span>
-                    </span>
-                  </button>
-                ))
-            ) : diagram?.kind === 'callGraph' ? (
-              diagram.nodes
-                .filter(node => {
-                  const q = diagramFilter.trim().toLowerCase();
-                  return !q || node.name.toLowerCase().includes(q) || node.container.toLowerCase().includes(q);
-                })
-                .map(node => (
-                  <button
-                    key={node.id}
-                    type="button"
-                    className={`list-button diagram-element-item${focusedDiagramNodeId === node.id ? ' active' : ''}`}
-                    aria-current={focusedDiagramNodeId === node.id ? 'true' : 'false'}
-                    title={`${node.path}:${node.line + 1}`}
-                    onClick={() => onFocusDiagramNode(node.id, {
-                      source: { revision: diagram.revision, path: node.path },
-                      position: { line: node.line, character: node.character },
-                      side: diagram.side,
-                      symbol: node.name,
-                    })}
-                  >
-                    <span className="diagram-el-row">
-                      <span className={`diagram-status-dot status-${node.status}`} />
-                      <span className="entry-subject">{node.name}()</span>
-                    </span>
-                    <span className="entry-meta">
-                      <span>{node.container}</span>
-                    </span>
-                  </button>
-                ))
-            ) : null}
+            {diagram?.nodes
+              .filter(node => {
+                const q = diagramFilter.trim().toLowerCase();
+                return !q || node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q);
+              })
+              .map(node => (
+                <button
+                  key={node.id}
+                  type="button"
+                  className={`list-button diagram-element-item${focusedDiagramNodeId === node.id ? ' active' : ''}`}
+                  aria-current={focusedDiagramNodeId === node.id ? 'true' : 'false'}
+                  title={node.path}
+                  onClick={() => onFocusDiagramNode(node.id, {
+                    source: { revision: diagram.revision, path: node.path },
+                    position: { line: node.line, character: node.character },
+                    side: diagram.side,
+                    symbol: node.name,
+                  })}
+                >
+                  <span className="diagram-el-row">
+                    <span className={`diagram-status-dot status-${node.status}`} />
+                    <span className="entry-subject">{node.name}</span>
+                  </span>
+                  <span className="entry-meta">
+                    <span>{node.stereotype}</span>
+                  </span>
+                </button>
+              ))}
           </div>
         </section>
       ) : (

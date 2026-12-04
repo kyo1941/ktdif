@@ -6,7 +6,7 @@ import test from 'node:test';
 import { detectStereotype, extractDependencyTypeRefs } from '../src/application/diagrams.ts';
 import { review } from '../src/application/service.ts';
 import { repository } from '../src/infrastructure/repository.ts';
-import { layoutCallGraph, layoutClassDiagram, layoutSequenceDiagram } from '../web/src/lib/diagramLayout.ts';
+import { layoutClassDiagram } from '../web/src/lib/diagramLayout.ts';
 import { isEditableTarget, resolveDiagramZoomAction } from '../web/src/lib/diagramShortcuts.ts';
 
 test('detectStereotype and extractDependencyTypeRefs parse Kotlin class metadata deterministically', () => {
@@ -34,7 +34,7 @@ test('detectStereotype and extractDependencyTypeRefs parse Kotlin class metadata
   );
 });
 
-test('diagram builds class diagram, call graph, and sequence diagram from LSP primitives and lays them out', async () => {
+test('diagram builds class diagram from LSP primitives, caches it, and lays out hierarchy', async () => {
   const worktree = await mkdtemp(join(tmpdir(), 'ktdif-diagram-'));
   const rev = '4'.repeat(40);
   try {
@@ -61,16 +61,6 @@ test('diagram builds class diagram, call graph, and sequence diagram from LSP pr
       'class RoomShoppingRepo(private val dao: ItemDao) : ShoppingRepo {',
       '  override fun saveItem(id: String) {',
       '    dao.insert(id)',
-      '  }',
-      '}',
-      '',
-    ].join('\n'));
-    await writeFile(join(worktree, 'src/ViewModel.kt'), [
-      'package demo.shop',
-      '',
-      'class ShoppingViewModel(private val repo: ShoppingRepo) {',
-      '  fun onSave(id: String) {',
-      '    repo.saveItem(id)',
       '  }',
       '}',
       '',
@@ -112,21 +102,6 @@ test('diagram builds class diagram, call graph, and sequence diagram from LSP pr
             ],
           }];
         }
-        if (source.path === 'src/ViewModel.kt') {
-          return [{
-            name: 'ShoppingViewModel',
-            kind: 5,
-            range: { start: { line: 2, character: 0 }, end: { line: 6, character: 1 } },
-            selectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 23 } },
-            children: [{
-              name: 'onSave',
-              kind: 6,
-              range: { start: { line: 3, character: 2 }, end: { line: 5, character: 3 } },
-              selectionRange: { start: { line: 3, character: 6 }, end: { line: 3, character: 12 } },
-              children: [],
-            }],
-          }];
-        }
         return [];
       },
       async typeHierarchyGraph(_root, source) {
@@ -139,37 +114,10 @@ test('diagram builds class diagram, call graph, and sequence diagram from LSP pr
         }
         return { item: null, supertypes: [], subtypes: [] };
       },
-      async callHierarchy(_root, source, position, _text, direction) {
-        if (source.path === 'src/RoomShoppingRepo.kt' && position.line === 3) {
-          return {
-            item: { name: 'saveItem', kind: 6, revision: rev, path: source.path, line: 3, character: 15 },
-            incoming: direction === 'outgoing' ? [] : [{
-              node: { name: 'onSave', kind: 6, revision: rev, path: 'src/ViewModel.kt', line: 3, character: 6 },
-              callSites: [{ line: 4, character: 9 }],
-            }],
-            outgoing: direction === 'incoming' ? [] : [{
-              node: { name: 'insert', kind: 6, revision: rev, path: 'src/ItemDao.kt', line: 3, character: 6 },
-              callSites: [{ line: 4, character: 8 }],
-            }],
-          };
-        }
-        if (source.path === 'src/ViewModel.kt' && position.line === 3) {
-          return {
-            item: { name: 'onSave', kind: 6, revision: rev, path: source.path, line: 3, character: 6 },
-            incoming: [],
-            outgoing: direction === 'incoming' ? [] : [{
-              node: { name: 'saveItem', kind: 6, revision: rev, path: 'src/RoomShoppingRepo.kt', line: 3, character: 15 },
-              callSites: [{ line: 4, character: 9 }],
-            }],
-          };
-        }
-        return { item: null, incoming: [], outgoing: [] };
-      },
     });
 
     const files = [{ before: null, after: 'src/RoomShoppingRepo.kt', status: 'A' }];
 
-    // 1. Class diagram
     const classResult = await app.diagram('/repo', {
       kind: 'class',
       side: 'after',
@@ -193,40 +141,6 @@ test('diagram builds class diagram, call graph, and sequence diagram from LSP pr
     const cachedClass = await app.diagram('/repo', { kind: 'class', side: 'after', revision: rev, files });
     assert.equal(docSymbolCalls, callsBeforeCache);
     assert.deepEqual(cachedClass, classResult);
-
-    // 2. Call graph
-    const callResult = await app.diagram('/repo', {
-      kind: 'callGraph',
-      side: 'after',
-      revision: rev,
-      files,
-    });
-    assert.equal(callResult.kind, 'callGraph');
-    assert.deepEqual(
-      callResult.nodes.map(n => `${n.role}:${n.container}.${n.name}`).sort(),
-      ['callee:ItemDao.insert', 'caller:ShoppingViewModel.onSave', 'changed:RoomShoppingRepo.saveItem'],
-    );
-    assert.equal(callResult.edges.length, 2);
-
-    const callLayout = layoutCallGraph(callResult);
-    const callerX = callLayout.nodes.find(n => n.node.role === 'caller')!.x;
-    const changedX = callLayout.nodes.find(n => n.node.role === 'changed')!.x;
-    const calleeX = callLayout.nodes.find(n => n.node.role === 'callee')!.x;
-    assert.ok(callerX < changedX && changedX < calleeX);
-
-    // 3. Sequence diagram starting from ViewModel.onSave -> RoomShoppingRepo.saveItem -> ItemDao.insert
-    const seqResult = await app.diagram('/repo', {
-      kind: 'sequence',
-      side: 'after',
-      revision: rev,
-      files: [{ before: null, after: 'src/ViewModel.kt', status: 'A' }],
-    });
-    assert.equal(seqResult.kind, 'sequence');
-    assert.deepEqual(seqResult.participants.map(p => p.name), ['ShoppingViewModel', 'RoomShoppingRepo', 'ItemDao']);
-    assert.deepEqual(seqResult.steps.map(s => s.label), ['onSave()', 'saveItem()', 'insert()']);
-
-    const seqLayout = layoutSequenceDiagram(seqResult);
-    assert.ok(seqLayout.steps[0].y < seqLayout.steps[1].y && seqLayout.steps[1].y < seqLayout.steps[2].y);
   } finally {
     await rm(worktree, { recursive: true, force: true });
   }

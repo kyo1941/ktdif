@@ -2,12 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import type {
   Change,
+  ClassDiagram,
   CommitDetail,
   CommitEntry,
   CommitRange,
   Comparison,
-  DiagramKind,
-  DiagramResult,
   DiagramSide,
   DiffLayout,
   GitRef,
@@ -134,10 +133,8 @@ export function App() {
   const [inspectorEntries, setInspectorEntries] = useState<InspectorEntry[]>([]);
   const [inspectorIndex, setInspectorIndex] = useState(-1);
 
-  const [diagramKind, setDiagramKind] = useState<DiagramKind>('class');
   const [diagramSide, setDiagramSide] = useState<DiagramSide>('after');
-  const [sequenceEntryId, setSequenceEntryId] = useState<string | null>(null);
-  const [diagramData, setDiagramData] = useState<DiagramResult | null>(null);
+  const [diagramData, setDiagramData] = useState<ClassDiagram | null>(null);
   const [diagramLoading, setDiagramLoading] = useState(false);
   const [diagramError, setDiagramError] = useState('');
   const [focusedDiagramNodeId, setFocusedDiagramNodeId] = useState<string | null>(null);
@@ -632,7 +629,6 @@ export function App() {
     setDiagramData(null);
     setDiagramError('');
     setDiagramLoading(false);
-    setSequenceEntryId(null);
     setFocusedDiagramNodeId(null);
     ++inspectorReqRef.current;
     setInspectorOpen(false);
@@ -1304,7 +1300,6 @@ export function App() {
   }, [canSelectAfterDiagram, canSelectBeforeDiagram, diagramSide]);
 
   useEffect(() => {
-    setSequenceEntryId(null);
     setFocusedDiagramNodeId(null);
     setDiagramData(null);
     setDiagramError('');
@@ -1336,21 +1331,17 @@ export function App() {
     void api.diagram(
       repo.id,
       {
-        kind: diagramKind,
+        kind: 'class',
         side: diagramSide,
         revision: diagramRevision,
         otherRevision: diagramOtherRevision,
         files: payloadFiles,
-        entryId: diagramKind === 'sequence' ? sequenceEntryId : null,
       },
       controller.signal,
     ).then(result => {
       if (controller.signal.aborted) return;
       if (diagramAbortRef.current === controller) diagramAbortRef.current = null;
       setDiagramData(result);
-      if (result.kind === 'sequence' && !sequenceEntryId && result.selectedEntryId) {
-        setSequenceEntryId(result.selectedEntryId);
-      }
       setDiagramLoading(false);
     }).catch(error => {
       if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
@@ -1365,7 +1356,6 @@ export function App() {
   }, [
     activeSet.files,
     diagramHasKotlinFiles,
-    diagramKind,
     diagramOtherRevision,
     diagramReady,
     diagramReloadNonce,
@@ -1373,7 +1363,6 @@ export function App() {
     diagramSide,
     prTab,
     repo,
-    sequenceEntryId,
   ]);
 
   const inspectFromDiagram = useCallback(async (target: DiagramInspectTarget) => {
@@ -1849,12 +1838,10 @@ export function App() {
               viewedFiles={viewedFiles}
               openCommentCounts={openCommentCounts}
               fileFilter={fileFilter}
-              diagramKind={diagramKind}
               diagramSide={diagramSide}
               canSelectBeforeDiagram={canSelectBeforeDiagram}
               canSelectAfterDiagram={canSelectAfterDiagram}
               diagram={diagramData}
-              selectedSequenceEntryId={sequenceEntryId}
               focusedDiagramNodeId={focusedDiagramNodeId}
               onHistoryRefChange={nextRef => {
                 if (repo) void changeHistory(repo, nextRef);
@@ -1865,17 +1852,8 @@ export function App() {
               onLoadMoreHistory={() => void loadMoreHistory()}
               onFileFilterChange={setFileFilter}
               onSelectFile={jumpToFile}
-              onDiagramKindChange={nextKind => {
-                setDiagramKind(nextKind);
-                setFocusedDiagramNodeId(null);
-              }}
               onDiagramSideChange={nextSide => {
                 setDiagramSide(nextSide);
-                setSequenceEntryId(null);
-                setFocusedDiagramNodeId(null);
-              }}
-              onSelectSequenceEntry={entryId => {
-                setSequenceEntryId(entryId);
                 setFocusedDiagramNodeId(null);
               }}
               onFocusDiagramNode={(nodeId, target) => {
@@ -1911,7 +1889,6 @@ export function App() {
             />
           ) : prTab === 'diagram' ? (
             <DiagramView
-              kind={diagramKind}
               side={diagramSide}
               revision={diagramRevision}
               hasKotlinFiles={diagramHasKotlinFiles}

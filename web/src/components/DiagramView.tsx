@@ -2,20 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type {
   AnalysisState,
-  CallGraphDiagram,
   ClassDiagram,
-  DiagramKind,
-  DiagramResult,
   DiagramSide,
-  SequenceDiagram,
   SourcePosition,
   SourceRevision,
 } from '../api';
-import {
-  layoutCallGraph,
-  layoutClassDiagram,
-  layoutSequenceDiagram,
-} from '../lib/diagramLayout';
+import { layoutClassDiagram } from '../lib/diagramLayout';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
 
 export interface DiagramInspectTarget {
@@ -26,7 +18,6 @@ export interface DiagramInspectTarget {
 }
 
 interface DiagramViewProps {
-  kind: DiagramKind;
   side: DiagramSide;
   revision: string | null;
   hasKotlinFiles: boolean;
@@ -35,18 +26,12 @@ interface DiagramViewProps {
   warmPending: boolean;
   loading: boolean;
   error: string;
-  diagram: DiagramResult | null;
+  diagram: ClassDiagram | null;
   focusedNodeId: string | null;
   onWarmNow: () => void;
   onRetry: () => void;
   onInspect: (target: DiagramInspectTarget) => void;
 }
-
-const kindLabels: Record<DiagramKind, string> = {
-  class: 'クラス図',
-  callGraph: 'コールグラフ',
-  sequence: 'シーケンス図',
-};
 
 function truncateSvgText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -249,249 +234,7 @@ function ClassDiagramSvg({
   );
 }
 
-function CallGraphSvg({
-  diagram,
-  hoveredId,
-  focusedId,
-  onHover,
-  onInspect,
-}: {
-  diagram: CallGraphDiagram;
-  hoveredId: string | null;
-  focusedId: string | null;
-  onHover: (id: string | null) => void;
-  onInspect: (target: DiagramInspectTarget) => void;
-}) {
-  const layout = useMemo(() => layoutCallGraph(diagram), [diagram]);
-
-  const connectedNodes = useMemo(() => {
-    if (!hoveredId) return null;
-    const set = new Set<string>([hoveredId]);
-    for (const edge of diagram.edges) {
-      if (edge.from === hoveredId) set.add(edge.to);
-      if (edge.to === hoveredId) set.add(edge.from);
-    }
-    return set;
-  }, [diagram.edges, hoveredId]);
-
-  return (
-    <svg
-      className="diagram-svg"
-      width={layout.width}
-      height={layout.height}
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      role="img"
-      aria-label="Kotlin コールグラフ"
-    >
-      <defs>
-        <marker id="kt-call-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M 1 1.5 L 9 5 L 1 8.5 Z" className="diagram-marker-solid" />
-        </marker>
-        <marker id="kt-call-arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M 1 1.5 L 9 5 L 1 8.5 Z" className="diagram-marker-accent" />
-        </marker>
-      </defs>
-
-      <g className="diagram-columns">
-        {layout.columns.map(col => (
-          <text key={col.role} x={col.x + col.width / 2} y={40} textAnchor="middle" className="diagram-col-title">
-            {col.title}
-          </text>
-        ))}
-      </g>
-
-      <g className="diagram-edges">
-        {layout.edges.map(({ edge, path }) => {
-          const highlighted = hoveredId ? (edge.from === hoveredId || edge.to === hoveredId) : false;
-          const dimmed = Boolean(hoveredId && !highlighted);
-          return (
-            <path
-              key={edge.id}
-              d={path}
-              fill="none"
-              className={`diagram-call-edge${highlighted ? ' highlighted' : ''}${dimmed ? ' dimmed' : ''}`}
-              markerEnd={highlighted ? 'url(#kt-call-arrow-active)' : 'url(#kt-call-arrow)'}
-            />
-          );
-        })}
-      </g>
-
-      <g className="diagram-nodes">
-        {layout.nodes.map(box => {
-          const { node } = box;
-          const dimmed = Boolean(connectedNodes && !connectedNodes.has(node.id));
-          const isFocused = focusedId === node.id;
-          const badge = statusBadgeLabel(node.status);
-          return (
-            <g
-              key={node.id}
-              className={`diagram-call-node role-${node.role} status-${node.status}${dimmed ? ' dimmed' : ''}${isFocused ? ' focused' : ''}`}
-              onMouseEnter={() => onHover(node.id)}
-              onMouseLeave={() => onHover(null)}
-              onClick={event => {
-                event.stopPropagation();
-                onInspect({
-                  source: { revision: diagram.revision, path: node.path },
-                  position: { line: node.line, character: node.character },
-                  side: diagram.side,
-                  symbol: node.name,
-                });
-              }}
-            >
-              <rect
-                x={box.x}
-                y={box.y}
-                width={box.width}
-                height={box.height}
-                rx={8}
-                className="diagram-card-bg"
-              />
-              <text x={box.x + 12} y={box.y + 19} className="diagram-call-container">
-                {truncateSvgText(node.container, 24)}
-              </text>
-              {badge && (
-                <text x={box.x + box.width - 10} y={box.y + 19} textAnchor="end" className={`diagram-status-tag status-${node.status}`}>
-                  {badge}
-                </text>
-              )}
-              <text x={box.x + 12} y={box.y + 39} className="diagram-call-fn">
-                {truncateSvgText(`${node.name}()`, 26)}
-              </text>
-            </g>
-          );
-        })}
-      </g>
-    </svg>
-  );
-}
-
-function SequenceDiagramSvg({
-  diagram,
-  focusedId,
-  onInspect,
-}: {
-  diagram: SequenceDiagram;
-  focusedId: string | null;
-  onInspect: (target: DiagramInspectTarget) => void;
-}) {
-  const layout = useMemo(() => layoutSequenceDiagram(diagram), [diagram]);
-
-  return (
-    <svg
-      className="diagram-svg"
-      width={layout.width}
-      height={layout.height}
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      role="img"
-      aria-label="Kotlin シーケンス図"
-    >
-      <defs>
-        <marker id="kt-seq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
-          <path d="M 1 1.5 L 9 5 L 1 8.5 Z" className="diagram-marker-accent" />
-        </marker>
-      </defs>
-
-      {/* Lifelines */}
-      <g className="diagram-lifelines">
-        {layout.participants.map(p => (
-          <line
-            key={`line-${p.participant.id}`}
-            x1={p.centerX}
-            y1={layout.lifelineTop}
-            x2={p.centerX}
-            y2={layout.lifelineBottom}
-            className="diagram-lifeline"
-          />
-        ))}
-      </g>
-
-      {/* Participant headers */}
-      <g className="diagram-participants">
-        {layout.participants.map(p => {
-          const isFocused = focusedId === p.participant.id;
-          return (
-            <g
-              key={p.participant.id}
-              className={`diagram-participant status-${p.participant.status}${isFocused ? ' focused' : ''}`}
-              onClick={event => {
-                event.stopPropagation();
-                onInspect({
-                  source: { revision: diagram.revision, path: p.participant.path },
-                  position: { line: p.participant.line, character: p.participant.character },
-                  side: diagram.side,
-                  symbol: p.participant.name,
-                });
-              }}
-            >
-              <rect x={p.x} y={26} width={p.width} height={p.height} rx={8} className="diagram-card-bg" />
-              <text x={p.centerX} y={p.participant.sublabel ? 47 : 54} textAnchor="middle" className="diagram-node-title">
-                {truncateSvgText(p.participant.name, 19)}
-              </text>
-              {p.participant.sublabel && (
-                <text x={p.centerX} y={63} textAnchor="middle" className="diagram-node-pkg">
-                  {truncateSvgText(p.participant.sublabel, 22)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </g>
-
-      {/* Sequence steps */}
-      <g className="diagram-seq-steps">
-        {layout.steps.map(({ step, index, y, x1, x2, labelX, labelY }) => {
-          const activationOffset = Math.min(2, step.depth) * 4;
-          const arrowPath = step.selfCall
-            ? `M ${x1 + activationOffset} ${y} L ${x1 + activationOffset + 42} ${y} L ${x1 + activationOffset + 42} ${y + 22} L ${x1 + activationOffset + 6} ${y + 22}`
-            : `M ${x1} ${y} L ${x2 > x1 ? x2 - 6 : x2 + 6} ${y}`;
-
-          return (
-            <g
-              key={step.id}
-              className={`diagram-seq-step depth-${Math.min(3, step.depth)}`}
-              onClick={event => {
-                event.stopPropagation();
-                onInspect({
-                  source: { revision: diagram.revision, path: step.targetPath },
-                  position: { line: step.targetLine, character: step.targetCharacter },
-                  side: diagram.side,
-                  symbol: step.label.replace(/\(\)$/, ''),
-                });
-              }}
-            >
-              {/* Target activation bar */}
-              <rect
-                x={x2 - 4 + activationOffset}
-                y={y - 4}
-                width={8}
-                height={step.selfCall ? 28 : 20}
-                rx={2}
-                className="diagram-activation-bar"
-              />
-              <path
-                d={arrowPath}
-                fill="none"
-                className="diagram-seq-arrow"
-                markerEnd="url(#kt-seq-arrow)"
-              />
-              <text
-                x={step.selfCall ? labelX + 4 : labelX}
-                y={labelY}
-                textAnchor={step.selfCall ? 'start' : 'middle'}
-                className="diagram-seq-label"
-              >
-                {`${index}. ${truncateSvgText(step.label, 28)}`}
-              </text>
-            </g>
-          );
-        })}
-      </g>
-    </svg>
-  );
-}
-
 export function DiagramView({
-  kind,
   side,
   revision,
   hasKotlinFiles,
@@ -519,15 +262,7 @@ export function DiagramView({
 
   const dims = useMemo(() => {
     if (!diagram) return { width: 640, height: 320 };
-    if (diagram.kind === 'class') {
-      const l = layoutClassDiagram(diagram);
-      return { width: l.width, height: l.height };
-    }
-    if (diagram.kind === 'callGraph') {
-      const l = layoutCallGraph(diagram);
-      return { width: l.width, height: l.height };
-    }
-    const l = layoutSequenceDiagram(diagram);
+    const l = layoutClassDiagram(diagram);
     return { width: l.width, height: l.height };
   }, [diagram]);
 
@@ -590,7 +325,7 @@ export function DiagramView({
     !loading &&
     !error &&
     diagram &&
-    (diagram.kind === 'sequence' ? diagram.participants.length > 0 : diagram.nodes.length > 0),
+    diagram.nodes.length > 0,
   );
 
   useEffect(() => {
@@ -624,7 +359,6 @@ export function DiagramView({
         });
         return;
       }
-      // Regular trackpad/wheel pans smoothly inside the canvas.
       setViewport(prev => ({
         ...prev,
         x: prev.x - event.deltaX,
@@ -638,7 +372,7 @@ export function DiagramView({
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest('.diagram-class-node, .diagram-call-node, .diagram-participant, .diagram-seq-step, button')) {
+    if (target.closest('.diagram-class-node, button')) {
       return;
     }
     setDragging(true);
@@ -670,7 +404,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>{side === 'before' ? '変更前' : '変更後'}に Kotlin ファイルがありません</h2>
-        <p>クラス図・コールグラフ・シーケンス図は、diff に含まれる Kotlin ファイルから生成されます。</p>
+        <p>クラス図は、diff に含まれる Kotlin ファイルから生成されます。</p>
       </div>
     );
   }
@@ -680,7 +414,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP を準備中…</h2>
-        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの解析を準備しています。完了すると{kindLabels[kind]}を自動で生成します。</p>
+        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの解析を準備しています。完了するとクラス図を自動で生成します。</p>
         <div className="diagram-wait-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={8}>
           <div className="diagram-wait-fill" style={{ width: '8%' }} />
         </div>
@@ -692,7 +426,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP の解析が必要です</h2>
-        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの Kotlin LSP 解析が完了すると、{kindLabels[kind]}を自動で生成します。</p>
+        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの Kotlin LSP 解析が完了すると、クラス図を自動で生成します。</p>
         <button type="button" className="primary" onClick={onWarmNow}>
           Kotlin 解析を開始する
         </button>
@@ -705,7 +439,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP を解析中…</h2>
-        <p>{analysisState?.detail || 'Gradle プロジェクトを取り込んでいます。完了すると自動で図を生成します。'}</p>
+        <p>{analysisState?.detail || 'Gradle プロジェクトを取り込んでいます。完了すると自動でクラス図を生成します。'}</p>
         <div className="diagram-wait-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
           <div className="diagram-wait-fill" style={{ width: `${pct}%` }} />
         </div>
@@ -729,8 +463,8 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
-        <h2>{kindLabels[kind]}を生成中…</h2>
-        <p>Kotlin LSP からシンボル・階層・呼び出し関係を取得しています。</p>
+        <h2>クラス図を生成中…</h2>
+        <p>Kotlin LSP からシンボル・型階層・依存関係を取得しています。</p>
       </div>
     );
   }
@@ -738,7 +472,7 @@ export function DiagramView({
   if (error) {
     return (
       <div className="diagram-empty-state">
-        <h2>図の生成に失敗しました</h2>
+        <h2>クラス図の生成に失敗しました</h2>
         <p>{error}</p>
         <button type="button" className="primary" onClick={onRetry}>
           再試行
@@ -749,15 +483,11 @@ export function DiagramView({
 
   if (!diagram) return null;
 
-  const isEmpty = diagram.kind === 'sequence'
-    ? diagram.participants.length === 0
-    : diagram.nodes.length === 0;
-
-  if (isEmpty) {
+  if (diagram.nodes.length === 0) {
     return (
       <div className="diagram-empty-state">
-        <h2>表示できる{kindLabels[kind]}の要素が見つかりませんでした</h2>
-        <p>この diff 範囲に変更された Kotlin の{kind === 'class' ? '型定義' : '関数・メソッド'}が含まれていません。</p>
+        <h2>表示できるクラス・型が見つかりませんでした</h2>
+        <p>この diff 範囲に Kotlin の型定義が含まれていません。</p>
       </div>
     );
   }
@@ -766,14 +496,12 @@ export function DiagramView({
     <div className="diagram-shell">
       <div className="diagram-toolbar">
         <div className="diagram-toolbar-left">
-          <strong className="diagram-toolbar-title">{kindLabels[diagram.kind]}</strong>
+          <strong className="diagram-toolbar-title">クラス図</strong>
           <span className={`side-badge ${diagram.side}`}>
             {diagram.side === 'before' ? '変更前' : '変更後'}
           </span>
           <span className="diagram-toolbar-meta">
-            {diagram.kind === 'sequence'
-              ? `${diagram.participants.length} クラス · ${diagram.steps.length} ステップ`
-              : `${diagram.nodes.length} ノード · ${diagram.edges.length} 関連`}
+            {`${diagram.nodes.length} クラス · ${diagram.edges.length} 関連`}
           </span>
           {diagram.warnings.length > 0 && (
             <span className="diagram-warning-pill" title={diagram.warnings.join('\n')}>
@@ -782,7 +510,7 @@ export function DiagramView({
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">ドラッグで移動 · +/−/0/F でズーム · クリックでコード表示</span>
+          <span className="diagram-hint">ドラッグで移動 · ;/−/0/F でズーム · クリックでコード表示</span>
           <div className="diagram-zoom-group" role="group" aria-label="ズーム操作">
             <button
               type="button"
@@ -803,7 +531,7 @@ export function DiagramView({
             <button
               type="button"
               className="ghost-btn small-btn"
-              title={`拡大 (+ / ${modLabel}+)`}
+              title={`拡大 (; / + / ${modLabel}+)`}
               onClick={zoomIn}
             >
               +
@@ -832,31 +560,13 @@ export function DiagramView({
           className="diagram-stage"
           style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
         >
-          {diagram.kind === 'class' && (
-            <ClassDiagramSvg
-              diagram={diagram}
-              hoveredId={hoveredId}
-              focusedId={focusedNodeId}
-              onHover={setHoveredId}
-              onInspect={onInspect}
-            />
-          )}
-          {diagram.kind === 'callGraph' && (
-            <CallGraphSvg
-              diagram={diagram}
-              hoveredId={hoveredId}
-              focusedId={focusedNodeId}
-              onHover={setHoveredId}
-              onInspect={onInspect}
-            />
-          )}
-          {diagram.kind === 'sequence' && (
-            <SequenceDiagramSvg
-              diagram={diagram}
-              focusedId={focusedNodeId}
-              onInspect={onInspect}
-            />
-          )}
+          <ClassDiagramSvg
+            diagram={diagram}
+            hoveredId={hoveredId}
+            focusedId={focusedNodeId}
+            onHover={setHoveredId}
+            onInspect={onInspect}
+          />
         </div>
       </div>
     </div>

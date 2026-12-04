@@ -289,7 +289,6 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         const otherRevision = typeof input.otherRevision === 'string' && input.otherRevision
           ? string(input.otherRevision, 'other commit')
           : null;
-        const entryId = typeof input.entryId === 'string' && input.entryId ? input.entryId : null;
         const files = validateDiagramFiles(input.files);
         const abortController = new AbortController();
         const onClose = () => {
@@ -299,7 +298,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         try {
           result = await service.diagram(
             root,
-            { kind, side, revision, otherRevision, files, entryId },
+            { kind, side, revision, otherRevision, files },
             abortController.signal,
           );
         } finally {

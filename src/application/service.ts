@@ -3,15 +3,13 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyReferenceAccess } from './access.ts';
 import type { ReferenceAccess } from './access.ts';
 import {
-  buildCallGraphDiagram,
   buildClassDiagram,
-  buildSequenceDiagram,
   normalizeDiagramRevision,
 } from './diagrams.ts';
 import type {
+  ClassDiagram,
   DiagramFileInput,
   DiagramKind,
-  DiagramResult,
   DiagramSide,
 } from './diagrams.ts';
 import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
@@ -128,21 +126,6 @@ export type LspTypeNode = {
   character: number;
 };
 
-export type LspCallNode = {
-  name: string;
-  detail?: string;
-  kind: number;
-  revision: string;
-  path: string;
-  line: number;
-  character: number;
-};
-
-export type LspCallEdge = {
-  node: LspCallNode;
-  callSites: Position[];
-};
-
 export interface DefinitionPort {
   find(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   references?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
@@ -158,14 +141,6 @@ export interface DefinitionPort {
     text: string,
     signal?: AbortSignal,
   ): Promise<{ item: LspTypeNode | null; supertypes: LspTypeNode[]; subtypes: LspTypeNode[] }>;
-  callHierarchy?(
-    root: string,
-    source: Revision,
-    position: Position,
-    text: string,
-    direction: 'both' | 'incoming' | 'outgoing',
-    signal?: AbortSignal,
-  ): Promise<{ item: LspCallNode | null; incoming: LspCallEdge[]; outgoing: LspCallEdge[] }>;
   warm?(root: string, revisions: string[], filesByRevision?: Record<string, string[]>): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
@@ -246,10 +221,10 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
   const blobCache = new Map<string, CachedFile>();
   const inFlightBlobs = new Map<string, Promise<CachedFile>>();
   const navCache = new Map<string, { kind: NavigationKind; targets: ResolvedTarget[] }>();
-  const diagramCache = new Map<string, DiagramResult>();
+  const diagramCache = new Map<string, ClassDiagram>();
   let cachedBytes = 0;
 
-  function diagramCacheSet(key: string, value: DiagramResult) {
+  function diagramCacheSet(key: string, value: ClassDiagram) {
     diagramCache.delete(key);
     diagramCache.set(key, value);
     if (diagramCache.size > MAX_CACHED_DIAGRAMS) {
@@ -1033,14 +1008,13 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       revision: string;
       otherRevision?: string | null;
       files: ReadonlyArray<DiagramFileInput>;
-      entryId?: string | null;
     },
     signal?: AbortSignal,
-  ): Promise<DiagramResult> {
+  ): Promise<ClassDiagram> {
     const validRev = normalizeDiagramRevision(params.revision);
     const validOther = params.otherRevision ? normalizeDiagramRevision(params.otherRevision) : null;
     const filesKey = params.files.map(f => `${f.before ?? ''}>${f.after ?? ''}`).join('|');
-    const cacheKey = `${root}\0${params.kind}\0${params.side}\0${validRev}\0${validOther ?? ''}\0${params.entryId ?? ''}\0${filesKey}`;
+    const cacheKey = `${root}\0${params.kind}\0${params.side}\0${validRev}\0${validOther ?? ''}\0${filesKey}`;
     const cached = diagramCache.get(cacheKey);
     if (cached) {
       diagramCache.delete(cacheKey);
@@ -1055,7 +1029,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     const t0 = trace ? performance.now() : 0;
 
     try {
-      const ctx = {
+      const result = await buildClassDiagram({
         root,
         revision: validRev,
         otherRevision: validOther,
@@ -1065,23 +1039,15 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
         definitions,
         readFile: readRevisionFile,
         signal,
-      };
-      let result: DiagramResult;
-      if (params.kind === 'class') {
-        result = await buildClassDiagram(ctx);
-      } else if (params.kind === 'callGraph') {
-        result = await buildCallGraphDiagram(ctx);
-      } else {
-        result = await buildSequenceDiagram(ctx, params.entryId ?? null);
-      }
+      });
       if (!signal?.aborted) {
         diagramCacheSet(cacheKey, result);
         if (trace) {
           const ms = Math.round(performance.now() - t0);
-          const summary = result.kind === 'sequence'
-            ? `participants=${result.participants.length} steps=${result.steps.length}`
-            : `nodes=${result.nodes.length} edges=${result.edges.length}`;
-          console.log(`[ktdif:diagram] kind=${result.kind} side=${result.side} total=${ms}ms (${summary})`);
+          console.log(
+            `[ktdif:diagram] kind=${result.kind} side=${result.side} total=${ms}ms ` +
+            `(nodes=${result.nodes.length} edges=${result.edges.length})`,
+          );
         }
       }
       return result;

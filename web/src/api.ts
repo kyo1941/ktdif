@@ -1,6 +1,6 @@
 export type ReviewMode = 'pr' | 'commit';
 export type PrTab = 'files' | 'commits' | 'diagram';
-export type DiagramKind = 'class' | 'callGraph' | 'sequence';
+export type DiagramKind = 'class';
 export type DiagramSide = 'before' | 'after';
 export type DiagramDiffStatus = 'added' | 'modified' | 'deleted' | 'context';
 export type DiffLayout = 'split' | 'unified';
@@ -194,83 +194,7 @@ export interface ClassDiagram {
   warnings: string[];
 }
 
-export interface CallGraphNode {
-  id: string;
-  name: string;
-  container: string;
-  path: string;
-  line: number;
-  character: number;
-  status: DiagramDiffStatus;
-  role: 'caller' | 'changed' | 'callee';
-}
-
-export interface CallGraphEdge {
-  id: string;
-  from: string;
-  to: string;
-  callLine?: number;
-  callCharacter?: number;
-}
-
-export interface CallGraphDiagram {
-  kind: 'callGraph';
-  revision: string;
-  side: DiagramSide;
-  nodes: CallGraphNode[];
-  edges: CallGraphEdge[];
-  truncated: boolean;
-  warnings: string[];
-}
-
-export interface SequenceEntryOption {
-  id: string;
-  name: string;
-  container: string;
-  path: string;
-  line: number;
-  character: number;
-  status: DiagramDiffStatus;
-}
-
-export interface SequenceParticipant {
-  id: string;
-  name: string;
-  sublabel?: string;
-  path: string;
-  line: number;
-  character: number;
-  status: DiagramDiffStatus;
-}
-
-export interface SequenceStep {
-  id: string;
-  from: string;
-  to: string;
-  label: string;
-  depth: number;
-  callPath: string;
-  callLine: number;
-  callCharacter: number;
-  targetPath: string;
-  targetLine: number;
-  targetCharacter: number;
-  selfCall: boolean;
-}
-
-export interface SequenceDiagram {
-  kind: 'sequence';
-  revision: string;
-  side: DiagramSide;
-  entries: SequenceEntryOption[];
-  selectedEntryId: string | null;
-  participants: SequenceParticipant[];
-  steps: SequenceStep[];
-  truncated: boolean;
-  warnings: string[];
-}
-
-export type DiagramResult = ClassDiagram | CallGraphDiagram | SequenceDiagram;
+export type DiagramResult = ClassDiagram;
 
 export interface DirectoryEntry {
   name: string;
@@ -376,11 +300,10 @@ export const api = {
       revision: string;
       otherRevision?: string | null;
       files: Array<{ before: string | null; after: string | null; status?: string }>;
-      entryId?: string | null;
     },
     signal?: AbortSignal,
   ) {
-    return request<DiagramResult>('diagram', repoId, {}, params, signal);
+    return request<ClassDiagram>('diagram', repoId, {}, params, signal);
   },
   warmAnalysis(repoId: string, revisions: string[], files?: Record<string, string[]>) {
     return request<{ states: AnalysisState[] }>('warm', repoId, {}, files ? { revisions, files } : { revisions });
