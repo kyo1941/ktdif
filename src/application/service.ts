@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyReferenceAccess } from './access.ts';
 import type { ReferenceAccess } from './access.ts';
 import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
@@ -86,6 +88,7 @@ export type ResolvedTarget = Target & { preview: string; access?: ReferenceAcces
 export type NavigationResult = {
   kind: NavigationKind;
   targets: ResolvedTarget[];
+  initialFile?: { revision: string; path: string; text: string | null };
 };
 
 export type HoverInfo = {
@@ -100,15 +103,99 @@ export interface DefinitionPort {
   supertypes?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   typeDefinition?(root: string, source: Revision, position: Position, text: string): Promise<Target[]>;
   hover?(root: string, source: Revision, position: Position, text: string): Promise<HoverInfo | null>;
-  warm?(root: string, revisions: string[]): void;
+  warm?(root: string, revisions: string[], filesByRevision?: Record<string, string[]>): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
+  worktreeRoot?(root: string, revision: string): string | null;
   touch?(): void;
 }
 
+export function looksLikeKotlinDeclaration(line: string, character: number): boolean {
+  const before = line.slice(0, character);
+  return /(?:^|[\s(,])(?:val|var|class|interface|object|typealias)\s+$/.test(before)
+    || /(?:^|\s)fun\s+(?:<[^>()]+>\s+)?(?:[^()=:{}]+\.)?$/.test(before);
+}
+
+type CachedFile = {
+  text: string | null;
+  lines: string[] | null;
+  bytes: number;
+};
+
+const MAX_CACHED_FILES = 300;
+const MAX_CACHED_BYTES = 16 * 1024 * 1024;
+
 export function review(repository: RepositoryPort, definitions: DefinitionPort) {
+  const blobCache = new Map<string, CachedFile>();
+  const inFlightBlobs = new Map<string, Promise<CachedFile>>();
+  let cachedBytes = 0;
+
+  function cacheSet(key: string, entry: CachedFile) {
+    const existing = blobCache.get(key);
+    if (existing) {
+      cachedBytes -= existing.bytes;
+      blobCache.delete(key);
+    }
+    if (entry.bytes > MAX_CACHED_BYTES / 2) return;
+    blobCache.set(key, entry);
+    cachedBytes += entry.bytes;
+    while (blobCache.size > MAX_CACHED_FILES || cachedBytes > MAX_CACHED_BYTES) {
+      const oldest = blobCache.keys().next().value;
+      if (oldest === undefined) break;
+      const evicted = blobCache.get(oldest)!;
+      blobCache.delete(oldest);
+      cachedBytes -= evicted.bytes;
+    }
+  }
+
+  async function readRevisionFile(root: string, revision: string, path: string): Promise<CachedFile> {
+    const validRev = requireRevision(revision);
+    const validPath = requirePath(path);
+    const key = `${root}\0${validRev}\0${validPath}`;
+
+    const hit = blobCache.get(key);
+    if (hit) {
+      blobCache.delete(key);
+      blobCache.set(key, hit);
+      return hit;
+    }
+
+    const pending = inFlightBlobs.get(key);
+    if (pending) return pending;
+
+    const load = (async (): Promise<CachedFile> => {
+      let buffer: Buffer | null = null;
+      const wt = definitions.worktreeRoot?.(root, validRev);
+      if (wt) {
+        const fullPath = resolve(wt, validPath);
+        const rel = relative(wt, fullPath);
+        if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+          buffer = await readFile(fullPath).catch(() => null);
+        }
+      }
+      if (buffer === null) {
+        buffer = await repository.blob(root, validRev, validPath);
+      }
+      const text = decodeText(buffer);
+      const entry: CachedFile = {
+        text,
+        lines: text === null ? null : textLines(text),
+        bytes: buffer.length,
+      };
+      cacheSet(key, entry);
+      return entry;
+    })();
+
+    inFlightBlobs.set(key, load);
+    try {
+      return await load;
+    } finally {
+      inFlightBlobs.delete(key);
+    }
+  }
+
   async function file(root: string, source: Revision) {
-    const text = decodeText(await repository.blob(root, requireRevision(source.revision), requirePath(source.path)));
+    const { text } = await readRevisionFile(root, source.revision, source.path);
     return { ...source, text };
   }
 
@@ -157,12 +244,12 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       throw new ReviewError('Definition navigation is available for Kotlin files.');
     }
     const position = requirePosition(input);
-    const { text } = await file(root, source);
-    const lines = text === null ? [] : textLines(text);
-    if (lines[position.line] === undefined || position.character >= lines[position.line].length) {
+    const { text, lines } = await readRevisionFile(root, source.revision, source.path);
+    const resolvedLines = lines ?? [];
+    if (resolvedLines[position.line] === undefined || position.character >= resolvedLines[position.line].length) {
       throw new ReviewError('The selected position is outside the Kotlin file.');
     }
-    return { position, text: text! };
+    return { position, text: text!, lines: resolvedLines };
   }
 
   async function verifyTargets(
@@ -175,8 +262,8 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     const readLines = (path: string) => {
       let cached = fileCache.get(path);
       if (!cached) {
-        cached = file(root, { revision: expectedRevision, path })
-          .then(({ text }) => (text === null ? null : textLines(text)))
+        cached = readRevisionFile(root, expectedRevision, path)
+          .then(({ lines }) => lines)
           .catch(error => {
             if (error instanceof ReviewError) return null;
             throw error;
@@ -334,60 +421,138 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     return sortTargets(await verifyTargets(root, source.revision, filtered));
   }
 
+  function preferredInitialTarget(kind: NavigationKind, targets: ResolvedTarget[]): ResolvedTarget | null {
+    if (!targets.length) return null;
+    if (kind === 'references') {
+      return targets.find(t => !/^import\s+/.test(t.preview)) ?? targets[0];
+    }
+    return targets[0];
+  }
+
+  async function finalizeNavigation(
+    root: string,
+    result: { kind: NavigationKind; targets: ResolvedTarget[] },
+  ): Promise<NavigationResult> {
+    const first = preferredInitialTarget(result.kind, result.targets);
+    if (!first) return result;
+    try {
+      const { text } = await readRevisionFile(root, first.revision, first.path);
+      return { ...result, initialFile: { revision: first.revision, path: first.path, text } };
+    } catch {
+      return result;
+    }
+  }
+
   async function navigate(
     root: string,
     source: Revision,
     input: unknown,
     mode: NavigateMode = 'auto',
   ): Promise<NavigationResult> {
+    const trace = Boolean(process.env.KTDIF_LSP_TRACE);
+    const t0 = trace ? performance.now() : 0;
+    let tValidated = t0;
+    let tLsp = t0;
+    let parallel = false;
+
+    const finish = async (result: { kind: NavigationKind; targets: ResolvedTarget[] }) => {
+      const finalResult = await finalizeNavigation(root, result);
+      if (trace) {
+        const now = performance.now();
+        const total = Math.round(now - t0);
+        const valMs = Math.round(tValidated - t0);
+        const lspMs = Math.round(Math.max(0, tLsp - tValidated));
+        const verifyMs = Math.round(Math.max(0, now - tLsp));
+        console.log(
+          `[ktdif:nav] mode=${mode} kind=${finalResult.kind} total=${total}ms ` +
+          `(validate=${valMs}ms lsp=${lspMs}ms verify=${verifyMs}ms targets=${finalResult.targets.length}` +
+          `${parallel ? ' parallel=true' : ''})`,
+        );
+      }
+      return finalResult;
+    };
+
     if (mode === 'references') {
-      return { kind: 'references', targets: await references(root, source, input) };
+      const { position, text } = await validateKotlinSource(root, source, input);
+      tValidated = trace ? performance.now() : 0;
+      if (!definitions.references) return finish({ kind: 'references', targets: [] });
+      const candidates = await definitions.references(root, source, position, text);
+      tLsp = trace ? performance.now() : 0;
+      const filtered = candidates.filter(target => !isSameSymbolLocation(target, source, position));
+      const verified = sortTargets(await verifyTargets(root, source.revision, filtered, true));
+      return finish({ kind: 'references', targets: verified });
     }
-    const { position, text } = await validateKotlinSource(root, source, input);
+    const { position, text, lines } = await validateKotlinSource(root, source, input);
+    tValidated = trace ? performance.now() : 0;
     if (mode === 'implementations') {
-      return { kind: 'implementations', targets: await resolveImplementations(root, source, position, text) };
+      const targets = await resolveImplementations(root, source, position, text);
+      tLsp = trace ? performance.now() : 0;
+      return finish({ kind: 'implementations', targets });
     }
     if (mode === 'supertypes') {
-      return { kind: 'supertypes', targets: await resolveSupertypes(root, source, position, text) };
+      const targets = await resolveSupertypes(root, source, position, text);
+      tLsp = trace ? performance.now() : 0;
+      return finish({ kind: 'supertypes', targets });
     }
     if (mode === 'hierarchy') {
-      const line = textLines(text)[position.line] ?? '';
+      const line = lines[position.line] ?? '';
       const before = line.slice(0, position.character);
       const isOverrideMember = /\boverride\b/.test(before) && !/\babstract\b/.test(before);
       if (isOverrideMember) {
         const supers = await resolveSupertypes(root, source, position, text);
-        if (supers.length > 0) return { kind: 'supertypes', targets: supers };
+        tLsp = trace ? performance.now() : 0;
+        if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
         const impls = await resolveImplementations(root, source, position, text);
-        if (impls.length > 0) return { kind: 'implementations', targets: impls };
-        return { kind: 'supertypes', targets: [] };
+        if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
+        return finish({ kind: 'supertypes', targets: [] });
       }
       const impls = await resolveImplementations(root, source, position, text);
-      if (impls.length > 0) return { kind: 'implementations', targets: impls };
+      tLsp = trace ? performance.now() : 0;
+      if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
       const supers = await resolveSupertypes(root, source, position, text);
-      if (supers.length > 0) return { kind: 'supertypes', targets: supers };
-      return { kind: 'implementations', targets: [] };
+      if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
+      return finish({ kind: 'implementations', targets: [] });
     }
     if (mode === 'typeDefinition') {
-      if (!definitions.typeDefinition) return { kind: 'typeDefinition', targets: [] };
+      if (!definitions.typeDefinition) return finish({ kind: 'typeDefinition', targets: [] });
       const raw = await definitions.typeDefinition(root, source, position, text);
-      return { kind: 'typeDefinition', targets: sortTargets(await verifyTargets(root, source.revision, raw)) };
+      tLsp = trace ? performance.now() : 0;
+      return finish({ kind: 'typeDefinition', targets: sortTargets(await verifyTargets(root, source.revision, raw)) });
     }
 
-    const rawDefs = await definitions.find(root, source, position, text);
-    const defs = await verifyTargets(root, source.revision, rawDefs);
     if (mode === 'definition') {
-      return { kind: 'definition', targets: defs };
+      const rawDefs = await definitions.find(root, source, position, text);
+      tLsp = trace ? performance.now() : 0;
+      const defs = await verifyTargets(root, source.revision, rawDefs);
+      return finish({ kind: 'definition', targets: defs });
     }
-    const clickedDefinition = defs.length > 0 && defs.every(target => isSameSymbolLocation(target, source, position));
-    if ((clickedDefinition || defs.length === 0) && definitions.references) {
-      const rawRefs = await definitions.references(root, source, position, text);
+
+    // In auto mode, if the cursor is on a Kotlin declaration (fun/val/var/class/etc.),
+    // fire definition and references in parallel to avoid two serial LSP roundtrips.
+    const line = lines[position.line] ?? '';
+    const speculativeRefs = Boolean(definitions.references) && looksLikeKotlinDeclaration(line, position.character);
+    parallel = speculativeRefs;
+    const refsPromise = speculativeRefs
+      ? definitions.references!(root, source, position, text).catch(() => null)
+      : null;
+
+    const rawDefs = await definitions.find(root, source, position, text);
+    const sameRevDefs = rawDefs.filter(target => target.revision === source.revision);
+    const clickedDefinition = sameRevDefs.length > 0 && sameRevDefs.every(target => isSameSymbolLocation(target, source, position));
+    if ((clickedDefinition || sameRevDefs.length === 0) && definitions.references) {
+      const rawRefs = refsPromise
+        ? ((await refsPromise) ?? await definitions.references(root, source, position, text))
+        : await definitions.references(root, source, position, text);
+      tLsp = trace ? performance.now() : 0;
       const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
       const refs = sortTargets(await verifyTargets(root, source.revision, filtered, true));
       if (refs.length > 0 || clickedDefinition) {
-        return { kind: 'references', targets: refs };
+        return finish({ kind: 'references', targets: refs });
       }
     }
-    return { kind: 'definition', targets: defs };
+    tLsp = trace ? performance.now() : 0;
+    const defs = await verifyTargets(root, source.revision, rawDefs);
+    return finish({ kind: 'definition', targets: defs });
   }
 
   async function hover(root: string, source: Revision, input: unknown): Promise<HoverInfo | null> {
@@ -413,9 +578,9 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     compare: repository.compare,
     file,
     fileDiff,
-    warm(root: string, revisions: string[]) {
+    warm(root: string, revisions: string[], filesByRevision?: Record<string, string[]>) {
       const unique = normalizeRevisions(revisions);
-      if (unique.length) definitions.warm?.(root, unique);
+      if (unique.length) definitions.warm?.(root, unique, filesByRevision);
       return analysisStatus(root, unique);
     },
     analysisStatus,

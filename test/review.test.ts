@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { review } from '../src/application/service.ts';
+import { looksLikeKotlinDeclaration, review } from '../src/application/service.ts';
 import { git } from '../src/infrastructure/git.ts';
 import { repository } from '../src/infrastructure/repository.ts';
 
@@ -383,5 +383,71 @@ test('commitRange returns inclusive cumulative diff across linear commits, root 
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('looksLikeKotlinDeclaration identifies Kotlin declarations without matching usages', () => {
+  assert.equal(looksLikeKotlinDeclaration('fun greet() = 1', 4), true);
+  assert.equal(looksLikeKotlinDeclaration('  override suspend fun <T> Repo.save(x: T)', 32), true);
+  assert.equal(looksLikeKotlinDeclaration('  private val userId: String = ""', 14), true);
+  assert.equal(looksLikeKotlinDeclaration('data class User(val name: String)', 11), true);
+  assert.equal(looksLikeKotlinDeclaration('data class User(val name: String)', 20), true);
+  assert.equal(looksLikeKotlinDeclaration('sealed interface Result', 17), true);
+  assert.equal(looksLikeKotlinDeclaration('typealias Handler = () -> Unit', 10), true);
+
+  assert.equal(looksLikeKotlinDeclaration('val x = greet()', 8), false);
+  assert.equal(looksLikeKotlinDeclaration('val user: User', 10), false);
+  assert.equal(looksLikeKotlinDeclaration('class Impl : Base', 13), false);
+  assert.equal(looksLikeKotlinDeclaration('fun run() = repo.save()', 17), false);
+});
+
+test('navigate reads from warm worktree, caches blobs, fires declaration refs in parallel, and bundles initialFile', async () => {
+  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-wt-'));
+  const rev = '1'.repeat(40);
+  try {
+    await mkdir(join(worktree, 'src'));
+    await writeFile(join(worktree, 'src/Service.kt'), 'package demo\n\nfun greet() = "hi"\n');
+    await writeFile(join(worktree, 'src/Caller.kt'), 'package demo\n\nfun run() = greet()\n');
+
+    let gitBlobCalls = 0;
+    const events: string[] = [];
+    const fakeRepo = {
+      ...repository,
+      async blob() {
+        gitBlobCalls++;
+        throw new Error('git blob should not be called when worktree has the file');
+      },
+    };
+    const app = review(fakeRepo, {
+      worktreeRoot(_root, revision) {
+        return revision === rev ? worktree : null;
+      },
+      async find(_root, source, position) {
+        events.push('find:start');
+        await new Promise(resolve => setTimeout(resolve, 25));
+        events.push('find:end');
+        return [{ revision: source.revision, path: source.path, ...position }];
+      },
+      async references(_root, source) {
+        events.push('refs:start');
+        await new Promise(resolve => setTimeout(resolve, 25));
+        events.push('refs:end');
+        return [{ revision: source.revision, path: 'src/Caller.kt', line: 2, character: 12 }];
+      },
+    });
+
+    const result = await app.navigate('/repo', { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
+    assert.equal(result.kind, 'references');
+    assert.equal(gitBlobCalls, 0);
+    // Both find and references must start before either finishes (parallel execution on declaration).
+    assert.deepEqual(events.slice(0, 2).sort(), ['find:start', 'refs:start']);
+    assert.equal(result.targets.length, 1);
+    assert.deepEqual(result.initialFile, {
+      revision: rev,
+      path: 'src/Caller.kt',
+      text: 'package demo\n\nfun run() = greet()\n',
+    });
+  } finally {
+    await rm(worktree, { recursive: true, force: true });
   }
 });

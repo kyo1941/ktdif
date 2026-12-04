@@ -39,6 +39,32 @@ export function useAnalysis(
 
   const revisionKey = targets.map(t => t.revision).join(',');
 
+  const preloadFilesByRevision = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    if (rightRevision) {
+      const paths = files
+        .map(f => f.after)
+        .filter((p): p is string => Boolean(p && kotlinPath(p)))
+        .slice(0, 20);
+      if (paths.length) map[rightRevision] = paths;
+    }
+    if (leftRevision && leftRevision !== rightRevision) {
+      const paths = files
+        .map(f => f.before)
+        .filter((p): p is string => Boolean(p && kotlinPath(p)))
+        .slice(0, 20);
+      if (paths.length) map[leftRevision] = paths;
+    }
+    return map;
+  }, [files, leftRevision, rightRevision]);
+
+  const preloadFilesRef = useRef(preloadFilesByRevision);
+  preloadFilesRef.current = preloadFilesByRevision;
+  const preloadKey = useMemo(
+    () => Object.entries(preloadFilesByRevision).map(([rev, list]) => `${rev}:${list.join('|')}`).join(';'),
+    [preloadFilesByRevision],
+  );
+
   const clearTimers = useCallback(() => {
     if (warmTimerRef.current !== null) {
       window.clearTimeout(warmTimerRef.current);
@@ -89,7 +115,7 @@ export function useAnalysis(
     setWarmPending(true);
     setApiError('');
     try {
-      const result = await api.warmAnalysis(repoId, revisions);
+      const result = await api.warmAnalysis(repoId, revisions, preloadFilesRef.current);
       if (gen !== generationRef.current) return;
       setWarmPending(false);
       mergeStates(result.states);
@@ -118,12 +144,23 @@ export function useAnalysis(
         pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
         return;
       }
+      const readyRevisions = result.states.filter(item => item.status === 'ready').map(item => item.revision);
+      if (readyRevisions.length) {
+        const readyFiles: Record<string, string[]> = {};
+        for (const rev of readyRevisions) {
+          const list = preloadFilesRef.current[rev];
+          if (list?.length) readyFiles[rev] = list;
+        }
+        if (Object.keys(readyFiles).length) {
+          void api.warmAnalysis(repoId, readyRevisions, readyFiles).catch(() => {});
+        }
+      }
       if (autoWarm && result.states.some(item => item.status === 'idle')) {
         setWarmPending(true);
         warmTimerRef.current = window.setTimeout(() => {
           warmTimerRef.current = null;
           if (gen !== generationRef.current) return;
-          void api.warmAnalysis(repoId, revisions).then(res => {
+          void api.warmAnalysis(repoId, revisions, preloadFilesRef.current).then(res => {
             if (gen !== generationRef.current) return;
             setWarmPending(false);
             mergeStates(res.states);
@@ -144,7 +181,7 @@ export function useAnalysis(
     return () => {
       clearTimers();
     };
-  }, [autoWarm, clearTimers, handleApiError, mergeStates, poll, repoId, revisionKey]);
+  }, [autoWarm, clearTimers, handleApiError, mergeStates, poll, preloadKey, repoId, revisionKey]);
 
   // The server releases Kotlin LSP sessions after a long idle period. When the user comes back,
   // refresh the status right away (and re-warm if auto-warm is on) so the pill is never stale.
@@ -163,7 +200,7 @@ export function useAnalysis(
         mergeStates(result.states);
         const inFlight = result.states.some(item => item.status === 'queued' || item.status === 'preparing');
         if (!inFlight && autoWarm && result.states.some(item => item.status === 'idle')) {
-          return api.warmAnalysis(repoId, revisions).then(res => {
+          return api.warmAnalysis(repoId, revisions, preloadFilesRef.current).then(res => {
             if (gen !== generationRef.current) return;
             mergeStates(res.states);
             if (pollTimerRef.current === null && res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {

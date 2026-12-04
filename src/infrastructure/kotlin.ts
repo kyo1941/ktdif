@@ -1,6 +1,6 @@
-import { access, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AnalysisState, DefinitionPort, HoverInfo } from '../application/service.ts';
@@ -30,6 +30,8 @@ type Entry = {
   repo: string;
   revision: string;
   session: Promise<Session>;
+  root?: string;
+  preloadPaths: Set<string>;
   users: number;
   warm: boolean;
   controller: AbortController;
@@ -356,8 +358,10 @@ export class KotlinDefinitions implements DefinitionPort {
       try {
         await session.ready();
         if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+        entry.root = session.root;
         entry.status = 'ready';
         entry.detail = '';
+        void this.preloadEntryFiles(entry);
         return session;
       } catch (error) {
         await session.dispose();
@@ -395,6 +399,7 @@ export class KotlinDefinitions implements DefinitionPort {
       repo,
       revision,
       session: Promise.resolve(undefined as unknown as Session),
+      preloadPaths: new Set(),
       users: 0,
       warm,
       controller: new AbortController(),
@@ -405,7 +410,56 @@ export class KotlinDefinitions implements DefinitionPort {
     return entry;
   }
 
-  warm(repo: string, revisions: string[]) {
+  private addPreloadPaths(entry: Entry, paths?: ReadonlyArray<string>) {
+    if (!paths?.length) return;
+    for (const path of paths) {
+      if (entry.preloadPaths.size >= 20) break;
+      if (typeof path === 'string' && (path.endsWith('.kt') || path.endsWith('.kts')) && !path.includes('\0')) {
+        entry.preloadPaths.add(path);
+      }
+    }
+  }
+
+  private async preloadEntryFiles(entry: Entry) {
+    if (this.shutdown.signal.aborted || entry.controller.signal.aborted || entry.status !== 'ready') return;
+    const pending = [...entry.preloadPaths];
+    if (!pending.length) return;
+    entry.preloadPaths.clear();
+    entry.users++;
+    try {
+      const session = await entry.session;
+      if (!session.client.alive || this.shutdown.signal.aborted || entry.controller.signal.aborted) return;
+      for (const relPath of pending) {
+        if (!session.client.alive || this.shutdown.signal.aborted || entry.controller.signal.aborted) break;
+        const fullPath = resolve(session.root, relPath);
+        const rel = relative(session.root, fullPath);
+        if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+        const uri = pathToFileURL(fullPath).href;
+        if (session.opened.has(uri)) continue;
+        try {
+          const text = await readFile(fullPath, 'utf8');
+          if (!session.client.alive || session.opened.has(uri)) continue;
+          session.client.notify('textDocument/didOpen', {
+            textDocument: { uri, text, version: 1, languageId: 'kotlin' },
+          });
+          session.opened.add(uri);
+        } catch {
+          // Skip files that don't exist in this revision's worktree.
+        }
+      }
+    } catch {
+      // Preloading is best-effort and must never surface errors.
+    } finally {
+      entry.users--;
+    }
+  }
+
+  worktreeRoot(repo: string, revision: string): string | null {
+    const entry = this.entries.get(this.key(repo, revision));
+    return entry && entry.status === 'ready' && entry.root ? entry.root : null;
+  }
+
+  warm(repo: string, revisions: string[], filesByRevision?: Record<string, string[]>) {
     if (this.shutdown.signal.aborted || !revisions.length) return;
     const targets = revisions.slice(0, 2);
     const wantedKeys = new Set(targets.map(rev => this.key(repo, rev)));
@@ -428,11 +482,14 @@ export class KotlinDefinitions implements DefinitionPort {
         } else {
           this.entries.delete(key);
           this.entries.set(key, existing);
+          this.addPreloadPaths(existing, filesByRevision?.[revision]);
+          if (existing.status === 'ready') void this.preloadEntryFiles(existing);
           continue;
         }
       }
       if (this.entries.size >= 2 && !this.evictOne(wantedKeys)) break;
       const entry = this.createEntry(repo, revision, true);
+      this.addPreloadPaths(entry, filesByRevision?.[revision]);
       this.entries.set(key, entry);
     }
     this.touch();
@@ -612,6 +669,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   private retire(entry: Entry) {
+    entry.root = undefined;
     const disposal = entry.session.then(session => session.dispose()).catch(error => {
       if (process.env.KTDIF_LSP_TRACE) console.error(error.message);
     });

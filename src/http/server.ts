@@ -253,7 +253,18 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         const input = await body(request);
         if (!Array.isArray(input.revisions)) throw new ReviewError('Expected an array of revisions.');
         const revisions = input.revisions.map(rev => string(rev, 'commit'));
-        result = { states: service.warm(root, revisions) };
+        let filesByRevision: Record<string, string[]> | undefined;
+        if (input.files && typeof input.files === 'object' && !Array.isArray(input.files)) {
+          filesByRevision = {};
+          for (const [rev, list] of Object.entries(input.files as Record<string, unknown>)) {
+            if (!Array.isArray(list)) continue;
+            const validPaths = list
+              .filter((p): p is string => typeof p === 'string' && Boolean(p) && !p.includes('\0'))
+              .slice(0, 20);
+            if (validPaths.length) filesByRevision[string(rev, 'commit')] = validPaths;
+          }
+        }
+        result = { states: service.warm(root, revisions, filesByRevision) };
       } else if (request.method === 'POST' && url.pathname === '/api/warm/cancel') {
         await body(request);
         service.cancelWarm(root);

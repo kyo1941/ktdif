@@ -151,6 +151,7 @@ export function App() {
   const suppressNextPopRef = useRef(false);
   const leavingRef = useRef(false);
   const diffLoadingRef = useRef<Set<number>>(new Set());
+  const fileLinesCacheRef = useRef<Map<string, string[]>>(new Map());
   const historyLoadingRef = useRef(false);
   const inspectorStateRef = useRef({ open: false, entries: inspectorEntries, index: inspectorIndex });
   inspectorStateRef.current = { open: inspectorOpen, entries: inspectorEntries, index: inspectorIndex };
@@ -614,6 +615,7 @@ export function App() {
     setInspectorPending(null);
     setInspectorEntries([]);
     setInspectorIndex(-1);
+    fileLinesCacheRef.current.clear();
     setSidebarOpen(true);
     setFileFilter('');
     setComparison(null);
@@ -1073,10 +1075,30 @@ export function App() {
       }
       const initialIdx = result.kind === 'references' ? firstPreferredReferenceIndex(result.targets) : 0;
       const first = result.targets[initialIdx];
-      const file = await api.getFile(repo.id, first.revision, first.path);
-      if (req !== inspectorReqRef.current) return;
-      if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
-      const lines = file.text.split(/\r?\n/);
+      const cacheKey = `${first.revision}\0${first.path}`;
+      let lines: string[] | undefined;
+      if (
+        result.initialFile &&
+        result.initialFile.revision === first.revision &&
+        result.initialFile.path === first.path &&
+        result.initialFile.text !== null
+      ) {
+        lines = result.initialFile.text.split(/\r?\n/);
+      } else {
+        lines = fileLinesCacheRef.current.get(cacheKey);
+      }
+      if (!lines) {
+        const file = await api.getFile(repo.id, first.revision, first.path);
+        if (req !== inspectorReqRef.current) return;
+        if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
+        lines = file.text.split(/\r?\n/);
+      }
+      fileLinesCacheRef.current.delete(cacheKey);
+      fileLinesCacheRef.current.set(cacheKey, lines);
+      if (fileLinesCacheRef.current.size > 60) {
+        const oldest = fileLinesCacheRef.current.keys().next().value;
+        if (oldest !== undefined) fileLinesCacheRef.current.delete(oldest);
+      }
       clearInspectorTimer();
       const entry: InspectorEntry = {
         kind: result.kind,
@@ -1139,10 +1161,20 @@ export function App() {
     }, 180);
 
     try {
-      const file = await api.getFile(repo.id, target.revision, target.path);
-      if (req !== inspectorReqRef.current) return;
-      if (file.text === null) throw new Error('定義ファイルをテキストとして表示できません。');
-      const lines = file.text.split(/\r?\n/);
+      const cacheKey = `${target.revision}\0${target.path}`;
+      let lines = fileLinesCacheRef.current.get(cacheKey);
+      if (!lines) {
+        const file = await api.getFile(repo.id, target.revision, target.path);
+        if (req !== inspectorReqRef.current) return;
+        if (file.text === null) throw new Error('定義ファイルをテキストとして表示できません。');
+        lines = file.text.split(/\r?\n/);
+      }
+      fileLinesCacheRef.current.delete(cacheKey);
+      fileLinesCacheRef.current.set(cacheKey, lines);
+      if (fileLinesCacheRef.current.size > 60) {
+        const oldest = fileLinesCacheRef.current.keys().next().value;
+        if (oldest !== undefined) fileLinesCacheRef.current.delete(oldest);
+      }
       clearInspectorTimer();
       setInspectorEntries(prev => prev.map((item, idx) => (idx === inspectorStateRef.current.index
         ? {

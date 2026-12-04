@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { KotlinDefinitions, parseHoverContents, parseIdleTimeoutMs } from '../src/infrastructure/kotlin.ts';
@@ -351,5 +354,45 @@ test('idle release is disabled when the timeout is 0', async () => {
     assert.equal(disposed, 0);
   } finally {
     await defs.close();
+  }
+});
+
+test('warm preloads diff Kotlin files via didOpen and exposes worktreeRoot once ready', async () => {
+  const wt = await mkdtemp(join(tmpdir(), 'ktdif-preload-'));
+  try {
+    await mkdir(join(wt, 'src'));
+    await writeFile(join(wt, 'src/Main.kt'), 'fun main() {}\n');
+
+    const openedUris: string[] = [];
+    const factory: SessionFactory = async (_repo, _commit, signal) => ({
+      root: wt,
+      client: {
+        get alive() { return !signal.aborted; },
+        notify(method, params) {
+          if (method === 'textDocument/didOpen') {
+            const doc = (params as { textDocument: { uri: string } }).textDocument;
+            openedUris.push(doc.uri);
+          }
+        },
+        async request() { return null; },
+      },
+      opened: new Set(),
+      async ready() {},
+      async dispose() {},
+    });
+
+    const defs = new KotlinDefinitions(factory);
+    try {
+      assert.equal(defs.worktreeRoot('/repo', revA), null);
+      defs.warm('/repo', [revA], { [revA]: ['src/Main.kt', 'README.md'] });
+      await new Promise(resolve => setTimeout(resolve, 40));
+
+      assert.equal(defs.worktreeRoot('/repo', revA), wt);
+      assert.deepEqual(openedUris, [pathToFileURL(join(wt, 'src/Main.kt')).href]);
+    } finally {
+      await defs.close();
+    }
+  } finally {
+    await rm(wt, { recursive: true, force: true });
   }
 });

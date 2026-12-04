@@ -96,6 +96,7 @@ export interface ResolvedTarget extends DefinitionTarget {
 export interface NavigationResult {
   kind: NavigationKind;
   targets: ResolvedTarget[];
+  initialFile?: FileContent;
 }
 
 export interface HoverInfo {
@@ -226,8 +227,8 @@ export const api = {
   hover(repoId: string, source: SourceRevision, position: SourcePosition) {
     return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position });
   },
-  warmAnalysis(repoId: string, revisions: string[]) {
-    return request<{ states: AnalysisState[] }>('warm', repoId, {}, { revisions });
+  warmAnalysis(repoId: string, revisions: string[], files?: Record<string, string[]>) {
+    return request<{ states: AnalysisState[] }>('warm', repoId, {}, files ? { revisions, files } : { revisions });
   },
   cancelWarm(repoId: string) {
     return request<{ ok: boolean }>('warm/cancel', repoId, {}, {});
