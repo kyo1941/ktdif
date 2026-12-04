@@ -71,6 +71,7 @@ export type AnalysisState = {
   revision: string;
   status: 'idle' | 'queued' | 'preparing' | 'ready' | 'error';
   detail?: string;
+  progress?: number;
 };
 
 export type NavigateMode =

@@ -586,6 +586,101 @@ input[type="search"]:hover {
   animation: spin 0.75s linear infinite;
 }
 
+.analysis-pill.has-bars {
+  padding: 4px 10px;
+}
+
+.analysis-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.analysis-bar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.analysis-bar-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.analysis-bar-item.is-ready .analysis-bar-label {
+  color: var(--add-text);
+  font-weight: 600;
+}
+
+.analysis-bar-item.is-preparing .analysis-bar-label {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.analysis-bar-item.is-queued .analysis-bar-label {
+  color: var(--text-muted);
+}
+
+.analysis-bar-item.is-error .analysis-bar-label {
+  color: var(--del-text);
+}
+
+.analysis-bar-track {
+  position: relative;
+  display: inline-block;
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+  flex: none;
+}
+
+.analysis-bars.single .analysis-bar-track {
+  width: 68px;
+}
+
+.analysis-bar-fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 320ms ease;
+}
+
+.analysis-bar-fill.is-ready {
+  background: var(--add-text);
+}
+
+.analysis-bar-fill.is-preparing {
+  background: var(--accent);
+}
+
+.analysis-bar-fill.is-preparing::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.35) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: analysis-shimmer 1.3s ease-in-out infinite;
+}
+
+.analysis-bar-fill.is-error {
+  width: 100% !important;
+  background: var(--del-text);
+}
+
+@keyframes analysis-shimmer {
+  0% { background-position: 150% 0; }
+  100% { background-position: -150% 0; }
+}
+
 /* ─── PR Header / Context Bar ─── */
 .pr-header {
   flex: none;

@@ -49,7 +49,9 @@ test('warm prepares revisions serially and find reuses the in-flight session', a
   const gates = new Map<string, ReturnType<typeof deferred>>();
   const factory: SessionFactory = async (_repo, commit, signal, onProgress) => {
     started.push(commit);
-    onProgress('Gradle 取り込み中: ' + commit.slice(0, 4));
+    onProgress('Gradle 取り込み中: ' + commit.slice(0, 4), 45);
+    // Out-of-order lower progress must never move the progress bar backwards.
+    onProgress('Gradle 取り込み中: ' + commit.slice(0, 4), 20);
     const gate = deferred();
     gates.set(commit, gate);
     return fakeSession('/tmp/fake-' + commit.slice(0, 4), gate.promise, signal);
@@ -64,8 +66,10 @@ test('warm prepares revisions serially and find reuses the in-flight session', a
     assert.deepEqual(started, [revA]);
     const mid = defs.status('/repo', [revA, revB]);
     assert.equal(mid[0].status, 'preparing');
+    assert.equal(mid[0].progress, 45);
     assert.match(mid[0].detail ?? '', /Gradle/);
     assert.equal(mid[1].status, 'queued');
+    assert.equal(mid[1].progress, 0);
 
     // Explicit find() on revA must join the in-flight warm without creating a second session.
     const lookup = defs.find('/repo', { revision: revA, path: 'src/Main.kt' }, { line: 0, character: 0 }, 'fun main() {}');
@@ -81,8 +85,8 @@ test('warm prepares revisions serially and find reuses the in-flight session', a
     await new Promise(resolve => setImmediate(resolve));
 
     assert.deepEqual(defs.status('/repo', [revA, revB]), [
-      { revision: revA, status: 'ready' },
-      { revision: revB, status: 'ready' },
+      { revision: revA, status: 'ready', progress: 100 },
+      { revision: revB, status: 'ready', progress: 100 },
     ]);
   } finally {
     await defs.close();
@@ -149,7 +153,7 @@ test('failed warm reports error status and recovers on retry', async () => {
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
 
-    assert.deepEqual(defs.status('/repo', [revA]), [{ revision: revA, status: 'ready' }]);
+    assert.deepEqual(defs.status('/repo', [revA]), [{ revision: revA, status: 'ready', progress: 100 }]);
   } finally {
     await defs.close();
   }

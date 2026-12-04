@@ -17,7 +17,7 @@ interface TopbarProps {
   mode: ReviewMode;
   theme: ThemeChoice;
   analysisTargets: KotlinTarget[];
-  analysisStates: Record<string, { status: AnalysisState['status']; detail: string }>;
+  analysisStates: Record<string, { status: AnalysisState['status']; detail: string; progress?: number }>;
   autoWarm: boolean;
   analysisApiError: string;
   warmPending: boolean;
@@ -47,7 +47,7 @@ export function Topbar({
     if (!repo || !analysisTargets.length) return null;
     const items = analysisTargets.map(target => ({
       ...target,
-      ...(analysisStates[target.revision] ?? { status: 'idle' as const, detail: '' }),
+      ...(analysisStates[target.revision] ?? { status: 'idle' as const, detail: '', progress: 0 }),
     }));
     const active = items.filter(i => i.status === 'preparing' || i.status === 'queued');
     const ready = items.filter(i => i.status === 'ready');
@@ -65,10 +65,19 @@ export function Topbar({
     });
 
     if (active.length) {
-      const current = active.find(i => i.status === 'preparing') ?? active[0];
       return {
         dotClass: 'analysis-dot spinning',
-        label: ready.length ? `${ready[0].label} 準備済 · ${current.label} 解析中` : `Kotlin 解析中 (${current.label})`,
+        label: '',
+        bars: items.map(item => ({
+          revision: item.revision,
+          label: item.label,
+          status: item.status,
+          progress: item.status === 'ready'
+            ? 100
+            : item.status === 'preparing'
+              ? Math.max(8, Math.min(99, item.progress ?? 10))
+              : 0,
+        })),
         title: tooltipLines.join('\n'),
         clickable: false,
       };
@@ -77,6 +86,7 @@ export function Topbar({
       return {
         dotClass: 'analysis-dot ready',
         label: 'Kotlin 準備完了',
+        bars: null,
         title: tooltipLines.join('\n') + '\nシンボルをクリックして定義へジャンプできます',
         clickable: false,
       };
@@ -86,6 +96,7 @@ export function Topbar({
       return {
         dotClass: 'analysis-dot ready',
         label: `${readyLabel} 準備完了${errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
+        bars: null,
         title: tooltipLines.join('\n') + '\nクリックして未解析側を解析',
         clickable: true,
       };
@@ -94,6 +105,7 @@ export function Topbar({
       return {
         dotClass: 'analysis-dot error',
         label: 'Kotlin 解析エラー · 再試行',
+        bars: null,
         title: tooltipLines.join('\n') + '\nクリックして再試行',
         clickable: true,
       };
@@ -102,6 +114,7 @@ export function Topbar({
       return {
         dotClass: 'analysis-dot error',
         label: analysisApiError,
+        bars: null,
         title: 'サーバーを再起動（npm run dev）すると自動解析とステータス表示が有効になります',
         clickable: true,
       };
@@ -110,6 +123,7 @@ export function Topbar({
       return {
         dotClass: 'analysis-dot',
         label: 'Kotlin 解析を準備中…',
+        bars: null,
         title: tooltipLines.join('\n'),
         clickable: false,
       };
@@ -117,6 +131,7 @@ export function Topbar({
     return {
       dotClass: 'analysis-dot',
       label: 'Kotlin 未解析 · 今すぐ解析',
+      bars: null,
       title: tooltipLines.join('\n') + '\nクリックしてバックグラウンド解析を開始',
       clickable: true,
     };
@@ -171,14 +186,39 @@ export function Topbar({
           <div className="analysis-control">
             <button
               type="button"
-              className="analysis-pill"
+              className={`analysis-pill${analysisDisplay.bars ? ' has-bars' : ''}`}
               title={analysisDisplay.title}
               onClick={() => {
                 if (analysisDisplay.clickable) onWarmNow();
               }}
             >
-              <span className={analysisDisplay.dotClass} aria-hidden="true" />
-              <span>{analysisDisplay.label}</span>
+              {analysisDisplay.bars ? (
+                <span className={`analysis-bars${analysisDisplay.bars.length === 1 ? ' single' : ''}`}>
+                  {analysisDisplay.bars.map(bar => (
+                    <span key={bar.revision} className={`analysis-bar-item is-${bar.status}`}>
+                      <span className="analysis-bar-label">{bar.label}</span>
+                      <span
+                        className="analysis-bar-track"
+                        role="progressbar"
+                        aria-label={`${bar.label}の解析進捗`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={bar.progress}
+                      >
+                        <span
+                          className={`analysis-bar-fill is-${bar.status}`}
+                          style={{ width: `${bar.progress}%` }}
+                        />
+                      </span>
+                    </span>
+                  ))}
+                </span>
+              ) : (
+                <>
+                  <span className={analysisDisplay.dotClass} aria-hidden="true" />
+                  <span>{analysisDisplay.label}</span>
+                </>
+              )}
             </button>
             <button
               type="button"

@@ -17,7 +17,7 @@ export function useAnalysis(
   files: Change[],
 ) {
   const [autoWarm, setAutoWarmState] = useState<boolean>(() => loadAutoWarm());
-  const [states, setStates] = useState<Record<string, { status: AnalysisState['status']; detail: string }>>({});
+  const [states, setStates] = useState<Record<string, { status: AnalysisState['status']; detail: string; progress?: number }>>({});
   const [apiError, setApiError] = useState('');
   const [warmPending, setWarmPending] = useState(false);
 
@@ -82,7 +82,15 @@ export function useAnalysis(
     setStates(prev => {
       const next = { ...prev };
       for (const item of items) {
-        next[item.revision] = { status: item.status, detail: item.detail ?? '' };
+        const prevProgress = prev[item.revision]?.progress;
+        const progress = typeof item.progress === 'number'
+          ? item.progress
+          : item.status === 'ready'
+            ? 100
+            : item.status === 'preparing'
+              ? (prevProgress ?? 10)
+              : 0;
+        next[item.revision] = { status: item.status, detail: item.detail ?? '', progress };
       }
       return next;
     });
@@ -239,7 +247,14 @@ export function useAnalysis(
   }, [autoWarm, clearTimers, mergeStates, repoId, targets]);
 
   const markRevisionStatus = useCallback((revision: string, status: AnalysisState['status'], detail = '') => {
-    setStates(prev => ({ ...prev, [revision]: { status, detail } }));
+    setStates(prev => ({
+      ...prev,
+      [revision]: {
+        status,
+        detail,
+        progress: status === 'ready' ? 100 : status === 'preparing' ? Math.max(prev[revision]?.progress ?? 10, 10) : 0,
+      },
+    }));
   }, []);
 
   const refreshStatusSoon = useCallback((delayMs = 0) => {

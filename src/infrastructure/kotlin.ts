@@ -21,7 +21,7 @@ export type SessionFactory = (
   repo: string,
   commit: string,
   signal: AbortSignal,
-  onProgress: (detail: string) => void,
+  onProgress: (detail: string, progress?: number) => void,
 ) => Promise<Session>;
 
 type EntryStatus = 'queued' | 'preparing' | 'ready' | 'error';
@@ -39,6 +39,7 @@ type Entry = {
   controller: AbortController;
   status: EntryStatus;
   detail: string;
+  progress: number;
 };
 type ImportPhase = 'IN_PROGRESS' | 'FINISHED' | 'FAILED' | 'CANCELLED';
 
@@ -59,9 +60,17 @@ async function createSession(
   repo: string,
   commit: string,
   signal: AbortSignal,
-  onProgress: (detail: string) => void,
+  onProgress: (detail: string, progress?: number) => void,
 ): Promise<Session> {
-  onProgress('一時 worktree を準備中…');
+  let reportedProgress = 6;
+  const emitProgress = (detail: string, nextProgress?: number) => {
+    if (typeof nextProgress === 'number' && Number.isFinite(nextProgress)) {
+      reportedProgress = Math.max(reportedProgress, Math.min(98, Math.round(nextProgress)));
+    }
+    onProgress(detail, reportedProgress);
+  };
+
+  emitProgress('一時 worktree を準備中…', 8);
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'ktdif-')));
   let client: RpcClient | undefined;
   const closeClient = () => { void client?.close(); };
@@ -70,6 +79,7 @@ async function createSession(
     const clone = join(directory, 'repo');
     const root = join(directory, 'worktree');
     await git(directory, ['clone', '--quiet', '--shared', '--no-checkout', '--', repo, clone], signal);
+    emitProgress('一時 worktree をチェックアウト中…', 14);
     await git(clone, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', root, commit], signal);
     const uri = pathToFileURL(root).href;
     const env = { ...process.env };
@@ -80,20 +90,32 @@ async function createSession(
     let phase: ImportPhase | undefined;
     let failure = '';
     let lastActivity = Date.now();
+    let lastDetail = 'Kotlin LSP を起動中…';
     const progress = new Set<string>();
     const command = await executable();
     signal.throwIfAborted();
-    onProgress('Kotlin LSP を起動中…');
+    emitProgress(lastDetail, 22);
     const connection = new RpcClient(command,
       ['--stdio', '--system-path=' + join(directory, 'system'), '--data-sharing=none'], root, env, (method, params) => {
         if (method === 'intellij/workspaceImportState') {
           phase = params?.phase;
-          if (phase === 'IN_PROGRESS') onProgress('Gradle プロジェクトを取り込み中…');
+          if (phase === 'IN_PROGRESS') {
+            lastDetail = 'Gradle プロジェクトを取り込み中…';
+            emitProgress(lastDetail, 38);
+          } else if (phase === 'FINISHED') {
+            lastDetail = 'インデックスを構築中…';
+            emitProgress(lastDetail, 76);
+          }
         }
         if (method === 'intellij/importLog') {
           lastActivity = Date.now();
           if (params?.failed) failure = params.message || 'Gradle project import failed.';
-          if (params?.succeeded) failure = '';
+          if (params?.succeeded) {
+            failure = '';
+            emitProgress(lastDetail, Math.max(reportedProgress, 72));
+          } else if (reportedProgress < 70) {
+            emitProgress(lastDetail, Math.min(70, reportedProgress + 1));
+          }
         }
         if (method === '$/progress') {
           lastActivity = Date.now();
@@ -102,7 +124,21 @@ async function createSession(
           if (value?.kind === 'end') progress.delete(String(params.token));
           if (value?.kind === 'begin' || value?.kind === 'report') {
             const label = [value.title, value.message].filter(Boolean).join(': ');
-            if (label) onProgress(label);
+            if (label) lastDetail = label;
+            const rawPct = typeof value.percentage === 'number' && Number.isFinite(value.percentage)
+              ? Math.max(0, Math.min(100, value.percentage))
+              : null;
+            let mapped: number;
+            if (phase === 'FINISHED') {
+              mapped = rawPct !== null
+                ? 76 + Math.round(rawPct * 0.21)
+                : Math.min(95, Math.max(76, reportedProgress + 3));
+            } else {
+              mapped = rawPct !== null
+                ? 38 + Math.round(rawPct * 0.34)
+                : Math.min(72, Math.max(38, reportedProgress + 2));
+            }
+            emitProgress(lastDetail, mapped);
           }
         }
         if (process.env.KTDIF_LSP_TRACE && /import|progress|logMessage/i.test(method)) {
@@ -135,6 +171,7 @@ async function createSession(
       initializationOptions: { indexDir: join(directory, 'index') },
     }, 120_000);
     connection.notify('initialized', {});
+    emitProgress('Gradle プロジェクトを解析中…', 32);
     let stateRequestSupported = true;
     const ready = async () => {
       const deadline = Date.now() + 600_000;
@@ -151,7 +188,13 @@ async function createSession(
         if (stateRequestSupported) {
           try {
             const state = await connection.request('intellij/workspaceImportState', {}, 5_000);
-            if (state?.phase !== 'FINISHED' || Date.now() - lastActivity > 3_000) phase = state?.phase ?? phase;
+            if (state?.phase !== 'FINISHED' || Date.now() - lastActivity > 3_000) {
+              phase = state?.phase ?? phase;
+              if (phase === 'FINISHED') {
+                lastDetail = 'インデックスを構築中…';
+                emitProgress(lastDetail, 76);
+              }
+            }
           } catch (error) {
             if (!connection.alive) throw error;
             stateRequestSupported = false;
@@ -367,8 +410,14 @@ export class KotlinDefinitions implements DefinitionPort {
       if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
       entry.status = 'preparing';
       entry.detail = 'Gradle / Kotlin LSP を準備中…';
-      const session = await this.startSession(entry.repo, entry.revision, combinedSignal, detail => {
-        if (entry.status === 'preparing') entry.detail = detail;
+      entry.progress = Math.max(entry.progress, 5);
+      const session = await this.startSession(entry.repo, entry.revision, combinedSignal, (detail, progress) => {
+        if (entry.status === 'preparing') {
+          entry.detail = detail;
+          if (typeof progress === 'number' && Number.isFinite(progress)) {
+            entry.progress = Math.max(entry.progress, Math.min(99, Math.round(progress)));
+          }
+        }
       });
       try {
         await session.ready();
@@ -376,6 +425,7 @@ export class KotlinDefinitions implements DefinitionPort {
         entry.root = session.root;
         entry.status = 'ready';
         entry.detail = '';
+        entry.progress = 100;
         void this.preloadEntryFiles(entry);
         return session;
       } catch (error) {
@@ -421,6 +471,7 @@ export class KotlinDefinitions implements DefinitionPort {
       controller: new AbortController(),
       status: 'queued',
       detail: '解析の順番を待機中…',
+      progress: 0,
     };
     entry.session = this.prepare(entry);
     return entry;
@@ -550,9 +601,12 @@ export class KotlinDefinitions implements DefinitionPort {
     return revisions.map(revision => {
       const entry = this.entries.get(this.key(repo, revision));
       if (!entry) return { revision, status: 'idle' };
-      return entry.detail
-        ? { revision, status: entry.status, detail: entry.detail }
-        : { revision, status: entry.status };
+      const state: AnalysisState = { revision, status: entry.status };
+      if (entry.detail) state.detail = entry.detail;
+      if (entry.status === 'preparing') state.progress = entry.progress;
+      else if (entry.status === 'ready') state.progress = 100;
+      else if (entry.status === 'queued') state.progress = 0;
+      return state;
     });
   }
 
