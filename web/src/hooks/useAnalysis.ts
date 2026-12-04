@@ -20,6 +20,7 @@ export function useAnalysis(
   const [states, setStates] = useState<Record<string, { status: AnalysisState['status']; detail: string; progress?: number }>>({});
   const [apiError, setApiError] = useState('');
   const [warmPending, setWarmPending] = useState(false);
+  const [syncedKey, setSyncedKey] = useState('');
 
   const generationRef = useRef(0);
   const warmTimerRef = useRef<number | null>(null);
@@ -39,6 +40,8 @@ export function useAnalysis(
   }, [repoId, leftRevision, rightRevision, files]);
 
   const revisionKey = targets.map(t => t.revision).join(',');
+  const currentSyncKey = repoId && revisionKey ? `${repoId}:${revisionKey}` : '';
+  const statusSynced = !currentSyncKey || syncedKey === currentSyncKey;
 
   const preloadFilesByRevision = useMemo(() => {
     const map: Record<string, string[]> = {};
@@ -127,6 +130,7 @@ export function useAnalysis(
       const result = await api.warmAnalysis(repoId, revisions, preloadFilesRef.current);
       if (gen !== generationRef.current) return;
       setWarmPending(false);
+      setSyncedKey(currentSyncKey);
       mergeStates(result.states);
       if (result.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
         pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
@@ -136,7 +140,7 @@ export function useAnalysis(
       setWarmPending(false);
       handleApiError(error);
     }
-  }, [clearTimers, handleApiError, mergeStates, poll, repoId, targets]);
+  }, [clearTimers, currentSyncKey, handleApiError, mergeStates, poll, repoId, targets]);
 
   useEffect(() => {
     const gen = ++generationRef.current;
@@ -144,27 +148,39 @@ export function useAnalysis(
     setWarmPending(false);
     if (!repoId || !revisionKey) return;
     const revisions = revisionKey.split(',');
+    const syncKey = `${repoId}:${revisionKey}`;
 
     void api.analysisStatus(repoId, revisions).then(result => {
       if (gen !== generationRef.current) return;
       mergeStates(result.states);
-      const inFlight = result.states.some(item => item.status === 'queued' || item.status === 'preparing');
+      setSyncedKey(syncKey);
+
+      const hasPreparing = result.states.some(item => item.status === 'preparing');
+      const hasQueued = result.states.some(item => item.status === 'queued');
+      const hasIdle = result.states.some(item => item.status === 'idle');
+      const inFlight = hasPreparing || hasQueued;
+
       if (inFlight) {
         pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
-        return;
       }
-      const readyRevisions = result.states.filter(item => item.status === 'ready').map(item => item.revision);
-      if (readyRevisions.length) {
+
+      const allReady = result.states.length === revisions.length && result.states.every(item => item.status === 'ready');
+      if (allReady) {
         const readyFiles: Record<string, string[]> = {};
-        for (const rev of readyRevisions) {
+        for (const rev of revisions) {
           const list = preloadFilesRef.current[rev];
           if (list?.length) readyFiles[rev] = list;
         }
         if (Object.keys(readyFiles).length) {
-          void api.warmAnalysis(repoId, readyRevisions, readyFiles).catch(() => {});
+          void api.warmAnalysis(repoId, revisions, readyFiles).catch(() => {});
         }
+        return;
       }
-      if (autoWarm && result.states.some(item => item.status === 'idle')) {
+
+      // Auto-warm any idle target (including when the other side is already in flight on an adjacent commit),
+      // or promote a queued target stuck behind a stale revision from a previous commit.
+      const shouldWarm = autoWarm && (hasIdle || (hasQueued && !hasPreparing));
+      if (shouldWarm) {
         setWarmPending(true);
         warmTimerRef.current = window.setTimeout(() => {
           warmTimerRef.current = null;
@@ -173,7 +189,7 @@ export function useAnalysis(
             if (gen !== generationRef.current) return;
             setWarmPending(false);
             mergeStates(res.states);
-            if (res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+            if (pollTimerRef.current === null && res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
               pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
             }
           }).catch(error => {
@@ -184,7 +200,10 @@ export function useAnalysis(
         }, 900);
       }
     }).catch(error => {
-      if (gen === generationRef.current) handleApiError(error);
+      if (gen === generationRef.current) {
+        setSyncedKey(syncKey);
+        handleApiError(error);
+      }
     });
 
     return () => {
@@ -197,6 +216,7 @@ export function useAnalysis(
   useEffect(() => {
     if (!repoId || !revisionKey) return;
     const revisions = revisionKey.split(',');
+    const syncKey = `${repoId}:${revisionKey}`;
     let lastAt = 0;
     const onReturn = () => {
       if (document.visibilityState !== 'visible') return;
@@ -207,14 +227,22 @@ export function useAnalysis(
       void api.analysisStatus(repoId, revisions).then(result => {
         if (gen !== generationRef.current) return;
         mergeStates(result.states);
-        const inFlight = result.states.some(item => item.status === 'queued' || item.status === 'preparing');
-        if (!inFlight && autoWarm && result.states.some(item => item.status === 'idle')) {
+        setSyncedKey(syncKey);
+        const hasPreparing = result.states.some(item => item.status === 'preparing');
+        const hasQueued = result.states.some(item => item.status === 'queued');
+        const hasIdle = result.states.some(item => item.status === 'idle');
+        const inFlight = hasPreparing || hasQueued;
+        if (autoWarm && warmTimerRef.current === null && (hasIdle || (hasQueued && !hasPreparing))) {
+          setWarmPending(true);
           return api.warmAnalysis(repoId, revisions, preloadFilesRef.current).then(res => {
             if (gen !== generationRef.current) return;
+            setWarmPending(false);
             mergeStates(res.states);
             if (pollTimerRef.current === null && res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
               pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
             }
+          }).catch(() => {
+            if (gen === generationRef.current) setWarmPending(false);
           });
         }
         if (inFlight && pollTimerRef.current === null) {
@@ -275,13 +303,14 @@ export function useAnalysis(
     setStates({});
     setApiError('');
     setWarmPending(false);
+    setSyncedKey('');
   }, [clearTimers]);
 
   // Once the "after" revision is warm & ready, ask the server to quietly prefetch references
   // for changed Kotlin declarations so first clicks resolve in 0ms.
   const rightStatus = rightRevision ? states[rightRevision]?.status : undefined;
   useEffect(() => {
-    if (!repoId || !rightRevision || rightStatus !== 'ready') return;
+    if (!repoId || !rightRevision || !statusSynced || rightStatus !== 'ready') return;
     const ktFiles = files
       .filter((f): f is Change & { after: string } => Boolean(f.after && kotlinPath(f.after)))
       .slice(0, 12)
@@ -291,7 +320,7 @@ export function useAnalysis(
     if (prefetchedKeyRef.current === key) return;
     prefetchedKeyRef.current = key;
     void api.prefetchReferences(repoId, rightRevision, ktFiles, leftRevision).catch(() => {});
-  }, [files, leftRevision, repoId, rightRevision, rightStatus]);
+  }, [files, leftRevision, repoId, rightRevision, rightStatus, statusSynced]);
 
   return {
     targets,
@@ -299,6 +328,7 @@ export function useAnalysis(
     autoWarm,
     apiError,
     warmPending,
+    statusSynced,
     warmNow,
     toggleAutoWarm,
     markRevisionStatus,

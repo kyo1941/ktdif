@@ -30,6 +30,8 @@ interface DiagramViewProps {
   revision: string | null;
   hasKotlinFiles: boolean;
   analysisState?: { status: AnalysisState['status']; detail: string; progress?: number };
+  statusSynced: boolean;
+  warmPending: boolean;
   loading: boolean;
   error: string;
   diagram: DiagramResult | null;
@@ -493,6 +495,8 @@ export function DiagramView({
   revision,
   hasKotlinFiles,
   analysisState,
+  statusSynced,
+  warmPending,
   loading,
   error,
   diagram,
@@ -597,6 +601,18 @@ export function DiagramView({
   }
 
   const status = analysisState?.status ?? 'idle';
+  if (!statusSynced || (status === 'idle' && warmPending)) {
+    return (
+      <div className="diagram-empty-state">
+        <h2>Kotlin LSP を準備中…</h2>
+        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの解析を準備しています。完了すると{kindLabels[kind]}を自動で生成します。</p>
+        <div className="diagram-wait-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={8}>
+          <div className="diagram-wait-fill" style={{ width: '8%' }} />
+        </div>
+      </div>
+    );
+  }
+
   if (status === 'idle') {
     return (
       <div className="diagram-empty-state">

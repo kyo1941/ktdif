@@ -21,6 +21,7 @@ interface TopbarProps {
   autoWarm: boolean;
   analysisApiError: string;
   warmPending: boolean;
+  statusSynced: boolean;
   onOpenRepoPicker: () => void;
   onModeChange: (mode: ReviewMode) => void;
   onWarmNow: () => void;
@@ -37,6 +38,7 @@ export function Topbar({
   autoWarm,
   analysisApiError,
   warmPending,
+  statusSynced,
   onOpenRepoPicker,
   onModeChange,
   onWarmNow,
@@ -45,6 +47,15 @@ export function Topbar({
 }: TopbarProps) {
   const analysisDisplay = (() => {
     if (!repo || !analysisTargets.length) return null;
+    if (!statusSynced) {
+      return {
+        dotClass: 'analysis-dot',
+        label: autoWarm ? 'Kotlin 解析を準備中…' : 'Kotlin 状態を確認中…',
+        bars: null,
+        title: '解析ステータスを確認しています…',
+        clickable: false,
+      };
+    }
     const items = analysisTargets.map(target => ({
       ...target,
       ...(analysisStates[target.revision] ?? { status: 'idle' as const, detail: '', progress: 0 }),
@@ -93,6 +104,15 @@ export function Topbar({
     }
     if (ready.length > 0) {
       const readyLabel = ready.map(i => i.label).join('・');
+      if (warmPending) {
+        return {
+          dotClass: 'analysis-dot ready',
+          label: `${readyLabel} 準備完了 · もう一方を準備中…`,
+          bars: null,
+          title: tooltipLines.join('\n'),
+          clickable: false,
+        };
+      }
       return {
         dotClass: 'analysis-dot ready',
         label: `${readyLabel} 準備完了${errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,

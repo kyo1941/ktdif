@@ -620,11 +620,15 @@ export class KotlinDefinitions implements DefinitionPort {
     const wantedKeys = new Set(targets.map(rev => this.key(repo, rev)));
 
     // Abort stale background-only preparations so rapid PR/commit switches stay responsive.
-    for (const [key, entry] of [...this.entries]) {
-      if (entry.warm && entry.users === 0 && (entry.status === 'queued' || entry.status === 'preparing') && !wantedKeys.has(key)) {
-        this.entries.delete(key);
-        entry.controller.abort();
-        this.retire(entry);
+    // Skip aborting when every requested revision is already ready (preload-only refresh).
+    const allAlreadyReady = targets.every(rev => this.entries.get(this.key(repo, rev))?.status === 'ready');
+    if (!allAlreadyReady) {
+      for (const [key, entry] of [...this.entries]) {
+        if (entry.warm && entry.users === 0 && (entry.status === 'queued' || entry.status === 'preparing') && !wantedKeys.has(key)) {
+          this.entries.delete(key);
+          entry.controller.abort();
+          this.retire(entry);
+        }
       }
     }
 

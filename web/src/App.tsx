@@ -1314,7 +1314,7 @@ export function App() {
   const diagramOtherRevision = diagramSide === 'before' ? activeSet.rightRevision : activeSet.leftRevision;
   const diagramHasKotlinFiles = diagramSide === 'before' ? canSelectBeforeDiagram : canSelectAfterDiagram;
   const diagramAnalysisState = diagramRevision ? analysis.states[diagramRevision] : undefined;
-  const diagramReady = diagramAnalysisState?.status === 'ready';
+  const diagramReady = analysis.statusSynced && diagramAnalysisState?.status === 'ready';
 
   useEffect(() => {
     diagramAbortRef.current?.abort();
@@ -1760,6 +1760,7 @@ export function App() {
         autoWarm={analysis.autoWarm}
         analysisApiError={analysis.apiError}
         warmPending={analysis.warmPending}
+        statusSynced={analysis.statusSynced}
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}
@@ -1915,6 +1916,8 @@ export function App() {
               revision={diagramRevision}
               hasKotlinFiles={diagramHasKotlinFiles}
               analysisState={diagramAnalysisState}
+              statusSynced={analysis.statusSynced}
+              warmPending={analysis.warmPending}
               loading={diagramLoading}
               error={diagramError}
               diagram={diagramData}

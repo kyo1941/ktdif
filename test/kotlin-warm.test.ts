@@ -467,3 +467,53 @@ test('navigation cancels in-flight hover and propagates caller AbortSignal to LS
     await defs.close();
   }
 });
+
+test('warm keeps shared in-flight revision on adjacent commit switch and does not abort when all targets are already ready', async () => {
+  const aborted: string[] = [];
+  const gates = new Map<string, ReturnType<typeof deferred>>();
+  const factory: SessionFactory = async (_repo, commit, signal) => {
+    const gate = deferred();
+    gates.set(commit, gate);
+    signal.addEventListener('abort', () => {
+      aborted.push(commit);
+      gate.reject(new Error('aborted'));
+    }, { once: true });
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), gate.promise, signal);
+  };
+
+  const defs = new KotlinDefinitions(factory);
+  try {
+    // Start warming [revA, revB]: revA is preparing, revB is queued.
+    defs.warm('/repo', [revA, revB]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(defs.status('/repo', [revA, revB])[0].status, 'preparing');
+    assert.equal(defs.status('/repo', [revA, revB])[1].status, 'queued');
+
+    // Switch to adjacent commit [revC, revA]: revA must stay preparing, revB is cancelled, revC is queued.
+    defs.warm('/repo', [revC, revA]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(aborted, []);
+    assert.equal(defs.status('/repo', [revC, revA])[0].status, 'queued');
+    assert.equal(defs.status('/repo', [revC, revA])[1].status, 'preparing');
+    assert.equal(defs.status('/repo', [revB])[0].status, 'idle');
+
+    // Finish revA -> revC starts preparing.
+    gates.get(revA)!.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(defs.status('/repo', [revA])[0].status, 'ready');
+    assert.equal(defs.status('/repo', [revC])[0].status, 'preparing');
+
+    // Preload-only warm on already-ready [revA] must NOT abort preparing revC.
+    defs.warm('/repo', [revA], { [revA]: ['src/Main.kt'] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(aborted, []);
+    assert.equal(defs.status('/repo', [revC])[0].status, 'preparing');
+
+    gates.get(revC)!.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(defs.status('/repo', [revC])[0].status, 'ready');
+  } finally {
+    await defs.close();
+  }
+});
