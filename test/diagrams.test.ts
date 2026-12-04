@@ -234,8 +234,9 @@ test('diagram builds class diagram, call graph, and sequence diagram from LSP pr
 
 test('resolveDiagramZoomAction maps single-key and Cmd/Ctrl zoom shortcuts safely on US and JIS keyboards', () => {
   const base = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false };
-  // Zoom in (+ / = / Cmd++ / JIS Shift+; / NumpadAdd)
+  // Zoom in (+ / = / Cmd++ / JIS Shift+; / JIS Cmd+; / NumpadAdd)
   assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'Semicolon', shiftKey: true }, true), 'zoomIn');
+  assert.equal(resolveDiagramZoomAction({ ...base, key: ';', code: 'Semicolon', metaKey: true }, true), 'zoomIn');
   assert.equal(resolveDiagramZoomAction({ ...base, key: '=', code: 'Equal' }, true), 'zoomIn');
   assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'Equal', metaKey: true, shiftKey: true }, true), 'zoomIn');
   assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'NumpadAdd', ctrlKey: true }, false), 'zoomIn');
