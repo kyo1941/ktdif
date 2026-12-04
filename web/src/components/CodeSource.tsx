@@ -21,30 +21,36 @@ interface CodeSourceProps {
   source: SourceRevision | null;
   lineNumber: number;
   range?: [number, number] | null;
+  ranges?: ReadonlyArray<[number, number]> | null;
   markClass?: string;
   side?: 'before' | 'after' | '';
   onSymbolClick?: SymbolSelectHandler;
 }
 
-function renderWithMark(
+function renderWithMarks(
   text: string,
   start: number,
-  range: [number, number] | null | undefined,
+  ranges: ReadonlyArray<[number, number]> | null,
   markClass: string,
 ): ReactNode {
-  if (!text || !range) return text;
-  const [from, to] = range;
+  if (!text || !ranges || !ranges.length) return text;
   const end = start + text.length;
-  if (end <= from || start >= to) return text;
-  const localStart = Math.max(0, from - start);
-  const localEnd = Math.min(text.length, to - start);
-  return (
-    <>
-      {localStart > 0 ? text.slice(0, localStart) : null}
-      <mark className={markClass}>{text.slice(localStart, localEnd)}</mark>
-      {localEnd < text.length ? text.slice(localEnd) : null}
-    </>
-  );
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  let key = 0;
+  for (const [from, to] of ranges) {
+    if (to <= start) continue;
+    if (from >= end) break;
+    const localStart = Math.max(cursor, from - start);
+    const localEnd = Math.min(text.length, to - start);
+    if (localEnd <= localStart) continue;
+    if (localStart > cursor) parts.push(text.slice(cursor, localStart));
+    parts.push(<mark key={key++} className={markClass}>{text.slice(localStart, localEnd)}</mark>);
+    cursor = localEnd;
+  }
+  if (!parts.length) return text;
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
 }
 
 export const CodeSource = memo(function CodeSource({
@@ -52,6 +58,7 @@ export const CodeSource = memo(function CodeSource({
   source,
   lineNumber,
   range = null,
+  ranges = null,
   markClass = '',
   side = '',
   onSymbolClick,
@@ -59,11 +66,12 @@ export const CodeSource = memo(function CodeSource({
   const { onSymbolEnter, onSymbolLeave, dismissHover } = useSymbolHover();
   const isKotlin = kotlinPath(source?.path);
   const tokens = tokenizeKotlinLine(text, isKotlin);
+  const effectiveRanges = ranges && ranges.length ? ranges : (range ? [range] : null);
 
   return (
     <code className="line-code">
       {tokens.map((token, idx) => {
-        const content = renderWithMark(token.text, token.start, range, markClass);
+        const content = renderWithMarks(token.text, token.start, effectiveRanges, markClass);
         if (token.kind === 'plain') return <span key={idx}>{content}</span>;
         if (token.kind === 'comment') return <span key={idx} className="tok-comment">{content}</span>;
         if (token.kind === 'literal') return <span key={idx} className="tok-literal">{content}</span>;

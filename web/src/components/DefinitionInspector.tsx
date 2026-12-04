@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { AnalysisState, NavigateMode, NavigationKind, ResolvedTarget } from '../api';
-import { baseName, compactDirPath, groupReferences, shortSha } from '../lib/diff';
+import { baseName, compactDirPath, findTargetHighlightRanges, groupReferences, kotlinPath, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
 import { ArrowLeftIcon, ArrowRightIcon, ChevronIcon, CloseIcon, ReadUsageIcon, WriteUsageIcon } from './Icons';
@@ -162,6 +162,30 @@ export function DefinitionInspector({
   const pendingStatus = pending ? analysisStates[pending.sourceRevision]?.status : undefined;
   const currentKindMeta = !loading && entry ? kindMeta[entry.kind] : null;
   const activeCompactDir = activeTarget ? compactDirPath(activeTarget.path) : '';
+
+  const visibleHighlights = useMemo(() => {
+    const map = new Map<number, Array<[number, number]>>();
+    if (!entry || !activeTarget) return map;
+    const isKotlin = kotlinPath(activeTarget.path);
+    const charsByLine = new Map<number, number[]>();
+    for (const target of entry.targets) {
+      if (target.path !== activeTarget.path) continue;
+      const list = charsByLine.get(target.line) ?? [];
+      list.push(target.character);
+      charsByLine.set(target.line, list);
+    }
+    if (!charsByLine.has(activeTarget.line)) {
+      charsByLine.set(activeTarget.line, [activeTarget.character]);
+    }
+    for (const [lineIdx, chars] of charsByLine) {
+      if (lineIdx < entry.from || lineIdx >= entry.to) continue;
+      const lineText = entry.lines[lineIdx];
+      if (lineText === undefined) continue;
+      const ranges = findTargetHighlightRanges(lineText, chars, entry.symbol, isKotlin);
+      if (ranges.length) map.set(lineIdx, ranges);
+    }
+    return map;
+  }, [activeTarget, entry]);
 
   return (
     <aside className="inspector" aria-label="Kotlin ナビゲーションインスペクタ">
@@ -442,6 +466,7 @@ export function DefinitionInspector({
             {entry.lines.slice(entry.from, entry.to).map((lineText, offset) => {
               const lineIdx = entry.from + offset;
               const isTarget = lineIdx === activeTarget.line;
+              const ranges = visibleHighlights.get(lineIdx) ?? null;
               return (
                 <div key={lineIdx} className={`code-line context${isTarget ? ' target' : ''}`}>
                   <span className="line-num">{lineIdx + 1}</span>
@@ -450,6 +475,8 @@ export function DefinitionInspector({
                     text={lineText}
                     source={activeTarget}
                     lineNumber={lineIdx + 1}
+                    ranges={ranges}
+                    markClass={isTarget ? 'target-symbol' : 'target-symbol secondary'}
                     side={entry.side}
                     onSymbolClick={onSymbolClick}
                   />

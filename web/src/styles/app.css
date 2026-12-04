@@ -38,6 +38,10 @@
   --hunk-bg: rgba(56, 139, 253, 0.1);
   --hunk-text: #79c0ff;
   --target-bg: rgba(88, 166, 255, 0.14);
+  --target-symbol-bg: rgba(210, 153, 34, 0.34);
+  --target-symbol-border: rgba(227, 179, 65, 0.72);
+  --target-symbol-secondary-bg: rgba(210, 153, 34, 0.18);
+  --target-symbol-secondary-border: rgba(227, 179, 65, 0.38);
   --blank-stripe: rgba(255, 255, 255, 0.015);
 
   --tok-keyword: #ff7b72;
@@ -112,6 +116,10 @@
   --hunk-bg: #ddf4ff;
   --hunk-text: #0969da;
   --target-bg: rgba(9, 105, 218, 0.11);
+  --target-symbol-bg: rgba(255, 212, 59, 0.48);
+  --target-symbol-border: rgba(180, 125, 0, 0.55);
+  --target-symbol-secondary-bg: rgba(255, 212, 59, 0.26);
+  --target-symbol-secondary-border: rgba(180, 125, 0, 0.3);
   --blank-stripe: rgba(31, 35, 40, 0.035);
 
   --tok-keyword: #cf222e;
@@ -1591,6 +1599,20 @@ input[type="search"]:hover {
 .code-line.target .line-num {
   color: var(--accent);
   font-weight: 600;
+}
+
+.target-symbol {
+  background: var(--target-symbol-bg);
+  color: inherit;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px var(--target-symbol-border);
+  font-weight: 600;
+}
+
+.target-symbol.secondary {
+  background: var(--target-symbol-secondary-bg);
+  box-shadow: 0 0 0 1px var(--target-symbol-secondary-border);
+  font-weight: inherit;
 }
 
 .word-add {

@@ -7,6 +7,7 @@ import {
   computeNewRevisions,
   diffstatPips,
   findNewCommitBoundary,
+  findTargetHighlightRanges,
   firstPreferredReferenceIndex,
   groupReferences,
   inlineDiffRanges,
@@ -114,4 +115,27 @@ test('computeNewRevisions and findNewCommitBoundary locate boundary between new 
   assert.equal(findNewCommitBoundary(next, new Set()), -1);
   // No boundary when every commit is new (no older commit below)
   assert.equal(findNewCommitBoundary([{ revision: 'c4' }], new Set(['c4'])), -1);
+});
+
+test('findTargetHighlightRanges highlights exact symbols, multiple usages, declarations, and string templates', () => {
+  // Multiple references on the same line without touching comments
+  const line = 'val total = price + price // price';
+  assert.deepEqual(
+    findTargetHighlightRanges(line, [12, 20], 'price', true),
+    [[12, 17], [20, 25]],
+  );
+
+  // Declaration pointing at leading keyword falls back to matching symbol token
+  const decl = '    override fun save(id: String)';
+  assert.deepEqual(
+    findTargetHighlightRanges(decl, [4], 'save', true),
+    [[17, 21]],
+  );
+
+  // Kotlin string template reference highlights the interpolated identifier
+  const tpl = 'val msg = "hello $userName!"';
+  assert.deepEqual(
+    findTargetHighlightRanges(tpl, [18], 'userName', true),
+    [[18, 26]],
+  );
 });

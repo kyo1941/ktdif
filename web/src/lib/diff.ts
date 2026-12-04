@@ -333,3 +333,87 @@ export function findNewCommitBoundary(
   }
   return -1;
 }
+
+const identifierCharRegex = /[\p{L}\p{N}_]/u;
+
+function identifierRangeAt(line: string, character: number): [number, number] | null {
+  if (character < 0 || character >= line.length) return null;
+  if (!identifierCharRegex.test(line[character])) return null;
+  let start = character;
+  let end = character + 1;
+  while (start > 0 && identifierCharRegex.test(line[start - 1])) start--;
+  while (end < line.length && identifierCharRegex.test(line[end])) end++;
+  return [start, end];
+}
+
+function mergeRanges(raw: Array<[number, number]>): Array<[number, number]> {
+  if (raw.length <= 1) return raw;
+  const sorted = [...raw].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = sorted[i];
+    if (curr[0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], curr[1]);
+    } else {
+      merged.push([curr[0], curr[1]]);
+    }
+  }
+  return merged;
+}
+
+export function findTargetHighlightRanges(
+  lineText: string,
+  characters: ReadonlyArray<number>,
+  symbol: string,
+  isKotlin: boolean,
+): Array<[number, number]> {
+  if (!lineText) return [];
+  const tokens = tokenizeKotlinLine(lineText, isKotlin);
+  const symbolTokens = tokens.filter(t => t.kind === 'symbol' || t.kind === 'type');
+  const ranges: Array<[number, number]> = [];
+
+  for (const rawChar of characters) {
+    const char = Math.max(0, Math.min(rawChar, lineText.length - 1));
+    if (isKotlin) {
+      const hit = tokens.find(t => t.start <= char && char < t.start + t.text.length);
+      if (hit && (hit.kind === 'symbol' || hit.kind === 'type')) {
+        ranges.push([hit.start, hit.start + hit.text.length]);
+        continue;
+      }
+      if (hit && hit.kind === 'literal') {
+        const templateWord = identifierRangeAt(lineText, char);
+        if (templateWord && (!symbol || lineText.slice(templateWord[0], templateWord[1]) === symbol)) {
+          ranges.push(templateWord);
+          continue;
+        }
+      }
+      // Declaration targets sometimes point to leading keywords (e.g. `override fun foo`).
+      if (symbol) {
+        const afterMatch = symbolTokens.find(t => t.start >= char && t.text === symbol);
+        const anyMatch = afterMatch ?? symbolTokens.find(t => t.text === symbol);
+        if (anyMatch) {
+          ranges.push([anyMatch.start, anyMatch.start + anyMatch.text.length]);
+          continue;
+        }
+      }
+      const nextIdent = symbolTokens.find(t => t.start >= char);
+      if (nextIdent) {
+        ranges.push([nextIdent.start, nextIdent.start + nextIdent.text.length]);
+      }
+    } else {
+      const word = identifierRangeAt(lineText, char);
+      if (word) ranges.push(word);
+    }
+  }
+
+  if (!ranges.length && symbol && isKotlin) {
+    for (const token of symbolTokens) {
+      if (token.text === symbol) {
+        ranges.push([token.start, token.start + token.text.length]);
+      }
+    }
+  }
+
+  return mergeRanges(ranges);
+}
