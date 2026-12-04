@@ -116,6 +116,40 @@ export function looksLikeKotlinDeclaration(line: string, character: number): boo
     || /(?:^|\s)fun\s+(?:<[^>()]+>\s+)?(?:[^()=:{}]+\.)?$/.test(before);
 }
 
+const kotlinDeclInLineRegex =
+  /(?:^|[\s(,])(?:(?:val|var|class|interface|object|typealias)\s+|fun\s+(?:<[^>()]+>\s+)?(?:[^()=:{}]+\.)?)(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/gu;
+
+export function extractKotlinDeclarations(
+  lines: ReadonlyArray<string>,
+  targetLines?: ReadonlySet<number>,
+  limit = 4,
+): Position[] {
+  const results: Position[] = [];
+  const seen = new Set<string>();
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    if (targetLines && !targetLines.has(lineIdx)) continue;
+    const raw = lines[lineIdx];
+    const trimmed = raw.trimStart();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+    // Strip trailing line comment so comments don't yield false declarations.
+    const commentIdx = raw.indexOf('//');
+    const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
+    kotlinDeclInLineRegex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = kotlinDeclInLineRegex.exec(code)) !== null) {
+      const ident = match[1];
+      const character = match.index + match[0].length - ident.length;
+      if (!looksLikeKotlinDeclaration(code, character)) continue;
+      const key = `${lineIdx}:${character}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({ line: lineIdx, character });
+      if (results.length >= limit) return results;
+    }
+  }
+  return results;
+}
+
 type CachedFile = {
   text: string | null;
   lines: string[] | null;
@@ -125,12 +159,39 @@ type CachedFile = {
 const MAX_CACHED_FILES = 300;
 const MAX_CACHED_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_NAV = 200;
+const MAX_PREFETCH_TARGETS = 12;
+const PREFETCH_GAP_MS = 120;
+
+type PrefetchItem = {
+  root: string;
+  revision: string;
+  path: string;
+  position: Position;
+  priority: 'hover' | 'batch';
+};
+
+type InFlightPrefetch = {
+  autoKey: string;
+  refsKey: string;
+  item: PrefetchItem;
+  controller: AbortController;
+  promise: Promise<{ kind: NavigationKind; targets: ResolvedTarget[] } | null>;
+};
 
 export function review(repository: RepositoryPort, definitions: DefinitionPort) {
   const blobCache = new Map<string, CachedFile>();
   const inFlightBlobs = new Map<string, Promise<CachedFile>>();
   const navCache = new Map<string, { kind: NavigationKind; targets: ResolvedTarget[] }>();
   let cachedBytes = 0;
+
+  let prefetchQueue: PrefetchItem[] = [];
+  let inFlightPrefetch: InFlightPrefetch | null = null;
+  let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  let prefetchGeneration = 0;
+
+  function makeNavKey(root: string, revision: string, path: string, position: Position, mode: NavigateMode): string {
+    return `${root}\0${revision}\0${path}\0${position.line}:${position.character}\0${mode}`;
+  }
 
   function navCacheSet(key: string, value: { kind: NavigationKind; targets: ResolvedTarget[] }) {
     navCache.delete(key);
@@ -139,6 +200,201 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       const oldest = navCache.keys().next().value;
       if (oldest !== undefined) navCache.delete(oldest);
     }
+  }
+
+  function clearPrefetchTimer() {
+    if (prefetchTimer !== null) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+    }
+  }
+
+  function scheduleNextPrefetch(delayMs = PREFETCH_GAP_MS) {
+    if (inFlightPrefetch || !prefetchQueue.length || prefetchTimer !== null) return;
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = null;
+      void runNextPrefetch();
+    }, delayMs);
+    prefetchTimer.unref();
+  }
+
+  function cancelInFlightPrefetch(requeueBatch = false) {
+    clearPrefetchTimer();
+    const current = inFlightPrefetch;
+    if (!current) return;
+    inFlightPrefetch = null;
+    if (requeueBatch && current.item.priority === 'batch') {
+      prefetchQueue.unshift(current.item);
+    }
+    current.controller.abort();
+  }
+
+  function isRevisionReady(root: string, revision: string): boolean {
+    if (!definitions.status) return true;
+    const states = definitions.status(root, [revision]);
+    return states[0]?.status === 'ready';
+  }
+
+  async function runNextPrefetch() {
+    if (inFlightPrefetch || !definitions.references) return;
+    while (prefetchQueue.length) {
+      const item = prefetchQueue.shift()!;
+      const autoKey = makeNavKey(item.root, item.revision, item.path, item.position, 'auto');
+      const refsKey = makeNavKey(item.root, item.revision, item.path, item.position, 'references');
+      if (navCache.has(autoKey) && navCache.has(refsKey)) continue;
+      if (!isRevisionReady(item.root, item.revision)) continue;
+
+      const controller = new AbortController();
+      const source: Revision = { revision: item.revision, path: item.path };
+      const trace = Boolean(process.env.KTDIF_LSP_TRACE);
+      const t0 = trace ? performance.now() : 0;
+
+      const promise = (async (): Promise<{ kind: NavigationKind; targets: ResolvedTarget[] } | null> => {
+        try {
+          const { text } = await readRevisionFile(item.root, item.revision, item.path);
+          if (text === null || controller.signal.aborted) return null;
+          const rawRefs = await definitions.references!(item.root, source, item.position, text, controller.signal);
+          if (controller.signal.aborted) return null;
+          const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, item.position));
+          const refs = sortTargets(await verifyTargets(item.root, item.revision, filtered, true));
+          if (controller.signal.aborted) return null;
+          const entry = { kind: 'references' as const, targets: refs };
+          navCacheSet(autoKey, entry);
+          navCacheSet(refsKey, entry);
+          if (trace) {
+            const ms = Math.round(performance.now() - t0);
+            console.log(
+              `[ktdif:prefetch] priority=${item.priority} ${item.path}:${item.position.line + 1}:${item.position.character + 1} ` +
+              `total=${ms}ms targets=${refs.length}`,
+            );
+          }
+          return entry;
+        } catch {
+          return null;
+        }
+      })();
+
+      const active: InFlightPrefetch = { autoKey, refsKey, item, controller, promise };
+      inFlightPrefetch = active;
+      await promise;
+      if (inFlightPrefetch === active) {
+        inFlightPrefetch = null;
+      }
+      if (prefetchQueue.length) {
+        scheduleNextPrefetch(PREFETCH_GAP_MS);
+      }
+      return;
+    }
+  }
+
+  function enqueueHoverPrefetch(root: string, source: Revision, position: Position) {
+    if (!definitions.references || !isRevisionReady(root, source.revision)) return;
+    const autoKey = makeNavKey(root, source.revision, source.path, position, 'auto');
+    if (navCache.has(autoKey)) return;
+    if (inFlightPrefetch && (inFlightPrefetch.autoKey === autoKey || inFlightPrefetch.refsKey === autoKey)) return;
+    if (inFlightPrefetch?.item.priority === 'batch') {
+      cancelInFlightPrefetch(true);
+    }
+    prefetchQueue = prefetchQueue.filter(
+      q => makeNavKey(q.root, q.revision, q.path, q.position, 'auto') !== autoKey,
+    );
+    prefetchQueue.unshift({
+      root,
+      revision: source.revision,
+      path: source.path,
+      position,
+      priority: 'hover',
+    });
+    clearPrefetchTimer();
+    void runNextPrefetch();
+  }
+
+  async function prefetch(
+    root: string,
+    revision: string,
+    files: ReadonlyArray<{ before: string | null; after: string }>,
+    baseRevision?: string | null,
+  ): Promise<{ queued: number }> {
+    if (!definitions.references) return { queued: 0 };
+    const validRev = requireRevision(revision);
+    const validBase = baseRevision ? requireRevision(baseRevision) : null;
+    if (!isRevisionReady(root, validRev)) return { queued: 0 };
+
+    const gen = ++prefetchGeneration;
+    const candidates: PrefetchItem[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const change of files) {
+      if (candidates.length >= MAX_PREFETCH_TARGETS) break;
+      if (!change.after.endsWith('.kt') && !change.after.endsWith('.kts')) continue;
+      let validAfter: string;
+      try {
+        validAfter = requirePath(change.after);
+      } catch {
+        continue;
+      }
+      try {
+        const { lines } = await readRevisionFile(root, validRev, validAfter);
+        if (gen !== prefetchGeneration) return { queued: 0 };
+        if (!lines?.length) continue;
+
+        let changedLines: Set<number> | undefined;
+        if (validBase && change.before) {
+          try {
+            const validBefore = requirePath(change.before);
+            const rawDiff = await repository.diff(root, validBase, validBefore, validRev, validAfter);
+            if (gen !== prefetchGeneration) return { queued: 0 };
+            const hunks = parseHunks(rawDiff);
+            const added = new Set<number>();
+            for (const hunk of hunks) {
+              for (const row of hunk.rows) {
+                if (row.right?.kind === 'addition') {
+                  added.add(row.right.number - 1);
+                }
+              }
+            }
+            if (added.size > 0) changedLines = added;
+          } catch {
+            // Fall back to top declarations in the file if diff lookup fails.
+          }
+        }
+
+        const remaining = MAX_PREFETCH_TARGETS - candidates.length;
+        const perFileLimit = Math.min(3, remaining);
+        let decls = extractKotlinDeclarations(lines, changedLines, perFileLimit);
+        // If edits happened only inside function bodies, prefetch the top declarations of the file.
+        if (!decls.length && changedLines) {
+          decls = extractKotlinDeclarations(lines, undefined, Math.min(2, remaining));
+        }
+
+        for (const position of decls) {
+          const autoKey = makeNavKey(root, validRev, validAfter, position, 'auto');
+          if (navCache.has(autoKey) || seenKeys.has(autoKey)) continue;
+          seenKeys.add(autoKey);
+          candidates.push({
+            root,
+            revision: validRev,
+            path: validAfter,
+            position,
+            priority: 'batch',
+          });
+          if (candidates.length >= MAX_PREFETCH_TARGETS) break;
+        }
+      } catch {
+        // Ignore unreadable files during best-effort prefetch.
+      }
+    }
+
+    if (gen !== prefetchGeneration || !candidates.length) return { queued: 0 };
+
+    // Replace older batch items while preserving any high-priority hover prefetch.
+    const hoverItems = prefetchQueue.filter(item => item.priority === 'hover');
+    if (inFlightPrefetch && inFlightPrefetch.item.priority === 'batch' && inFlightPrefetch.item.revision !== validRev) {
+      cancelInFlightPrefetch(false);
+    }
+    prefetchQueue = [...hoverItems, ...candidates];
+    scheduleNextPrefetch(150);
+    return { queued: candidates.length };
   }
 
   function cacheSet(key: string, entry: CachedFile) {
@@ -482,7 +738,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     const { position, text, lines } = await validateKotlinSource(root, source, input);
     tValidated = trace ? performance.now() : 0;
 
-    const navKey = `${root}\0${source.revision}\0${source.path}\0${position.line}:${position.character}\0${mode}`;
+    const navKey = makeNavKey(root, source.revision, source.path, position, mode);
     const cachedNav = navCache.get(navKey);
     if (cachedNav) {
       navCache.delete(navKey);
@@ -498,113 +754,151 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       return finalResult;
     }
 
-    const finish = async (result: { kind: NavigationKind; targets: ResolvedTarget[] }, cacheable = result.targets.length > 0) => {
-      if (cacheable) navCacheSet(navKey, result);
-      const finalResult = await finalizeNavigation(root, result);
-      if (trace) {
-        const now = performance.now();
-        const total = Math.round(now - t0);
-        const valMs = Math.round(tValidated - t0);
-        const lspMs = Math.round(Math.max(0, tLsp - tValidated));
-        const verifyMs = Math.round(Math.max(0, now - tLsp));
-        console.log(
-          `[ktdif:nav] mode=${mode} kind=${finalResult.kind} total=${total}ms ` +
-          `(validate=${valMs}ms lsp=${lspMs}ms verify=${verifyMs}ms targets=${finalResult.targets.length}` +
-          `${parallel ? ' parallel=true' : ''})`,
-        );
+    // If a background prefetch is already querying this exact symbol, join it instead of
+    // duplicating work; otherwise cancel any other prefetch so user navigation runs immediately.
+    if (inFlightPrefetch && (inFlightPrefetch.autoKey === navKey || inFlightPrefetch.refsKey === navKey)) {
+      const joined = await inFlightPrefetch.promise;
+      if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
+      if (joined) {
+        const finalResult = await finalizeNavigation(root, joined);
+        if (trace) {
+          const total = Math.round(performance.now() - t0);
+          console.log(
+            `[ktdif:nav] mode=${mode} kind=${finalResult.kind} total=${total}ms ` +
+            `(joinedPrefetch=true targets=${finalResult.targets.length})`,
+          );
+        }
+        return finalResult;
       }
-      return finalResult;
-    };
+    } else if (inFlightPrefetch) {
+      cancelInFlightPrefetch(true);
+    } else {
+      clearPrefetchTimer();
+    }
 
-    if (mode === 'references') {
-      if (!definitions.references) return finish({ kind: 'references', targets: [] }, false);
-      const candidates = await definitions.references(root, source, position, text, signal);
-      tLsp = trace ? performance.now() : 0;
-      const filtered = candidates.filter(target => !isSameSymbolLocation(target, source, position));
-      const verified = sortTargets(await verifyTargets(root, source.revision, filtered, true));
-      return finish({ kind: 'references', targets: verified });
-    }
-    if (mode === 'implementations') {
-      const targets = await resolveImplementations(root, source, position, text, signal);
-      tLsp = trace ? performance.now() : 0;
-      return finish({ kind: 'implementations', targets });
-    }
-    if (mode === 'supertypes') {
-      const targets = await resolveSupertypes(root, source, position, text, signal);
-      tLsp = trace ? performance.now() : 0;
-      return finish({ kind: 'supertypes', targets });
-    }
-    if (mode === 'hierarchy') {
-      const line = lines[position.line] ?? '';
-      const before = line.slice(0, position.character);
-      const isOverrideMember = /\boverride\b/.test(before) && !/\babstract\b/.test(before);
-      if (isOverrideMember) {
-        const supers = await resolveSupertypes(root, source, position, text, signal);
+    try {
+      const finish = async (result: { kind: NavigationKind; targets: ResolvedTarget[] }, cacheable = result.targets.length > 0) => {
+        if (cacheable) navCacheSet(navKey, result);
+        const finalResult = await finalizeNavigation(root, result);
+        if (trace) {
+          const now = performance.now();
+          const total = Math.round(now - t0);
+          const valMs = Math.round(tValidated - t0);
+          const lspMs = Math.round(Math.max(0, tLsp - tValidated));
+          const verifyMs = Math.round(Math.max(0, now - tLsp));
+          console.log(
+            `[ktdif:nav] mode=${mode} kind=${finalResult.kind} total=${total}ms ` +
+            `(validate=${valMs}ms lsp=${lspMs}ms verify=${verifyMs}ms targets=${finalResult.targets.length}` +
+            `${parallel ? ' parallel=true' : ''})`,
+          );
+        }
+        return finalResult;
+      };
+
+      if (mode === 'references') {
+        if (!definitions.references) return finish({ kind: 'references', targets: [] }, false);
+        const candidates = await definitions.references(root, source, position, text, signal);
         tLsp = trace ? performance.now() : 0;
-        if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
-        const impls = await resolveImplementations(root, source, position, text, signal);
-        if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
-        return finish({ kind: 'supertypes', targets: [] }, false);
+        const filtered = candidates.filter(target => !isSameSymbolLocation(target, source, position));
+        const verified = sortTargets(await verifyTargets(root, source.revision, filtered, true));
+        return finish({ kind: 'references', targets: verified });
       }
-      const impls = await resolveImplementations(root, source, position, text, signal);
-      tLsp = trace ? performance.now() : 0;
-      if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
-      const supers = await resolveSupertypes(root, source, position, text, signal);
-      if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
-      return finish({ kind: 'implementations', targets: [] }, false);
-    }
-    if (mode === 'typeDefinition') {
-      if (!definitions.typeDefinition) return finish({ kind: 'typeDefinition', targets: [] }, false);
-      const raw = await definitions.typeDefinition(root, source, position, text, signal);
-      tLsp = trace ? performance.now() : 0;
-      return finish({ kind: 'typeDefinition', targets: sortTargets(await verifyTargets(root, source.revision, raw)) });
-    }
+      if (mode === 'implementations') {
+        const targets = await resolveImplementations(root, source, position, text, signal);
+        tLsp = trace ? performance.now() : 0;
+        return finish({ kind: 'implementations', targets });
+      }
+      if (mode === 'supertypes') {
+        const targets = await resolveSupertypes(root, source, position, text, signal);
+        tLsp = trace ? performance.now() : 0;
+        return finish({ kind: 'supertypes', targets });
+      }
+      if (mode === 'hierarchy') {
+        const line = lines[position.line] ?? '';
+        const before = line.slice(0, position.character);
+        const isOverrideMember = /\boverride\b/.test(before) && !/\babstract\b/.test(before);
+        if (isOverrideMember) {
+          const supers = await resolveSupertypes(root, source, position, text, signal);
+          tLsp = trace ? performance.now() : 0;
+          if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
+          const impls = await resolveImplementations(root, source, position, text, signal);
+          if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
+          return finish({ kind: 'supertypes', targets: [] }, false);
+        }
+        const impls = await resolveImplementations(root, source, position, text, signal);
+        tLsp = trace ? performance.now() : 0;
+        if (impls.length > 0) return finish({ kind: 'implementations', targets: impls });
+        const supers = await resolveSupertypes(root, source, position, text, signal);
+        if (supers.length > 0) return finish({ kind: 'supertypes', targets: supers });
+        return finish({ kind: 'implementations', targets: [] }, false);
+      }
+      if (mode === 'typeDefinition') {
+        if (!definitions.typeDefinition) return finish({ kind: 'typeDefinition', targets: [] }, false);
+        const raw = await definitions.typeDefinition(root, source, position, text, signal);
+        tLsp = trace ? performance.now() : 0;
+        return finish({ kind: 'typeDefinition', targets: sortTargets(await verifyTargets(root, source.revision, raw)) });
+      }
 
-    if (mode === 'definition') {
+      if (mode === 'definition') {
+        const rawDefs = await definitions.find(root, source, position, text, signal);
+        tLsp = trace ? performance.now() : 0;
+        const defs = await verifyTargets(root, source.revision, rawDefs);
+        return finish({ kind: 'definition', targets: defs });
+      }
+
+      // In auto mode, if the cursor is on a Kotlin declaration (fun/val/var/class/etc.),
+      // fire definition and references in parallel to avoid two serial LSP roundtrips.
+      const line = lines[position.line] ?? '';
+      const speculativeRefs = Boolean(definitions.references) && looksLikeKotlinDeclaration(line, position.character);
+      parallel = speculativeRefs;
+      const refsController = speculativeRefs ? new AbortController() : null;
+      const refsSignal = refsController
+        ? (signal ? AbortSignal.any([signal, refsController.signal]) : refsController.signal)
+        : signal;
+      const refsPromise = speculativeRefs
+        ? definitions.references!(root, source, position, text, refsSignal).catch(() => null)
+        : null;
+
       const rawDefs = await definitions.find(root, source, position, text, signal);
+      const sameRevDefs = rawDefs.filter(target => target.revision === source.revision);
+      const clickedDefinition = sameRevDefs.length > 0 && sameRevDefs.every(target => isSameSymbolLocation(target, source, position));
+      if ((clickedDefinition || sameRevDefs.length === 0) && definitions.references) {
+        const rawRefs = refsPromise
+          ? ((await refsPromise) ?? await definitions.references(root, source, position, text, signal))
+          : await definitions.references(root, source, position, text, signal);
+        tLsp = trace ? performance.now() : 0;
+        const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
+        const refs = sortTargets(await verifyTargets(root, source.revision, filtered, true));
+        if (refs.length > 0 || clickedDefinition) {
+          return finish({ kind: 'references', targets: refs }, refs.length > 0 || clickedDefinition);
+        }
+      } else {
+        refsController?.abort();
+      }
       tLsp = trace ? performance.now() : 0;
       const defs = await verifyTargets(root, source.revision, rawDefs);
       return finish({ kind: 'definition', targets: defs });
+    } finally {
+      if (prefetchQueue.length) scheduleNextPrefetch(300);
     }
-
-    // In auto mode, if the cursor is on a Kotlin declaration (fun/val/var/class/etc.),
-    // fire definition and references in parallel to avoid two serial LSP roundtrips.
-    const line = lines[position.line] ?? '';
-    const speculativeRefs = Boolean(definitions.references) && looksLikeKotlinDeclaration(line, position.character);
-    parallel = speculativeRefs;
-    const refsController = speculativeRefs ? new AbortController() : null;
-    const refsSignal = refsController
-      ? (signal ? AbortSignal.any([signal, refsController.signal]) : refsController.signal)
-      : signal;
-    const refsPromise = speculativeRefs
-      ? definitions.references!(root, source, position, text, refsSignal).catch(() => null)
-      : null;
-
-    const rawDefs = await definitions.find(root, source, position, text, signal);
-    const sameRevDefs = rawDefs.filter(target => target.revision === source.revision);
-    const clickedDefinition = sameRevDefs.length > 0 && sameRevDefs.every(target => isSameSymbolLocation(target, source, position));
-    if ((clickedDefinition || sameRevDefs.length === 0) && definitions.references) {
-      const rawRefs = refsPromise
-        ? ((await refsPromise) ?? await definitions.references(root, source, position, text, signal))
-        : await definitions.references(root, source, position, text, signal);
-      tLsp = trace ? performance.now() : 0;
-      const filtered = rawRefs.filter(target => !isSameSymbolLocation(target, source, position));
-      const refs = sortTargets(await verifyTargets(root, source.revision, filtered, true));
-      if (refs.length > 0 || clickedDefinition) {
-        return finish({ kind: 'references', targets: refs }, refs.length > 0 || clickedDefinition);
-      }
-    } else {
-      refsController?.abort();
-    }
-    tLsp = trace ? performance.now() : 0;
-    const defs = await verifyTargets(root, source.revision, rawDefs);
-    return finish({ kind: 'definition', targets: defs });
   }
 
   async function hover(root: string, source: Revision, input: unknown, signal?: AbortSignal): Promise<HoverInfo | null> {
     if (!definitions.hover) return null;
-    const { position, text } = await validateKotlinSource(root, source, input);
-    return definitions.hover(root, source, position, text, signal);
+    const { position, text, lines } = await validateKotlinSource(root, source, input);
+    const hoverKey = makeNavKey(root, source.revision, source.path, position, 'auto');
+    if (inFlightPrefetch && inFlightPrefetch.item.priority === 'batch' && inFlightPrefetch.autoKey !== hoverKey) {
+      cancelInFlightPrefetch(true);
+    }
+    try {
+      const info = await definitions.hover(root, source, position, text, signal);
+      if (info && !signal?.aborted && looksLikeKotlinDeclaration(lines[position.line] ?? '', position.character)) {
+        enqueueHoverPrefetch(root, source, position);
+      }
+      return info;
+    } finally {
+      if (prefetchQueue.length) scheduleNextPrefetch(200);
+    }
   }
 
   return {
@@ -631,8 +925,14 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     },
     analysisStatus,
     cancelWarm(root?: string) {
+      prefetchGeneration++;
+      prefetchQueue = prefetchQueue.filter(item => root && item.root !== root);
+      if (inFlightPrefetch && (!root || inFlightPrefetch.item.root === root)) {
+        cancelInFlightPrefetch(false);
+      }
       definitions.cancelWarm?.(root);
     },
+    prefetch,
     touch() {
       definitions.touch?.();
     },

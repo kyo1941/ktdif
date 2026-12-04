@@ -241,6 +241,14 @@ export const api = {
   cancelWarm(repoId: string) {
     return request<{ ok: boolean }>('warm/cancel', repoId, {}, {});
   },
+  prefetchReferences(
+    repoId: string,
+    revision: string,
+    files: Array<{ before: string | null; after: string }>,
+    baseRevision?: string | null,
+  ) {
+    return request<{ queued: number }>('prefetch', repoId, {}, { revision, baseRevision: baseRevision ?? null, files });
+  },
   analysisStatus(repoId: string, revisions: string[]) {
     return request<{ states: AnalysisState[] }>('analysis', repoId, { revisions: revisions.join(',') });
   },

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { looksLikeKotlinDeclaration, review } from '../src/application/service.ts';
+import { extractKotlinDeclarations, looksLikeKotlinDeclaration, review } from '../src/application/service.ts';
 import { git } from '../src/infrastructure/git.ts';
 import { repository } from '../src/infrastructure/repository.ts';
 
@@ -453,6 +453,102 @@ test('navigate reads from warm worktree, caches blobs, fires declaration refs in
     const cachedResult = await app.navigate('/repo', { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
     assert.deepEqual(events, []);
     assert.deepEqual(cachedResult, result);
+  } finally {
+    await rm(worktree, { recursive: true, force: true });
+  }
+});
+
+test('extractKotlinDeclarations finds Kotlin declarations on changed lines while ignoring comments', () => {
+  const lines = [
+    'package demo',
+    '// fun commentedOut() = 0',
+    'class Repo(val name: String) {',
+    '  suspend fun save(id: String) = id',
+    '}',
+  ];
+  assert.deepEqual(extractKotlinDeclarations(lines, undefined, 10), [
+    { line: 2, character: 6 },
+    { line: 2, character: 15 },
+    { line: 3, character: 14 },
+  ]);
+  assert.deepEqual(extractKotlinDeclarations(lines, new Set([3]), 10), [
+    { line: 3, character: 14 },
+  ]);
+});
+
+test('hover on declaration prefetches references, click joins in-flight prefetch, and different click aborts batch prefetch', async () => {
+  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-prefetch-'));
+  const rev = '2'.repeat(40);
+  try {
+    await mkdir(join(worktree, 'src'));
+    await writeFile(join(worktree, 'src/Service.kt'), 'package demo\n\nfun greet() = "hi"\nfun other() = "yo"\n');
+    await writeFile(join(worktree, 'src/Caller.kt'), 'package demo\n\nfun run() = greet()\n');
+
+    let refsCalls = 0;
+    let firstRefsSignal: AbortSignal | undefined;
+    let releaseFirstRefs!: () => void;
+    const firstRefsGate = new Promise<void>(resolve => { releaseFirstRefs = resolve; });
+
+    let batchSignal: AbortSignal | undefined;
+    let releaseBatch!: () => void;
+    const batchGate = new Promise<void>(resolve => { releaseBatch = resolve; });
+
+    const fakeRepo = {
+      ...repository,
+      async blob() {
+        throw new Error('worktree should serve files');
+      },
+    };
+    const app = review(fakeRepo, {
+      worktreeRoot: (_root, revision) => (revision === rev ? worktree : null),
+      status: (_root, revisions) => revisions.map(revision => ({ revision, status: 'ready' })),
+      async find(_root, source, position) {
+        return [{ revision: source.revision, path: source.path, ...position }];
+      },
+      async hover() {
+        return { signature: 'fun greet(): String' };
+      },
+      async references(_root, _source, position, _text, signal) {
+        refsCalls++;
+        if (position.line === 2) {
+          firstRefsSignal = signal;
+          await firstRefsGate;
+          return [{ revision: rev, path: 'src/Caller.kt', line: 2, character: 12 }];
+        }
+        batchSignal = signal;
+        await batchGate;
+        return [];
+      },
+    });
+
+    // Hover on `fun greet()` triggers background reference prefetch immediately.
+    const hoverInfo = await app.hover('/repo', { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 });
+    assert.equal(hoverInfo?.signature, 'fun greet(): String');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(refsCalls, 1);
+    assert.equal(firstRefsSignal?.aborted, false);
+
+    // Clicking the same declaration while prefetch is in-flight joins it without issuing a second LSP references call.
+    const navPromise = app.navigate('/repo', { revision: rev, path: 'src/Service.kt' }, { line: 2, character: 4 }, 'auto');
+    releaseFirstRefs();
+    const navResult = await navPromise;
+    assert.equal(refsCalls, 1);
+    assert.equal(navResult.kind, 'references');
+    assert.equal(navResult.targets.length, 1);
+    assert.equal(navResult.initialFile?.path, 'src/Caller.kt');
+
+    // Batch prefetch starts `other()` (since `greet()` is already cached); navigating elsewhere aborts it immediately.
+    const queued = await app.prefetch('/repo', rev, [{ before: null, after: 'src/Service.kt' }]);
+    assert.equal(queued.queued, 1);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(batchSignal?.aborted, false);
+
+    const defLookup = await app.navigate('/repo', { revision: rev, path: 'src/Caller.kt' }, { line: 2, character: 12 }, 'definition');
+    assert.equal(defLookup.kind, 'definition');
+    assert.equal(batchSignal?.aborted, true);
+
+    releaseBatch();
+    app.cancelWarm('/repo');
   } finally {
     await rm(worktree, { recursive: true, force: true });
   }

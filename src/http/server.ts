@@ -192,6 +192,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       // Background polls (analysis status, passive state checks) must not keep idle LSP sessions alive.
       const background = url.pathname === '/api/analysis'
         || url.pathname === '/api/warm/cancel'
+        || url.pathname === '/api/prefetch'
         || (url.pathname === '/api/state' && query.get('active') !== '1');
       if (!background) service.touch();
 
@@ -298,6 +299,23 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         await body(request);
         service.cancelWarm(root);
         result = { ok: true };
+      } else if (request.method === 'POST' && url.pathname === '/api/prefetch') {
+        const input = await body(request);
+        const revision = string(input.revision, 'commit');
+        const baseRevision = typeof input.baseRevision === 'string' && input.baseRevision
+          ? string(input.baseRevision, 'base commit')
+          : null;
+        if (!Array.isArray(input.files)) throw new ReviewError('Expected an array of files.');
+        const files = input.files
+          .filter((item): item is { before?: unknown; after?: unknown } => Boolean(item && typeof item === 'object'))
+          .filter((item): item is { before?: string | null; after: string } =>
+            typeof item.after === 'string' && Boolean(item.after) && !item.after.includes('\0'))
+          .slice(0, 12)
+          .map(item => ({
+            before: typeof item.before === 'string' && item.before && !item.before.includes('\0') ? item.before : null,
+            after: item.after,
+          }));
+        result = await service.prefetch(root, revision, files, baseRevision);
       } else if (request.method === 'GET' && url.pathname === '/api/analysis') {
         const raw = query.get('revisions') ?? '';
         const revisions = raw ? raw.split(',').filter(Boolean).map(rev => string(rev, 'commit')) : [];

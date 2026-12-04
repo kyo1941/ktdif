@@ -24,6 +24,7 @@ export function useAnalysis(
   const generationRef = useRef(0);
   const warmTimerRef = useRef<number | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const prefetchedKeyRef = useRef('');
 
   const targets = useMemo<KotlinTarget[]>(() => {
     if (!repoId) return [];
@@ -255,10 +256,27 @@ export function useAnalysis(
   const resetForRepo = useCallback(() => {
     ++generationRef.current;
     clearTimers();
+    prefetchedKeyRef.current = '';
     setStates({});
     setApiError('');
     setWarmPending(false);
   }, [clearTimers]);
+
+  // Once the "after" revision is warm & ready, ask the server to quietly prefetch references
+  // for changed Kotlin declarations so first clicks resolve in 0ms.
+  const rightStatus = rightRevision ? states[rightRevision]?.status : undefined;
+  useEffect(() => {
+    if (!repoId || !rightRevision || rightStatus !== 'ready') return;
+    const ktFiles = files
+      .filter((f): f is Change & { after: string } => Boolean(f.after && kotlinPath(f.after)))
+      .slice(0, 12)
+      .map(f => ({ before: f.before, after: f.after }));
+    if (!ktFiles.length) return;
+    const key = `${repoId}:${leftRevision ?? ''}:${rightRevision}:${ktFiles.map(f => f.after).join('|')}`;
+    if (prefetchedKeyRef.current === key) return;
+    prefetchedKeyRef.current = key;
+    void api.prefetchReferences(repoId, rightRevision, ktFiles, leftRevision).catch(() => {});
+  }, [files, leftRevision, repoId, rightRevision, rightStatus]);
 
   return {
     targets,
