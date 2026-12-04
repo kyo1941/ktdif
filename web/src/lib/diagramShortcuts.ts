@@ -24,13 +24,13 @@ export function resolveDiagramZoomAction(
     return 'fitToView';
   }
 
-  // Zoom in: +, =, Numpad+, Cmd/Ctrl + (+ / = / Numpad+), or Cmd/Ctrl + ; (JIS '+' key).
+  // Zoom in: +, =, ; (JIS '+' key), Numpad+, or Cmd/Ctrl + (+ / = / ; / Numpad+).
   if (
     event.key === '+' ||
     event.key === '=' ||
     event.code === 'Equal' ||
-    event.code === 'NumpadAdd' ||
-    (mod && event.code === 'Semicolon')
+    event.code === 'Semicolon' ||
+    event.code === 'NumpadAdd'
   ) {
     return 'zoomIn';
   }
