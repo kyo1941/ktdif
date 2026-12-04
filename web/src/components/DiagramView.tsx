@@ -247,6 +247,13 @@ function ClassDiagramSvg({
                         });
                       }}
                     >
+                      <rect
+                        x={box.x + 2}
+                        y={propsY + 4 + idx * 19}
+                        width={box.width - 4}
+                        height={18}
+                        fill="transparent"
+                      />
                       {prop.changed && (
                         <circle cx={box.x + 9} cy={propsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
                       )}
@@ -285,6 +292,13 @@ function ClassDiagramSvg({
                         });
                       }}
                     >
+                      <rect
+                        x={box.x + 2}
+                        y={methodsY + 4 + idx * 19}
+                        width={box.width - 4}
+                        height={18}
+                        fill="transparent"
+                      />
                       {method.changed && (
                         <circle cx={box.x + 9} cy={methodsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
                       )}
@@ -480,8 +494,23 @@ export function DiagramView({
     return () => el.removeEventListener('wheel', onWheel);
   }, [hasRenderableDiagram, zoomAt]);
 
+  useEffect(() => {
+    const onWindowPointerUp = () => {
+      if (nodeDragRef.current && !nodeDragRef.current.moved) {
+        nodeDragRef.current = null;
+      }
+    };
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('blur', onWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('blur', onWindowPointerUp);
+    };
+  }, []);
+
   const handleNodePointerDown = useCallback((nodeId: string, event: ReactPointerEvent<SVGGElement>) => {
-    if (event.button !== 0) return;
+    // Ignore right-click and macOS Control+click so contextmenu reaches the SVG element cleanly.
+    if (event.button !== 0 || event.ctrlKey) return;
     event.stopPropagation();
     const existing = nodeOffsets[nodeId] ?? { dx: 0, dy: 0 };
     nodeDragRef.current = {
@@ -492,11 +521,11 @@ export function DiagramView({
       baseDy: existing.dy,
       moved: false,
     };
-    viewportRef.current?.setPointerCapture(event.pointerId);
+    // Defer setPointerCapture until actual movement (>= 4px) so normal clicks still fire on the card/member.
   }, [nodeOffsets]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.ctrlKey) return;
     const target = event.target as HTMLElement;
     if (target.closest('.diagram-class-node, button')) {
       return;
@@ -519,6 +548,7 @@ export function DiagramView({
       if (!nodeDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
       if (!nodeDrag.moved) {
         nodeDrag.moved = true;
+        viewportRef.current?.setPointerCapture(event.pointerId);
         setDraggingNodeId(nodeDrag.nodeId);
         setHoveredId(nodeDrag.nodeId);
       }
@@ -541,7 +571,10 @@ export function DiagramView({
     }));
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (viewportRef.current?.hasPointerCapture(event.pointerId)) {
+      viewportRef.current.releasePointerCapture(event.pointerId);
+    }
     if (nodeDragRef.current) {
       if (nodeDragRef.current.moved) {
         suppressNextClickRef.current = true;

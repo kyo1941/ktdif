@@ -837,9 +837,13 @@ export function App() {
     const pending = pendingDiffLineJumpRef.current;
     if (!pending || prTab !== 'files') return;
     if (diffCache[pending.fileIndex]?.status !== 'loaded') return;
-    pendingDiffLineJumpRef.current = null;
+    const target = pending;
     window.requestAnimationFrame(() => {
-      scrollToDiffLineInCard(pending.fileIndex, pending.side, pending.line);
+      if (scrollToDiffLineInCard(target.fileIndex, target.side, target.line)) {
+        if (pendingDiffLineJumpRef.current === target) {
+          pendingDiffLineJumpRef.current = null;
+        }
+      }
     });
   }, [diffCache, prTab, scrollToDiffLineInCard]);
 
@@ -867,21 +871,22 @@ export function App() {
     ensureDiff(idx);
     setActiveFileIndex(idx);
     window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        if (diffCache[idx]?.status === 'loaded') {
+      const pending = pendingDiffLineJumpRef.current;
+      if (!pending || pending.fileIndex !== idx) return;
+      if (diffCache[idx]?.status === 'loaded') {
+        if (scrollToDiffLineInCard(idx, target.side, targetLine)) {
           pendingDiffLineJumpRef.current = null;
-          scrollToDiffLineInCard(idx, target.side, targetLine);
-        } else {
-          const container = mainPaneRef.current;
-          const card = cardNodesRef.current.get(idx);
-          if (container && card) {
-            const containerRect = container.getBoundingClientRect();
-            const cardRect = card.getBoundingClientRect();
-            const top = cardRect.top - containerRect.top + container.scrollTop - 12;
-            container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-          }
         }
-      });
+      } else {
+        const container = mainPaneRef.current;
+        const card = cardNodesRef.current.get(idx);
+        if (container && card) {
+          const containerRect = container.getBoundingClientRect();
+          const cardRect = card.getBoundingClientRect();
+          const top = cardRect.top - containerRect.top + container.scrollTop - 12;
+          container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        }
+      }
     });
   }, [activeSet.files, diffCache, ensureDiff, prTab, scrollToDiffLineInCard, showStatus]);
 
