@@ -787,7 +787,11 @@ export function layoutClassDiagram(
   const padX = 56;
   const padY = 48;
   const compGapX = 84;
+  const compGapY = 82;
   const singleGapX = 48;
+  const singleGapY = 52;
+  const prodMaxWidth = 1950;
+  const testMaxWidth = 1000;
   const groupPadX = 22;
   const groupHeaderH = 34;
   const groupPadBottom = 22;
@@ -795,73 +799,106 @@ export function layoutClassDiagram(
   const positioned: PositionedClassNode[] = [];
   const mixedTestNodeIds = new Set<string>();
   const testGroupNodeIds = new Set<string>();
-  let cursorX = padX;
 
-  // 1. Lay out all production components horizontally in a single row (no forced vertical wrapping).
+  // 1. Production zone (left): primarily one horizontal row, wrapping down only when exceeding prodMaxWidth.
+  let prodX = padX;
+  let prodY = padY;
+  let prodBandH = 0;
+  let prodMaxRight = padX;
+
   for (const comp of prodComponents) {
     const compIds = new Set(comp.map(n => n.id));
     const compEdges = visibleEdges.filter(e => compIds.has(e.from) && compIds.has(e.to));
     const laid = layoutComponent(comp, compEdges);
 
+    if (prodX > padX && (prodX - padX) + laid.width > prodMaxWidth) {
+      prodX = padX;
+      prodY += prodBandH + compGapY;
+      prodBandH = 0;
+    }
+
     for (const box of laid.nodes) {
       positioned.push({
         ...box,
-        x: box.x + cursorX,
-        y: box.y + padY,
+        x: box.x + prodX,
+        y: box.y + prodY,
       });
       if (isTestNode(box.node)) {
         mixedTestNodeIds.add(box.node.id);
       }
     }
-    cursorX += laid.width + compGapX;
+    prodMaxRight = Math.max(prodMaxRight, prodX + laid.width);
+    prodX += laid.width + compGapX;
+    prodBandH = Math.max(prodBandH, laid.height);
   }
 
-  // 2. Lay out isolated production singletons horizontally right beside production components.
   for (const node of prodSingletons) {
     const m = measureNode(node);
+    if (prodX > padX && (prodX - padX) + m.width > prodMaxWidth) {
+      prodX = padX;
+      prodY += prodBandH + singleGapY;
+      prodBandH = 0;
+    }
     positioned.push({
       node,
-      x: cursorX,
-      y: padY,
+      x: prodX,
+      y: prodY,
       ...m,
     });
-    cursorX += m.width + singleGapX;
+    prodMaxRight = Math.max(prodMaxRight, prodX + m.width);
+    prodX += m.width + singleGapX;
+    prodBandH = Math.max(prodBandH, m.height);
   }
 
-  // 3. Lay out all test-only components & test singletons on the right inside a soft green Tests group.
+  // 2. Test zone: a single unified group positioned cleanly to the right of the entire production zone.
   if (testComponents.length > 0 || testSingletons.length > 0) {
-    if (cursorX > padX) {
-      cursorX += groupPadX;
-    }
-    const groupInnerStartX = cursorX + groupPadX;
-    const groupInnerY = padY + groupHeaderH;
+    const groupInnerStartX = prodMaxRight > padX
+      ? prodMaxRight + compGapX + groupPadX
+      : padX + groupPadX;
+    const groupInnerStartY = padY + groupHeaderH;
     let testX = groupInnerStartX;
+    let testY = groupInnerStartY;
+    let testBandH = 0;
 
     for (const comp of testComponents) {
       const compIds = new Set(comp.map(n => n.id));
       const compEdges = visibleEdges.filter(e => compIds.has(e.from) && compIds.has(e.to));
       const laid = layoutComponent(comp, compEdges);
+
+      if (testX > groupInnerStartX && (testX - groupInnerStartX) + laid.width > testMaxWidth) {
+        testX = groupInnerStartX;
+        testY += testBandH + compGapY;
+        testBandH = 0;
+      }
+
       for (const box of laid.nodes) {
         positioned.push({
           ...box,
           x: box.x + testX,
-          y: box.y + groupInnerY,
+          y: box.y + testY,
         });
         testGroupNodeIds.add(box.node.id);
       }
       testX += laid.width + compGapX;
+      testBandH = Math.max(testBandH, laid.height);
     }
 
     for (const node of testSingletons) {
       const m = measureNode(node);
+      if (testX > groupInnerStartX && (testX - groupInnerStartX) + m.width > testMaxWidth) {
+        testX = groupInnerStartX;
+        testY += testBandH + singleGapY;
+        testBandH = 0;
+      }
       positioned.push({
         node,
         x: testX,
-        y: groupInnerY,
+        y: testY,
         ...m,
       });
       testGroupNodeIds.add(node.id);
       testX += m.width + singleGapX;
+      testBandH = Math.max(testBandH, m.height);
     }
   }
 
