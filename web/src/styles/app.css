@@ -730,12 +730,14 @@ input[type="search"]:hover {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1;
   min-width: 0;
 }
 
 .pr-sidebar-toggle {
   margin-bottom: 4px;
   color: var(--text-secondary);
+  flex: none;
 }
 
 .pr-sidebar-toggle.active {
@@ -746,6 +748,7 @@ input[type="search"]:hover {
   display: flex;
   align-items: flex-end;
   gap: 2px;
+  flex: none;
 }
 
 .pr-tab {
@@ -794,7 +797,15 @@ input[type="search"]:hover {
   background: var(--accent-subtle);
   border: 1px solid rgba(88, 166, 255, 0.28);
   font-size: 12px;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
+}
+
+.scope-banner code,
+.scope-banner .link-btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 .scope-dot {
@@ -810,7 +821,8 @@ input[type="search"]:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 260px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .pr-sub-right {

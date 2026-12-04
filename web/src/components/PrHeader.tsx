@@ -303,7 +303,9 @@ export function PrHeader({
             <div className="scope-banner">
               <span className="scope-dot" aria-hidden="true" />
               <code>{shortSha(prCommit.revision)}</code>
-              <span className="scope-subject">{prCommit.subject}</span>
+              <span className="scope-subject" title={prCommit.subject || '件名なし'}>
+                {prCommit.subject || '件名なし'}
+              </span>
               <button type="button" className="link-btn" onClick={onResetPrCommit}>
                 すべての変更に戻る
               </button>
@@ -317,11 +319,11 @@ export function PrHeader({
               </code>
               <span
                 className="scope-subject"
-                title={`${prCommitRange.from.subject || '件名なし'} 〜 ${prCommitRange.to.subject || '件名なし'}`}
+                title={`${prCommitRange.from.subject || '件名なし'}\n→\n${prCommitRange.to.subject || '件名なし'}`}
               >
                 {prCommitRange.direct
                   ? '2 コミット間'
-                  : `${prCommitRange.commits.length}${prCommitRange.moreCommits ? '+' : ''} コミット`} · {prCommitRange.to.subject || '件名なし'}
+                  : `${prCommitRange.commits.length}${prCommitRange.moreCommits ? '+' : ''} コミット`} · {prCommitRange.from.subject || '件名なし'} → {prCommitRange.to.subject || '件名なし'}
               </span>
               <button type="button" className="link-btn" onClick={onResetPrCommit}>
                 すべての変更に戻る
