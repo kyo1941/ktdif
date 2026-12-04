@@ -48,6 +48,7 @@ export type ClassDiagramNode = {
   line: number;
   character: number;
   status: DiffStatus;
+  isTest?: boolean;
   properties: ClassDiagramMember[];
   methods: ClassDiagramMember[];
 };
@@ -165,6 +166,13 @@ function rangeIntersectsLines(range: { start: Position; end: Position }, changed
 
 function isKotlinFile(path: string | null): path is string {
   return Boolean(path && (path.endsWith('.kt') || path.endsWith('.kts')));
+}
+
+export function isKotlinTestPath(path: string): boolean {
+  if (/(?:^|\/)(?:test|tests|commonTest|jvmTest|androidTest|androidUnitTest|androidInstrumentedTest|iosTest|desktopTest|jsTest|wasmJsTest|nativeTest|unitTest|integrationTest|screenshotTest|uiTest)(?:\/|$)/i.test(path)) {
+    return true;
+  }
+  return /(?:Test|Tests|Spec)\.kts?$/.test(path);
 }
 
 async function computeChangedLinesForSide(
@@ -569,6 +577,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
         line: lineIdx,
         character: charIdx,
         status: nodeStatus,
+        ...(isKotlinTestPath(validPath) ? { isTest: true } : {}),
         properties: sortMembers(properties, 7),
         methods: sortMembers(methods, 9),
       };
@@ -603,6 +612,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
       line: item.line,
       character: item.character,
       status: 'context',
+      ...(isKotlinTestPath(item.path) ? { isTest: true } : {}),
       properties: [],
       methods: [],
     }, enclosingChain.length ? undefined : item.name);

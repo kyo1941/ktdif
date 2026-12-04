@@ -173,6 +173,7 @@ export interface ClassDiagramNode {
   line: number;
   character: number;
   status: DiagramDiffStatus;
+  isTest?: boolean;
   properties: ClassDiagramMember[];
   methods: ClassDiagramMember[];
 }

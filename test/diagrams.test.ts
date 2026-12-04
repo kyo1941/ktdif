@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { detectStereotype, extractDependencyTypeRefs } from '../src/application/diagrams.ts';
+import { detectStereotype, extractDependencyTypeRefs, isKotlinTestPath } from '../src/application/diagrams.ts';
 import { review } from '../src/application/service.ts';
 import { repository } from '../src/infrastructure/repository.ts';
 import { layoutClassDiagram } from '../web/src/lib/diagramLayout.ts';
@@ -15,6 +15,12 @@ test('detectStereotype and extractDependencyTypeRefs parse Kotlin class metadata
   assert.equal(detectStereotype('data class ShoppingItem(val id: String)', 5), 'data class');
   assert.equal(detectStereotype('enum class UnitKind', 5), 'enum');
   assert.equal(detectStereotype('object EmptyRepo', 5), 'object');
+
+  assert.equal(isKotlinTestPath('shared/src/commonTest/kotlin/ShoppingListViewModelTest.kt'), true);
+  assert.equal(isKotlinTestPath('app/src/androidTest/kotlin/MainActivityUi.kt'), true);
+  assert.equal(isKotlinTestPath('src/main/kotlin/ShoppingListViewModelTest.kt'), true);
+  assert.equal(isKotlinTestPath('src/main/kotlin/LatestItems.kt'), false);
+  assert.equal(isKotlinTestPath('src/main/kotlin/ContestRepo.kt'), false);
 
   const lines = [
     'class ShoppingRepo(',
@@ -365,6 +371,7 @@ test('layoutClassDiagram clusters components, spreads ports, detours around obst
       makeNode('dao', 'ItemDao', 'context'),
       makeNode('graph', 'AppGraph', 'modified'),
       makeNode('base', 'ScreenViewModels', 'context'),
+      { ...makeNode('vmTest', 'ShoppingListViewModelTest', 'modified'), path: 'src/commonTest/kotlin/ShoppingListViewModelTest.kt', isTest: true },
     ],
     edges: [
       { id: 's1->ui:implements', from: 's1', to: 'ui', kind: 'implements' as const },
@@ -378,8 +385,17 @@ test('layoutClassDiagram clusters components, spreads ports, detours around obst
   };
 
   const full = layoutClassDiagram(diagram);
-  assert.equal(full.nodes.length, 8);
+  assert.equal(full.nodes.length, 9);
   assert.equal(full.edges.length, 5);
+  assert.equal(full.groups.length, 1);
+  assert.equal(full.groups[0].kind, 'test');
+
+  // Test group sits to the right of production components and encloses the test card.
+  const testBox = full.nodes.find(n => n.node.id === 'vmTest')!;
+  const testGroup = full.groups[0];
+  assert.ok(testGroup.x < testBox.x && testGroup.x + testGroup.width > testBox.x + testBox.width);
+  assert.ok(testGroup.y < testBox.y && testGroup.y + testGroup.height > testBox.y + testBox.height);
+  assert.ok(testBox.x > full.nodes.find(n => n.node.id === 'base')!.x);
 
   // Separate connected components should sit side by side on the same top horizontal band.
   const uiTop = full.nodes.find(n => n.node.id === 'ui')!.y;

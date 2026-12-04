@@ -103,6 +103,24 @@ function ClassDiagramSvg({
         </marker>
       </defs>
 
+      <g className="diagram-groups">
+        {layout.groups.map(group => (
+          <g key={group.id} className={`diagram-group kind-${group.kind}`}>
+            <rect
+              x={group.x}
+              y={group.y}
+              width={group.width}
+              height={group.height}
+              rx={14}
+              className="diagram-group-bg"
+            />
+            <text x={group.x + 14} y={group.y + 20} className="diagram-group-label">
+              {group.label}
+            </text>
+          </g>
+        ))}
+      </g>
+
       <g className="diagram-edges">
         {layout.edges.map(({ edge, path, labelX, labelY }) => {
           const highlighted = hoveredId ? (edge.from === hoveredId || edge.to === hoveredId) : false;
@@ -374,7 +392,7 @@ export function DiagramView({
     setViewport({ scale: 1, x, y: 20 });
   }, []);
 
-  const fitToView = useCallback(() => {
+  const fitToView = useCallback((mode: 'initial' | 'all' = 'all') => {
     const el = viewportRef.current;
     if (!el) return;
     const vw = el.clientWidth;
@@ -382,7 +400,18 @@ export function DiagramView({
     if (!vw || !vh) return;
     const dims = layoutDimsRef.current;
     const pad = 28;
-    const fitScale = Math.min(1, Math.max(0.3, Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height)));
+    const rawFit = Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height);
+
+    // On initial load of a wide horizontal diagram, keep a readable zoom level from the left edge
+    // instead of shrinking cards down to unreadable thumbnails; explicit `F` / 全体表示 fits everything.
+    if (mode === 'initial' && rawFit < 0.65) {
+      const comfortableScale = Math.min(1, Math.max(0.68, (vh - pad * 2) / dims.height));
+      const y = Math.max(16, Math.round((vh - dims.height * comfortableScale) / 2));
+      setViewport({ scale: Number(comfortableScale.toFixed(2)), x: 24, y });
+      return;
+    }
+
+    const fitScale = Math.min(1, Math.max(0.25, rawFit));
     const x = Math.round((vw - dims.width * fitScale) / 2);
     const y = Math.max(16, Math.round((vh - dims.height * fitScale) / 2));
     setViewport({ scale: Number(fitScale.toFixed(2)), x, y });
@@ -394,7 +423,7 @@ export function DiagramView({
     setDraggingNodeId(null);
     nodeDragRef.current = null;
     if (!diagram) return;
-    const raf = window.requestAnimationFrame(() => fitToView());
+    const raf = window.requestAnimationFrame(() => fitToView('initial'));
     return () => window.cancelAnimationFrame(raf);
   }, [diagram, fitToView]);
 
@@ -661,7 +690,7 @@ export function DiagramView({
               title="ドラッグで動かしたカードを自動配置に戻す"
               onClick={() => {
                 setNodeOffsets({});
-                window.requestAnimationFrame(() => fitToView());
+                window.requestAnimationFrame(() => fitToView('initial'));
               }}
             >
               配置リセット
@@ -696,7 +725,7 @@ export function DiagramView({
               type="button"
               className="ghost-btn small-btn"
               title="全体表示 (F)"
-              onClick={fitToView}
+              onClick={() => fitToView('all')}
             >
               全体表示
             </button>

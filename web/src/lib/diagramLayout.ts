@@ -22,9 +22,20 @@ export interface PositionedClassEdge {
   labelY: number;
 }
 
+export interface PositionedClassGroup {
+  id: string;
+  kind: 'test';
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ClassDiagramLayout {
   width: number;
   height: number;
+  groups: PositionedClassGroup[];
   nodes: PositionedClassNode[];
   edges: PositionedClassEdge[];
 }
@@ -55,6 +66,14 @@ function measureNode(node: ClassDiagramNode) {
 
 function statusOrder(s: ClassDiagramNode['status']): number {
   return s === 'added' ? 0 : s === 'modified' ? 1 : s === 'deleted' ? 2 : 3;
+}
+
+function isTestNode(node: ClassDiagramNode): boolean {
+  if (node.isTest) return true;
+  if (/(?:^|\/)(?:test|tests|commonTest|jvmTest|androidTest|androidUnitTest|androidInstrumentedTest|iosTest|desktopTest|jsTest|wasmJsTest|nativeTest|unitTest|integrationTest|screenshotTest|uiTest)(?:\/|$)/i.test(node.path)) {
+    return true;
+  }
+  return /(?:Test|Tests|Spec)\.kts?$/.test(node.path);
 }
 
 function findConnectedComponents(
@@ -717,7 +736,7 @@ export function layoutClassDiagram(
   const nodeOffsets = options.nodeOffsets;
 
   if (!diagram.nodes.length) {
-    return { width: 640, height: 320, nodes: [], edges: [] };
+    return { width: 640, height: 320, groups: [], nodes: [], edges: [] };
   }
 
   const visibleEdges = showDepends
@@ -738,11 +757,21 @@ export function layoutClassDiagram(
   }
 
   const components = findConnectedComponents(visibleNodes, visibleEdges);
-  const multiComponents: ClassDiagramNode[][] = [];
-  const singletons: ClassDiagramNode[] = [];
+  const prodComponents: ClassDiagramNode[][] = [];
+  const testComponents: ClassDiagramNode[][] = [];
+  const prodSingletons: ClassDiagramNode[] = [];
+  const testSingletons: ClassDiagramNode[] = [];
+
   for (const comp of components) {
-    if (comp.length === 1) singletons.push(comp[0]);
-    else multiComponents.push(comp);
+    const allTest = comp.every(isTestNode);
+    if (comp.length === 1) {
+      if (allTest) testSingletons.push(comp[0]);
+      else prodSingletons.push(comp[0]);
+    } else if (allTest) {
+      testComponents.push(comp);
+    } else {
+      prodComponents.push(comp);
+    }
   }
 
   // Largest / most changed components first.
@@ -750,93 +779,89 @@ export function layoutClassDiagram(
     const changedCount = comp.filter(n => n.status !== 'context').length;
     return changedCount * 100 + comp.length;
   };
-  multiComponents.sort((a, b) => compScore(b) - compScore(a) || a[0].name.localeCompare(b[0].name));
-  singletons.sort((a, b) => statusOrder(a.status) - statusOrder(b.status) || a.name.localeCompare(b.name));
+  prodComponents.sort((a, b) => compScore(b) - compScore(a) || a[0].name.localeCompare(b[0].name));
+  testComponents.sort((a, b) => compScore(b) - compScore(a) || a[0].name.localeCompare(b[0].name));
+  prodSingletons.sort((a, b) => statusOrder(a.status) - statusOrder(b.status) || a.name.localeCompare(b.name));
+  testSingletons.sort((a, b) => statusOrder(a.status) - statusOrder(b.status) || a.name.localeCompare(b.name));
 
   const padX = 56;
   const padY = 48;
   const compGapX = 84;
-  const compGapY = 84;
-  const maxBandWidth = 2400;
+  const singleGapX = 48;
+  const groupPadX = 22;
+  const groupHeaderH = 34;
+  const groupPadBottom = 22;
 
   const positioned: PositionedClassNode[] = [];
+  const mixedTestNodeIds = new Set<string>();
+  const testGroupNodeIds = new Set<string>();
   let cursorX = padX;
-  let cursorY = padY;
-  let bandMaxH = 0;
 
-  // Pack multi-node components horizontally side by side before wrapping to a new band.
-  for (const comp of multiComponents) {
+  // 1. Lay out all production components horizontally in a single row (no forced vertical wrapping).
+  for (const comp of prodComponents) {
     const compIds = new Set(comp.map(n => n.id));
     const compEdges = visibleEdges.filter(e => compIds.has(e.from) && compIds.has(e.to));
     const laid = layoutComponent(comp, compEdges);
-
-    if (cursorX > padX && cursorX + laid.width > maxBandWidth) {
-      cursorX = padX;
-      cursorY += bandMaxH + compGapY;
-      bandMaxH = 0;
-    }
 
     for (const box of laid.nodes) {
       positioned.push({
         ...box,
         x: box.x + cursorX,
-        y: box.y + cursorY,
+        y: box.y + padY,
       });
+      if (isTestNode(box.node)) {
+        mixedTestNodeIds.add(box.node.id);
+      }
     }
     cursorX += laid.width + compGapX;
-    bandMaxH = Math.max(bandMaxH, laid.height);
   }
 
-  // Place isolated singleton nodes alongside the current horizontal band when possible.
-  if (singletons.length) {
-    const gapX = 48;
-    const gapY = 44;
-    if (multiComponents.length > 0 && bandMaxH > 0) {
-      let colX = cursorX;
-      let colY = cursorY;
-      let colW = 0;
-      for (const node of singletons) {
-        const m = measureNode(node);
-        if (colY > cursorY && colY + m.height > cursorY + bandMaxH) {
-          colX += colW + gapX;
-          colY = cursorY;
-          colW = 0;
-        }
-        if (colX > padX && colX + m.width > maxBandWidth) {
-          cursorY += Math.max(bandMaxH, colY - cursorY) + compGapY;
-          bandMaxH = 0;
-          colX = padX;
-          colY = cursorY;
-          colW = 0;
-        }
+  // 2. Lay out isolated production singletons horizontally right beside production components.
+  for (const node of prodSingletons) {
+    const m = measureNode(node);
+    positioned.push({
+      node,
+      x: cursorX,
+      y: padY,
+      ...m,
+    });
+    cursorX += m.width + singleGapX;
+  }
+
+  // 3. Lay out all test-only components & test singletons on the right inside a soft green Tests group.
+  if (testComponents.length > 0 || testSingletons.length > 0) {
+    if (cursorX > padX) {
+      cursorX += groupPadX;
+    }
+    const groupInnerStartX = cursorX + groupPadX;
+    const groupInnerY = padY + groupHeaderH;
+    let testX = groupInnerStartX;
+
+    for (const comp of testComponents) {
+      const compIds = new Set(comp.map(n => n.id));
+      const compEdges = visibleEdges.filter(e => compIds.has(e.from) && compIds.has(e.to));
+      const laid = layoutComponent(comp, compEdges);
+      for (const box of laid.nodes) {
         positioned.push({
-          node,
-          x: colX,
-          y: colY,
-          ...m,
+          ...box,
+          x: box.x + testX,
+          y: box.y + groupInnerY,
         });
-        colY += m.height + gapY;
-        colW = Math.max(colW, m.width);
+        testGroupNodeIds.add(box.node.id);
       }
-    } else {
-      const maxPerRow = 5;
-      for (let i = 0; i < singletons.length; i += maxPerRow) {
-        const slice = singletons.slice(i, i + maxPerRow);
-        let sx = padX;
-        let rowH = 0;
-        for (const node of slice) {
-          const m = measureNode(node);
-          positioned.push({
-            node,
-            x: sx,
-            y: cursorY,
-            ...m,
-          });
-          sx += m.width + gapX;
-          rowH = Math.max(rowH, m.height);
-        }
-        cursorY += rowH + gapY;
-      }
+      testX += laid.width + compGapX;
+    }
+
+    for (const node of testSingletons) {
+      const m = measureNode(node);
+      positioned.push({
+        node,
+        x: testX,
+        y: groupInnerY,
+        ...m,
+      });
+      testGroupNodeIds.add(node.id);
+      testX += m.width + singleGapX;
     }
   }
 
@@ -853,6 +878,46 @@ export function layoutClassDiagram(
     })
     : positioned;
 
+  // Build soft light-green test group frames from final node coordinates (follows card drags).
+  const groups: PositionedClassGroup[] = [];
+  if (testGroupNodeIds.size > 0) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const box of finalNodes) {
+      if (!testGroupNodeIds.has(box.node.id)) continue;
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + box.width);
+      maxY = Math.max(maxY, box.y + box.height);
+    }
+    if (Number.isFinite(minX)) {
+      groups.push({
+        id: 'group-tests',
+        kind: 'test',
+        label: testGroupNodeIds.size > 1 ? `Tests (${testGroupNodeIds.size})` : 'Test',
+        x: minX - groupPadX,
+        y: minY - groupHeaderH,
+        width: (maxX - minX) + groupPadX * 2,
+        height: (maxY - minY) + groupHeaderH + groupPadBottom,
+      });
+    }
+  }
+
+  for (const box of finalNodes) {
+    if (!mixedTestNodeIds.has(box.node.id)) continue;
+    groups.push({
+      id: `group-test-${box.node.id}`,
+      kind: 'test',
+      label: 'Test',
+      x: box.x - 14,
+      y: box.y - 26,
+      width: box.width + 28,
+      height: box.height + 40,
+    });
+  }
+
   const routedEdges = routeClassDiagramEdges(finalNodes, visibleEdges);
 
   let maxRight = 640;
@@ -861,10 +926,15 @@ export function layoutClassDiagram(
     maxRight = Math.max(maxRight, box.x + box.width + padX);
     maxBottom = Math.max(maxBottom, box.y + box.height + padY);
   }
+  for (const group of groups) {
+    maxRight = Math.max(maxRight, group.x + group.width + padX);
+    maxBottom = Math.max(maxBottom, group.y + group.height + padY);
+  }
 
   return {
     width: maxRight,
     height: maxBottom,
+    groups,
     nodes: finalNodes,
     edges: routedEdges,
   };
