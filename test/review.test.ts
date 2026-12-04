@@ -319,3 +319,69 @@ test('repository state fingerprint changes when a new commit is created', async 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('commitRange returns inclusive cumulative diff across linear commits, root commits, and disjoint branches', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-range-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(subject: string) {
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString('utf8').trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    await writeFile(join(root, 'base.txt'), 'v1\n');
+    const c1 = await commit('C1 root');
+
+    await writeFile(join(root, 'a.txt'), 'alpha\n');
+    const c2 = await commit('C2 add a');
+
+    await writeFile(join(root, 'b.txt'), 'beta\n');
+    const c3 = await commit('C3 add b');
+
+    await writeFile(join(root, 'a.txt'), 'alpha-updated\n');
+    const c4 = await commit('C4 update a');
+
+    // Create a sibling branch diverging from c2.
+    await run('checkout', '-q', '-b', 'side', c2);
+    await writeFile(join(root, 'side.txt'), 'side\n');
+    const f1 = await commit('F1 side branch');
+
+    const app = review(repository, { async find() { return []; } });
+
+    // Inclusive range C2..C4 (passed in reverse order as well to verify auto-normalization).
+    const rangeForward = await app.commitRange(root, c2, c4);
+    const rangeReversed = await app.commitRange(root, c4, c2);
+    for (const range of [rangeForward, rangeReversed]) {
+      assert.equal(range.from.revision, c2);
+      assert.equal(range.to.revision, c4);
+      assert.equal(range.parent, c1);
+      assert.equal(range.direct, undefined);
+      assert.deepEqual(range.commits.map(c => c.revision), [c4, c3, c2]);
+      assert.deepEqual(range.files.map(f => f.after), ['a.txt', 'b.txt']);
+    }
+
+    // Range starting from root commit (no parent -> diff-tree --root).
+    const fromRoot = await app.commitRange(root, c1, c3);
+    assert.equal(fromRoot.from.revision, c1);
+    assert.equal(fromRoot.to.revision, c3);
+    assert.equal(fromRoot.parent, null);
+    assert.deepEqual(fromRoot.commits.map(c => c.revision), [c3, c2, c1]);
+    assert.deepEqual(fromRoot.files.map(f => f.after), ['a.txt', 'b.txt', 'base.txt']);
+
+    // Disjoint branches fall back to direct two-commit comparison (f1 -> c4).
+    const disjoint = await app.commitRange(root, f1, c4);
+    assert.equal(disjoint.direct, true);
+    assert.equal(disjoint.from.revision, f1);
+    assert.equal(disjoint.to.revision, c4);
+    assert.equal(disjoint.parent, f1);
+    assert.deepEqual(
+      disjoint.files.map(f => `${f.status}:${f.after ?? f.before}`),
+      ['M:a.txt', 'A:b.txt', 'D:side.txt'],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

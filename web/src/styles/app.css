@@ -951,6 +951,38 @@ input[type="search"]:hover {
 }
 
 /* ─── Commit History List (Sidebar) ─── */
+.history-header-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.range-selection-pill {
+  background: var(--accent-subtle);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 600;
+}
+
+.history-range-hint {
+  padding: 3px 10px 5px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-muted, var(--border));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commit-range-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 36ch;
+}
+
 .history-list-inner {
   width: max-content;
   min-width: 100%;
@@ -974,6 +1006,16 @@ input[type="search"]:hover {
 .list-button[aria-current="true"] {
   border-left-color: var(--accent);
   background: var(--surface-active);
+}
+
+.list-button.in-range {
+  background: var(--accent-subtle);
+  border-left-width: 3px;
+  padding-left: 10px;
+}
+
+.list-button.in-range.range-connect-top {
+  border-top: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .entry-subject {
@@ -1626,20 +1668,122 @@ input[type="search"]:hover {
 
 .commit-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px;
+  align-items: stretch;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  text-align: left;
   width: 100%;
+  transition: background 90ms ease, border-color 90ms ease;
 }
 
 .commit-card:hover {
   background: var(--surface-raised);
   border-color: var(--border-strong);
+}
+
+.commit-card.is-selected {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.commit-card.is-active-scope {
+  border-color: var(--accent);
+  background: var(--surface-active);
+}
+
+.commit-card-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px 0 12px;
+  cursor: pointer;
+  flex: none;
+}
+
+.commit-card-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.commit-card-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 14px 11px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+.commit-card-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.commit-active-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+  border: 1px solid var(--accent-border, var(--accent));
+  font: 600 10.5px/1.4 var(--sans);
+  flex: none;
+}
+
+.pr-commits-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  min-height: 38px;
+}
+
+.pr-commits-toolbar.active {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+
+.pr-commits-toolbar-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pr-commits-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.pr-commits-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.small-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 .commit-card-main {

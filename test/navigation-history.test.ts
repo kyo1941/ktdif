@@ -15,8 +15,10 @@ const sampleRoute: AppRouteState = {
   baseRef: 'refs/heads/main',
   headRef: 'refs/heads/feat/login',
   prTab: 'commits',
+  prCommitFrom: null,
   prCommitRev: null,
   historyRef: '',
+  commitFrom: null,
   commitRev: null,
   inspectorOpen: true,
   inspectorIndex: 2,
@@ -41,6 +43,20 @@ test('buildRouteUrl and parseRouteUrl roundtrip PR and commit mode URLs', () => 
     prCommitRev: 'abc1234',
   });
 
+  const prRangeUrl = buildRouteUrl({
+    ...sampleRoute,
+    prTab: 'files',
+    prCommitFrom: '1111111',
+    prCommitRev: '2222222',
+  });
+  assert.deepEqual(parseRouteUrl(prRangeUrl.slice(1)), {
+    mode: 'pr',
+    baseRef: 'refs/heads/main',
+    headRef: 'refs/heads/feat/login',
+    prCommitFrom: '1111111',
+    prCommitRev: '2222222',
+  });
+
   const commitUrl = buildRouteUrl({
     ...sampleRoute,
     mode: 'commit',
@@ -51,6 +67,20 @@ test('buildRouteUrl and parseRouteUrl roundtrip PR and commit mode URLs', () => 
     mode: 'commit',
     historyRef: 'refs/heads/main',
     commitRev: 'deadbeef',
+  });
+
+  const commitRangeUrl = buildRouteUrl({
+    ...sampleRoute,
+    mode: 'commit',
+    historyRef: 'refs/heads/main',
+    commitFrom: 'aaaaaaa',
+    commitRev: 'bbbbbbb',
+  });
+  assert.deepEqual(parseRouteUrl(commitRangeUrl.slice(1)), {
+    mode: 'commit',
+    historyRef: 'refs/heads/main',
+    commitFrom: 'aaaaaaa',
+    commitRev: 'bbbbbbb',
   });
 });
 

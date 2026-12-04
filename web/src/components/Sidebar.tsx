@@ -1,6 +1,6 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type { HTMLAttributes, RefObject } from 'react';
-import type { Change, CommitDetail, CommitEntry, GitRef, ReviewMode } from '../api';
+import type { Change, CommitDetail, CommitEntry, CommitRange, GitRef, ReviewMode } from '../api';
 import { findNewCommitBoundary, shortSha } from '../lib/diff';
 import { FileTree } from './FileTree';
 import { GitGraphView } from './GitGraphView';
@@ -15,6 +15,7 @@ interface SidebarProps {
   moreHistory: boolean;
   loadingHistory: boolean;
   selectedCommit: CommitDetail | null;
+  selectedCommitRange: CommitRange | null;
   historyHeight: number;
   draggingHistory: boolean;
   historyDividerProps: HTMLAttributes<HTMLDivElement>;
@@ -24,7 +25,7 @@ interface SidebarProps {
   openCommentCounts: Record<string, number>;
   fileFilter: string;
   onHistoryRefChange: (ref: string) => void;
-  onSelectCommit: (revision: string) => void;
+  onSelectCommit: (revision: string, extendRange?: boolean) => void;
   onLoadMoreHistory: () => void;
   onFileFilterChange: (value: string) => void;
   onSelectFile: (index: number) => void;
@@ -40,6 +41,7 @@ export function Sidebar({
   moreHistory,
   loadingHistory,
   selectedCommit,
+  selectedCommitRange,
   historyHeight,
   draggingHistory,
   historyDividerProps,
@@ -56,9 +58,47 @@ export function Sidebar({
 }: SidebarProps) {
   const [historyTab, setHistoryTab] = useState<'list' | 'graph'>('list');
 
-  const entries = selectedCommit && !history.some(entry => entry.revision === selectedCommit.revision)
-    ? [selectedCommit, ...history]
-    : history;
+  const entries = useMemo(() => {
+    const missing: CommitEntry[] = [];
+    if (selectedCommit && !history.some(entry => entry.revision === selectedCommit.revision)) {
+      missing.push(selectedCommit);
+    }
+    if (selectedCommitRange) {
+      if (!history.some(entry => entry.revision === selectedCommitRange.to.revision)) {
+        missing.push(selectedCommitRange.to);
+      }
+      if (
+        selectedCommitRange.from.revision !== selectedCommitRange.to.revision &&
+        !history.some(entry => entry.revision === selectedCommitRange.from.revision)
+      ) {
+        missing.push(selectedCommitRange.from);
+      }
+    }
+    return missing.length ? [...missing, ...history] : history;
+  }, [history, selectedCommit, selectedCommitRange]);
+
+  const selectedRevisions = useMemo(() => {
+    const set = new Set<string>();
+    if (selectedCommitRange) {
+      set.add(selectedCommitRange.from.revision);
+      set.add(selectedCommitRange.to.revision);
+      for (const item of selectedCommitRange.commits) {
+        set.add(item.revision);
+      }
+      if (selectedCommitRange.moreCommits) {
+        const fromIdx = entries.findIndex(e => e.revision === selectedCommitRange.from.revision);
+        const toIdx = entries.findIndex(e => e.revision === selectedCommitRange.to.revision);
+        if (fromIdx >= 0 && toIdx >= 0) {
+          const [start, end] = fromIdx < toIdx ? [fromIdx, toIdx] : [toIdx, fromIdx];
+          for (let i = start; i <= end; i++) set.add(entries[i].revision);
+        }
+      }
+    } else if (selectedCommit) {
+      set.add(selectedCommit.revision);
+    }
+    return set;
+  }, [entries, selectedCommit, selectedCommitRange]);
+
   const newBoundary = findNewCommitBoundary(entries, newHistoryRevisions);
 
   const refGroups: Array<['local' | 'remote' | 'tag', string]> = [
@@ -98,7 +138,16 @@ export function Sidebar({
                   グラフ
                 </button>
               </div>
-              <span className="count-pill">{entries.length}{moreHistory ? '+' : ''}</span>
+              <span className="history-header-counts">
+                {selectedCommitRange && (
+                  <span className="count-pill range-selection-pill" title="Shift+クリックで区間を変更できます">
+                    {selectedCommitRange.direct
+                      ? '2点比較'
+                      : `${selectedCommitRange.commits.length}${selectedCommitRange.moreCommits ? '+' : ''}件選択`}
+                  </span>
+                )}
+                <span className="count-pill">{entries.length}{moreHistory ? '+' : ''}</span>
+              </span>
             </div>
             <div className="ref-filter">
               <label className="sr-only" htmlFor="ref-filter">ブランチ・タグで絞り込む</label>
@@ -124,11 +173,26 @@ export function Sidebar({
                 })}
               </select>
             </div>
+            <div className="history-range-hint">
+              {selectedCommitRange
+                ? 'Shift+クリックで区間を変更 · 通常クリックで単一表示'
+                : 'Shift+クリックで複数コミットを区間比較'}
+            </div>
             <div className="scroll-list">
               {historyTab === 'list' ? (
                 <div className="history-list-inner">
                   {entries.map((entry, idx) => {
                     const isNew = newHistoryRevisions.has(entry.revision);
+                    const isSelected = selectedRevisions.has(entry.revision);
+                    const prevSelected = idx > 0 && selectedRevisions.has(entries[idx - 1].revision);
+                    const nextSelected = idx < entries.length - 1 && selectedRevisions.has(entries[idx + 1].revision);
+                    const rangeClass = isSelected && selectedCommitRange
+                      ? [
+                        'in-range',
+                        prevSelected ? 'range-connect-top' : '',
+                        nextSelected ? 'range-connect-bottom' : '',
+                      ].filter(Boolean).join(' ')
+                      : '';
                     return (
                       <Fragment key={entry.revision}>
                         {idx === newBoundary && (
@@ -138,10 +202,13 @@ export function Sidebar({
                         )}
                         <button
                           type="button"
-                          className={`list-button${isNew ? ' is-new' : ''}`}
-                          title={entry.subject}
-                          aria-current={entry.revision === selectedCommit?.revision ? 'true' : 'false'}
-                          onClick={() => onSelectCommit(entry.revision)}
+                          className={`list-button${isNew ? ' is-new' : ''}${rangeClass ? ` ${rangeClass}` : ''}`}
+                          title={`${entry.subject}\nShift+クリックで複数コミットの区間を比較`}
+                          aria-current={isSelected ? 'true' : 'false'}
+                          onMouseDown={event => {
+                            if (event.shiftKey) event.preventDefault();
+                          }}
+                          onClick={event => onSelectCommit(entry.revision, event.shiftKey || event.metaKey || event.ctrlKey)}
                         >
                           <span className="entry-subject">{entry.subject || '件名なし'}</span>
                           <span className="entry-meta">
@@ -158,7 +225,7 @@ export function Sidebar({
               ) : (
                 <GitGraphView
                   commits={entries}
-                  selectedRevision={selectedCommit?.revision ?? null}
+                  selectedRevisions={selectedRevisions}
                   newRevisions={newHistoryRevisions}
                   onSelectCommit={onSelectCommit}
                 />

@@ -4,6 +4,7 @@ import type {
   Change,
   CommitDetail,
   CommitEntry,
+  CommitRange,
   Comparison,
   DiffLayout,
   GitRef,
@@ -71,6 +72,20 @@ interface ToastState {
   error: boolean;
 }
 
+function rangeCommentScopeKey(range: CommitRange): string {
+  return range.direct
+    ? `range-direct:${range.from.revision}..${range.to.revision}`
+    : `range:${range.from.revision}..${range.to.revision}`;
+}
+
+function rangeScopeLabel(range: CommitRange): string {
+  if (range.direct) {
+    return `\`${shortSha(range.from.revision)} ↔ ${shortSha(range.to.revision)}\` (2 コミット間の差分)`;
+  }
+  const count = `${range.commits.length}${range.moreCommits ? '+' : ''}`;
+  return `\`${shortSha(range.from.revision)}…${shortSha(range.to.revision)}\` (${count}件のコミット)`;
+}
+
 export function App() {
   const { theme, setTheme } = useTheme();
 
@@ -88,6 +103,7 @@ export function App() {
   const [headRef, setHeadRef] = useState('');
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [prCommit, setPrCommit] = useState<CommitDetail | null>(null);
+  const [prCommitRange, setPrCommitRange] = useState<CommitRange | null>(null);
   const [newPrCommitRevisions, setNewPrCommitRevisions] = useState<Set<string>>(() => new Set());
 
   const [historyRef, setHistoryRef] = useState('');
@@ -96,6 +112,7 @@ export function App() {
   const [moreHistory, setMoreHistory] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [commit, setCommit] = useState<CommitDetail | null>(null);
+  const [commitRange, setCommitRange] = useState<CommitRange | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const [fileFilter, setFileFilter] = useState('');
@@ -123,6 +140,7 @@ export function App() {
   const reviewReqRef = useRef(0);
   const historyReqRef = useRef(0);
   const inspectorReqRef = useRef(0);
+  const commitAnchorRef = useRef<string | null>(null);
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const pendingThreadJumpRef = useRef<{ fileIndex: number; threadId: string } | null>(null);
@@ -139,6 +157,16 @@ export function App() {
 
   const activeSet = useMemo(() => {
     if (mode === 'pr') {
+      if (prCommitRange) {
+        return {
+          scopeKey: `range:${prCommitRange.parent ?? 'root'}..${prCommitRange.to.revision}`,
+          commentScopeKey: rangeCommentScopeKey(prCommitRange),
+          scopeLabel: rangeScopeLabel(prCommitRange),
+          leftRevision: prCommitRange.parent,
+          rightRevision: prCommitRange.to.revision,
+          files: prCommitRange.files,
+        };
+      }
       if (prCommit) {
         return {
           scopeKey: `commit:${prCommit.revision}`,
@@ -170,6 +198,16 @@ export function App() {
         files: [] as Change[],
       };
     }
+    if (commitRange) {
+      return {
+        scopeKey: `range:${commitRange.parent ?? 'root'}..${commitRange.to.revision}`,
+        commentScopeKey: rangeCommentScopeKey(commitRange),
+        scopeLabel: rangeScopeLabel(commitRange),
+        leftRevision: commitRange.parent,
+        rightRevision: commitRange.to.revision,
+        files: commitRange.files,
+      };
+    }
     if (commit) {
       return {
         scopeKey: `commit:${commit.revision}`,
@@ -188,7 +226,7 @@ export function App() {
       rightRevision: null as string | null,
       files: [] as Change[],
     };
-  }, [commit, comparison, mode, prCommit, refs]);
+  }, [commit, commitRange, comparison, mode, prCommit, prCommitRange, refs]);
 
   useEffect(() => {
     if (!repo || !activeSet.commentScopeKey) {
@@ -295,12 +333,13 @@ export function App() {
     activeRepo: RepoSession,
     nextBase: string,
     nextHead: string,
-    options?: { prTab?: PrTab; prCommitRev?: string | null },
+    options?: { prTab?: PrTab; prCommitFrom?: string | null; prCommitRev?: string | null },
   ) => {
     const req = ++reviewReqRef.current;
     setBaseRef(nextBase);
     setHeadRef(nextHead);
     setPrCommit(null);
+    setPrCommitRange(null);
     setPrTab(options?.prTab ?? 'files');
     setNewPrCommitRevisions(new Set());
     saveLastReview({
@@ -309,19 +348,32 @@ export function App() {
       baseRef: nextBase,
       headRef: nextHead,
       historyRef,
-      commit: commit?.revision,
+      commit: commitRange?.to.revision ?? commit?.revision,
+      commitFrom: commitRange?.from.revision,
     });
     showStatus('PR 差分を読み込み中…');
     try {
       const cmp = await api.compare(activeRepo.id, nextBase, nextHead);
       if (req !== reviewReqRef.current) return;
       setComparison(cmp);
-      if (options?.prCommitRev) {
+      if (options?.prCommitFrom && options?.prCommitRev && options.prCommitFrom !== options.prCommitRev) {
+        try {
+          const range = await api.getCommitRange(activeRepo.id, options.prCommitFrom, options.prCommitRev);
+          if (req !== reviewReqRef.current) return;
+          setPrCommitRange(range);
+          setPrTab(options?.prTab ?? 'files');
+          resetScope(activeRepo.root, rangeCommentScopeKey(range), range.files);
+          showStatus('');
+          return;
+        } catch {
+          // Fall back to full PR comparison if the range is no longer reachable.
+        }
+      } else if (options?.prCommitRev) {
         try {
           const detail = await api.getCommit(activeRepo.id, options.prCommitRev);
           if (req !== reviewReqRef.current) return;
           setPrCommit(detail);
-          setPrTab('files');
+          setPrTab(options?.prTab ?? 'files');
           resetScope(activeRepo.root, `commit:${detail.revision}`, detail.files);
           showStatus('');
           return;
@@ -337,7 +389,7 @@ export function App() {
       resetScope(activeRepo.root, '', []);
       showStatus(error instanceof Error ? error.message : String(error), true);
     }
-  }, [commit?.revision, historyRef, resetScope, showStatus]);
+  }, [commit?.revision, commitRange?.from.revision, commitRange?.to.revision, historyRef, resetScope, showStatus]);
 
   const openPrCommit = useCallback(async (revision: string) => {
     if (!repo) return;
@@ -346,6 +398,7 @@ export function App() {
     try {
       const detail = await api.getCommit(repo.id, revision);
       if (req !== reviewReqRef.current) return;
+      setPrCommitRange(null);
       setPrCommit(detail);
       setPrTab('files');
       setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
@@ -356,13 +409,37 @@ export function App() {
     }
   }, [repo, resetScope, showStatus]);
 
+  const openPrCommitRange = useCallback(async (fromRev: string, toRev: string) => {
+    if (!repo) return;
+    if (fromRev === toRev) {
+      await openPrCommit(toRev);
+      return;
+    }
+    const req = ++reviewReqRef.current;
+    showStatus('コミット区間の差分を読み込み中…');
+    try {
+      const range = await api.getCommitRange(repo.id, fromRev, toRev);
+      if (req !== reviewReqRef.current) return;
+      setPrCommit(null);
+      setPrCommitRange(range);
+      setPrTab('files');
+      setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
+      resetScope(repo.root, rangeCommentScopeKey(range), range.files);
+      showStatus('');
+    } catch (error) {
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [openPrCommit, repo, resetScope, showStatus]);
+
   const selectStandaloneCommit = useCallback(async (activeRepo: RepoSession, ref: string, currentHistoryRef: string) => {
     const req = ++reviewReqRef.current;
     showStatus('コミットを読み込み中…');
     try {
       const detail = await api.getCommit(activeRepo.id, ref);
       if (req !== reviewReqRef.current) return false;
+      setCommitRange(null);
       setCommit(detail);
+      commitAnchorRef.current = detail.revision;
       resetScope(activeRepo.root, `commit:${detail.revision}`, detail.files);
       saveLastReview({
         path: activeRepo.root,
@@ -380,7 +457,49 @@ export function App() {
     }
   }, [baseRef, headRef, resetScope, showStatus]);
 
-  const changeHistory = useCallback(async (activeRepo: RepoSession, nextRef: string, preferredCommit?: string) => {
+  const selectStandaloneCommitRange = useCallback(async (
+    activeRepo: RepoSession,
+    fromRev: string,
+    toRev: string,
+    currentHistoryRef: string,
+  ) => {
+    if (fromRev === toRev) {
+      return selectStandaloneCommit(activeRepo, toRev, currentHistoryRef);
+    }
+    const req = ++reviewReqRef.current;
+    showStatus('コミット区間の差分を読み込み中…');
+    try {
+      const range = await api.getCommitRange(activeRepo.id, fromRev, toRev);
+      if (req !== reviewReqRef.current) return false;
+      setCommit(null);
+      setCommitRange(range);
+      if (!commitAnchorRef.current) {
+        commitAnchorRef.current = range.from.revision;
+      }
+      resetScope(activeRepo.root, rangeCommentScopeKey(range), range.files);
+      saveLastReview({
+        path: activeRepo.root,
+        mode: 'commit',
+        baseRef,
+        headRef,
+        historyRef: currentHistoryRef,
+        commitFrom: range.from.revision,
+        commit: range.to.revision,
+      });
+      showStatus('');
+      return true;
+    } catch (error) {
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      return false;
+    }
+  }, [baseRef, headRef, resetScope, selectStandaloneCommit, showStatus]);
+
+  const changeHistory = useCallback(async (
+    activeRepo: RepoSession,
+    nextRef: string,
+    preferredCommit?: string,
+    preferredCommitFrom?: string,
+  ) => {
     const req = ++historyReqRef.current;
     const revReq = ++reviewReqRef.current;
     historyLoadingRef.current = true;
@@ -390,6 +509,8 @@ export function App() {
     setNewHistoryRevisions(new Set());
     setMoreHistory(false);
     setCommit(null);
+    setCommitRange(null);
+    commitAnchorRef.current = null;
     resetScope(activeRepo.root, '', []);
     showStatus('コミットを読み込み中…');
     try {
@@ -399,6 +520,10 @@ export function App() {
       setMoreHistory(more);
       historyLoadingRef.current = false;
       setLoadingHistory(false);
+      if (preferredCommitFrom && preferredCommit && preferredCommitFrom !== preferredCommit) {
+        const ok = await selectStandaloneCommitRange(activeRepo, preferredCommitFrom, preferredCommit, nextRef);
+        if (ok || req !== historyReqRef.current) return;
+      }
       if (preferredCommit) {
         const ok = await selectStandaloneCommit(activeRepo, preferredCommit, nextRef);
         if (ok || req !== historyReqRef.current) return;
@@ -422,7 +547,7 @@ export function App() {
         showStatus(error instanceof Error ? error.message : String(error), true);
       }
     }
-  }, [baseRef, headRef, resetScope, selectStandaloneCommit, showStatus]);
+  }, [baseRef, headRef, resetScope, selectStandaloneCommit, selectStandaloneCommitRange, showStatus]);
 
   const loadMoreHistory = useCallback(async () => {
     if (!repo || historyLoadingRef.current) return;
@@ -447,7 +572,7 @@ export function App() {
   const openRepository = useCallback(async (
     path: string,
     previous: SavedReviewState = {},
-    prOptions?: { prTab?: PrTab; prCommitRev?: string | null },
+    prOptions?: { prTab?: PrTab; prCommitFrom?: string | null; prCommitRev?: string | null },
   ) => {
     const req = ++repoReqRef.current;
     const opened = await api.openRepository(path);
@@ -464,8 +589,11 @@ export function App() {
     setFileFilter('');
     setComparison(null);
     setPrCommit(null);
+    setPrCommitRange(null);
     setNewPrCommitRevisions(new Set());
     setCommit(null);
+    setCommitRange(null);
+    commitAnchorRef.current = null;
     setHistory([]);
     setNewHistoryRevisions(new Set());
     analysis.resetForRepo();
@@ -497,7 +625,7 @@ export function App() {
       await loadComparison(opened, defaultBase, defaultHead, prOptions);
     } else {
       setMode('commit');
-      await changeHistory(opened, nextHistoryRef, previous.commit);
+      await changeHistory(opened, nextHistoryRef, previous.commit, previous.commitFrom);
     }
   }, [analysis, changeHistory, clearInspectorTimer, loadComparison]);
 
@@ -525,12 +653,13 @@ export function App() {
         ...(fromUrl.baseRef ? { baseRef: fromUrl.baseRef } : {}),
         ...(fromUrl.headRef ? { headRef: fromUrl.headRef } : {}),
         ...(fromUrl.historyRef ? { historyRef: fromUrl.historyRef } : {}),
-        ...(fromUrl.commitRev ? { commit: fromUrl.commitRev } : {}),
+        ...(fromUrl.commitRev ? { commit: fromUrl.commitRev, commitFrom: fromUrl.commitFrom } : {}),
       };
 
       try {
         await openRepository(initialPath, merged, {
           prTab: fromUrl.prTab,
+          prCommitFrom: fromUrl.prCommitFrom ?? null,
           prCommitRev: fromUrl.prCommitRev ?? null,
         });
       } catch (error) {
@@ -726,9 +855,14 @@ export function App() {
         resetScope(repo.root, '', []);
       }
     } else {
-      await changeHistory(repo, historyRef, commit?.revision);
+      await changeHistory(
+        repo,
+        historyRef,
+        commitRange?.to.revision ?? commit?.revision,
+        commitRange?.from.revision,
+      );
     }
-  }, [baseRef, changeHistory, commit?.revision, headRef, historyRef, loadComparison, mode, prTab, repo, resetScope]);
+  }, [baseRef, changeHistory, commit?.revision, commitRange?.from.revision, commitRange?.to.revision, headRef, historyRef, loadComparison, mode, prTab, repo, resetScope]);
 
   const handleSubmitReview = useCallback(async (decision: ReviewDecision, summary: string): Promise<boolean> => {
     const submittedCount = countPendingMessages(threads);
@@ -768,9 +902,27 @@ export function App() {
   const handleResetPrCommit = useCallback(() => {
     if (!repo || !comparison) return;
     setPrCommit(null);
+    setPrCommitRange(null);
     setPrTab('files');
     resetScope(repo.root, `pr:${comparison.base.ref}..${comparison.head.ref}`, comparison.files);
   }, [comparison, repo, resetScope]);
+
+  const handleResetCommitRange = useCallback(() => {
+    if (!repo || !commitRange) return;
+    void selectStandaloneCommit(repo, commitRange.to.revision, historyRef);
+  }, [commitRange, historyRef, repo, selectStandaloneCommit]);
+
+  const handleSelectSidebarCommit = useCallback((rev: string, extendRange = false) => {
+    if (!repo) return;
+    if (extendRange) {
+      const anchor = commitAnchorRef.current ?? commit?.revision ?? commitRange?.from.revision ?? null;
+      if (anchor && anchor !== rev) {
+        void selectStandaloneCommitRange(repo, anchor, rev, historyRef);
+        return;
+      }
+    }
+    void selectStandaloneCommit(repo, rev, historyRef);
+  }, [commit?.revision, commitRange?.from.revision, historyRef, repo, selectStandaloneCommit, selectStandaloneCommitRange]);
 
   const handleRefreshRepo = useCallback(async () => {
     if (!repo || refreshing) return;
@@ -791,7 +943,7 @@ export function App() {
         setComparison(cmp);
         setNewPrCommitRevisions(added);
         let invalidated = 0;
-        if (!prCommit) {
+        if (!prCommit && !prCommitRange) {
           invalidated = resetScope(repo.root, `pr:${cmp.base.ref}..${cmp.head.ref}`, cmp.files);
         }
         const details: string[] = [];
@@ -809,7 +961,7 @@ export function App() {
         setHistory(entries);
         setMoreHistory(more);
         setNewHistoryRevisions(added);
-        if (!commit && entries.length) {
+        if (!commit && !commitRange && entries.length) {
           await selectStandaloneCommit(repo, entries[0].revision, historyRef);
         }
         showStatus(added.size > 0
@@ -824,12 +976,14 @@ export function App() {
   }, [
     baseRef,
     commit,
+    commitRange,
     comparison?.commits,
     headRef,
     history,
     historyRef,
     mode,
     prCommit,
+    prCommitRange,
     refreshing,
     refs,
     repo,
@@ -1071,29 +1225,34 @@ export function App() {
         baseRef,
         headRef,
         prTab,
-        prCommitRev: prCommit?.revision ?? null,
+        prCommitFrom: prCommitRange?.from.revision ?? null,
+        prCommitRev: prCommitRange?.to.revision ?? prCommit?.revision ?? null,
         historyRef,
+        commitFrom: null,
         commitRev: null,
         inspectorOpen,
         inspectorIndex: inspectorOpen ? inspectorIndex : -1,
       };
     }
-    if (loadingHistory || (history.length > 0 && !commit)) return null;
+    if (loadingHistory || (history.length > 0 && !commit && !commitRange)) return null;
     return {
       repoPath: repo.root,
       mode: 'commit',
       baseRef,
       headRef,
       prTab: 'files',
+      prCommitFrom: null,
       prCommitRev: null,
       historyRef,
-      commitRev: commit?.revision ?? null,
+      commitFrom: commitRange?.from.revision ?? null,
+      commitRev: commitRange?.to.revision ?? commit?.revision ?? null,
       inspectorOpen,
       inspectorIndex: inspectorOpen ? inspectorIndex : -1,
     };
   }, [
     baseRef,
     commit,
+    commitRange,
     comparison,
     headRef,
     history.length,
@@ -1104,6 +1263,7 @@ export function App() {
     loadingHistory,
     mode,
     prCommit,
+    prCommitRange,
     prTab,
     repo,
   ]);
@@ -1139,15 +1299,19 @@ export function App() {
     mode,
     comparison,
     prCommit,
+    prCommitRange,
     historyRef,
     historyLength: history.length,
     commit,
+    commitRange,
     openRepository,
     loadComparison,
     openPrCommit,
+    openPrCommitRange,
     handleResetPrCommit,
     changeHistory,
     selectStandaloneCommit,
+    selectStandaloneCommitRange,
     clearInspectorTimer,
   });
   routeRestoreContextRef.current = {
@@ -1155,15 +1319,19 @@ export function App() {
     mode,
     comparison,
     prCommit,
+    prCommitRange,
     historyRef,
     historyLength: history.length,
     commit,
+    commitRange,
     openRepository,
     loadComparison,
     openPrCommit,
+    openPrCommitRange,
     handleResetPrCommit,
     changeHistory,
     selectStandaloneCommit,
+    selectStandaloneCommitRange,
     clearInspectorTimer,
   };
 
@@ -1215,9 +1383,14 @@ export function App() {
                 baseRef: target.baseRef,
                 headRef: target.headRef,
                 historyRef: target.historyRef,
+                commitFrom: target.commitFrom ?? undefined,
                 commit: target.commitRev ?? undefined,
               },
-              { prTab: target.prTab, prCommitRev: target.prCommitRev },
+              {
+                prTab: target.prTab,
+                prCommitFrom: target.prCommitFrom,
+                prCommitRev: target.prCommitRev,
+              },
             );
             return;
           }
@@ -1231,16 +1404,26 @@ export function App() {
             if (!sameComparison) {
               await ctx.loadComparison(ctx.repo, target.baseRef, target.headRef, {
                 prTab: target.prTab,
+                prCommitFrom: target.prCommitFrom,
                 prCommitRev: target.prCommitRev,
               });
-            } else if (target.prCommitRev) {
-              if (ctx.prCommit?.revision !== target.prCommitRev) {
-                await ctx.openPrCommit(target.prCommitRev);
-              } else {
-                setPrTab(target.prTab);
+            } else if (target.prCommitFrom && target.prCommitRev && target.prCommitFrom !== target.prCommitRev) {
+              const sameRange = Boolean(
+                ctx.prCommitRange &&
+                ctx.prCommitRange.from.revision === target.prCommitFrom &&
+                ctx.prCommitRange.to.revision === target.prCommitRev,
+              );
+              if (!sameRange) {
+                await ctx.openPrCommitRange(target.prCommitFrom, target.prCommitRev);
               }
+              setPrTab(target.prTab);
+            } else if (target.prCommitRev) {
+              if (ctx.prCommit?.revision !== target.prCommitRev || ctx.prCommitRange !== null) {
+                await ctx.openPrCommit(target.prCommitRev);
+              }
+              setPrTab(target.prTab);
             } else {
-              if (ctx.prCommit !== null) {
+              if (ctx.prCommit !== null || ctx.prCommitRange !== null) {
                 ctx.handleResetPrCommit();
               }
               setPrTab(target.prTab);
@@ -1248,8 +1431,22 @@ export function App() {
           } else {
             if (ctx.mode !== 'commit') setMode('commit');
             if (ctx.historyRef !== target.historyRef || ctx.historyLength === 0) {
-              await ctx.changeHistory(ctx.repo, target.historyRef, target.commitRev ?? undefined);
-            } else if (target.commitRev && ctx.commit?.revision !== target.commitRev) {
+              await ctx.changeHistory(
+                ctx.repo,
+                target.historyRef,
+                target.commitRev ?? undefined,
+                target.commitFrom ?? undefined,
+              );
+            } else if (target.commitFrom && target.commitRev && target.commitFrom !== target.commitRev) {
+              const sameRange = Boolean(
+                ctx.commitRange &&
+                ctx.commitRange.from.revision === target.commitFrom &&
+                ctx.commitRange.to.revision === target.commitRev,
+              );
+              if (!sameRange) {
+                await ctx.selectStandaloneCommitRange(ctx.repo, target.commitFrom, target.commitRev, target.historyRef);
+              }
+            } else if (target.commitRev && (ctx.commit?.revision !== target.commitRev || ctx.commitRange !== null)) {
               await ctx.selectStandaloneCommit(ctx.repo, target.commitRev, target.historyRef);
             }
           }
@@ -1294,6 +1491,16 @@ export function App() {
     }, 300);
   }, [showStatus]);
 
+  const activePrRangeRevisions = useMemo(() => {
+    const set = new Set<string>();
+    if (prCommitRange) {
+      set.add(prCommitRange.from.revision);
+      set.add(prCommitRange.to.revision);
+      for (const item of prCommitRange.commits) set.add(item.revision);
+    }
+    return set;
+  }, [prCommitRange]);
+
   const showSidebar = Boolean(repo && sidebarOpen);
   const showInspector = Boolean(repo && inspectorOpen);
   const workspaceClasses = [
@@ -1334,8 +1541,10 @@ export function App() {
           headRef={headRef}
           comparison={comparison}
           prCommit={prCommit}
+          prCommitRange={prCommitRange}
           prTab={prTab}
           commit={commit}
+          commitRange={commitRange}
           files={activeSet.files}
           viewedFiles={viewedFiles}
           layout={layout}
@@ -1359,6 +1568,7 @@ export function App() {
             setPrTab(nextTab);
           }}
           onResetPrCommit={handleResetPrCommit}
+          onResetCommitRange={handleResetCommitRange}
           onLayoutChange={handleLayoutChange}
           onToggleCollapseAll={handleToggleCollapseAll}
           onSubmitReview={handleSubmitReview}
@@ -1389,6 +1599,7 @@ export function App() {
               moreHistory={moreHistory}
               loadingHistory={loadingHistory}
               selectedCommit={commit}
+              selectedCommitRange={commitRange}
               historyHeight={panes.historyHeight}
               draggingHistory={panes.dragging === 'history'}
               historyDividerProps={panes.historyDividerProps}
@@ -1400,8 +1611,8 @@ export function App() {
               onHistoryRefChange={nextRef => {
                 if (repo) void changeHistory(repo, nextRef);
               }}
-              onSelectCommit={rev => {
-                if (repo) void selectStandaloneCommit(repo, rev, historyRef);
+              onSelectCommit={(rev, extendRange) => {
+                handleSelectSidebarCommit(rev, extendRange);
               }}
               onLoadMoreHistory={() => void loadMoreHistory()}
               onFileFilterChange={setFileFilter}
@@ -1434,7 +1645,11 @@ export function App() {
               commits={comparison?.commits ?? []}
               newRevisions={newPrCommitRevisions}
               moreCommits={comparison?.moreCommits ?? false}
+              activeSingleRevision={prCommit?.revision ?? null}
+              activeRangeRevisions={activePrRangeRevisions}
+              activeRangeAnchor={prCommitRange?.from.revision ?? null}
               onSelectCommit={rev => void openPrCommit(rev)}
+              onSelectCommitRange={(from, to) => void openPrCommitRange(from, to)}
             />
           ) : (
             <DiffStream

@@ -6,8 +6,10 @@ export interface AppRouteState {
   baseRef: string;
   headRef: string;
   prTab: PrTab;
+  prCommitFrom: string | null;
   prCommitRev: string | null;
   historyRef: string;
+  commitFrom: string | null;
   commitRev: string | null;
   inspectorOpen: boolean;
   inspectorIndex: number;
@@ -40,8 +42,10 @@ export function extractRoutePayload(value: unknown): AppRouteState | null {
     baseRef: typeof route.baseRef === 'string' ? route.baseRef : '',
     headRef: typeof route.headRef === 'string' ? route.headRef : '',
     prTab: route.prTab === 'commits' ? 'commits' : 'files',
+    prCommitFrom: typeof route.prCommitFrom === 'string' ? route.prCommitFrom : null,
     prCommitRev: typeof route.prCommitRev === 'string' ? route.prCommitRev : null,
     historyRef: typeof route.historyRef === 'string' ? route.historyRef : '',
+    commitFrom: typeof route.commitFrom === 'string' ? route.commitFrom : null,
     commitRev: typeof route.commitRev === 'string' ? route.commitRev : null,
     inspectorOpen: Boolean(route.inspectorOpen),
     inspectorIndex: typeof route.inspectorIndex === 'number' ? route.inspectorIndex : -1,
@@ -57,8 +61,10 @@ export function routeStateEquals(a: AppRouteState | null, b: AppRouteState | nul
     a.baseRef === b.baseRef &&
     a.headRef === b.headRef &&
     a.prTab === b.prTab &&
+    a.prCommitFrom === b.prCommitFrom &&
     a.prCommitRev === b.prCommitRev &&
     a.historyRef === b.historyRef &&
+    a.commitFrom === b.commitFrom &&
     a.commitRev === b.commitRev &&
     a.inspectorOpen === b.inspectorOpen &&
     a.inspectorIndex === b.inspectorIndex
@@ -72,10 +78,12 @@ export function buildRouteUrl(route: AppRouteState): string {
     if (route.baseRef) params.set('base', route.baseRef);
     if (route.headRef) params.set('head', route.headRef);
     if (route.prTab === 'commits') params.set('tab', 'commits');
+    if (route.prCommitFrom) params.set('prCommitFrom', route.prCommitFrom);
     if (route.prCommitRev) params.set('prCommit', route.prCommitRev);
   } else {
     params.set('mode', 'commit');
     if (route.historyRef) params.set('ref', route.historyRef);
+    if (route.commitFrom) params.set('commitFrom', route.commitFrom);
     if (route.commitRev) params.set('commit', route.commitRev);
   }
   const qs = params.toString();
@@ -87,8 +95,10 @@ export interface ParsedRouteUrl {
   baseRef?: string;
   headRef?: string;
   prTab?: PrTab;
+  prCommitFrom?: string;
   prCommitRev?: string;
   historyRef?: string;
+  commitFrom?: string;
   commitRev?: string;
 }
 
@@ -103,10 +113,14 @@ export function parseRouteUrl(search: string): ParsedRouteUrl {
   const head = params.get('head');
   if (head) result.headRef = head;
   if (tabParam === 'files' || tabParam === 'commits') result.prTab = tabParam;
+  const prCommitFrom = params.get('prCommitFrom');
+  if (prCommitFrom) result.prCommitFrom = prCommitFrom;
   const prCommit = params.get('prCommit');
   if (prCommit) result.prCommitRev = prCommit;
   const ref = params.get('ref');
   if (ref) result.historyRef = ref;
+  const commitFrom = params.get('commitFrom');
+  if (commitFrom) result.commitFrom = commitFrom;
   const commit = params.get('commit');
   if (commit) result.commitRev = commit;
   return result;

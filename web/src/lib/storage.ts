@@ -12,6 +12,7 @@ export interface SavedReviewState {
   headRef?: string;
   historyRef?: string;
   commit?: string;
+  commitFrom?: string;
 }
 
 const recentKey = 'ktdif.recentRepositories';

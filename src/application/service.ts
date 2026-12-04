@@ -42,6 +42,16 @@ export type Comparison = {
   files: Change[];
 };
 
+export type CommitRange = {
+  from: CommitEntry;
+  to: CommitEntry;
+  parent: string | null;
+  commits: CommitEntry[];
+  moreCommits: boolean;
+  files: Change[];
+  direct?: boolean;
+};
+
 export interface RepositoryPort {
   open(root: string): Promise<string>;
   defaults(root: string): Promise<RepoDefaults>;
@@ -49,6 +59,7 @@ export interface RepositoryPort {
   fingerprint?(root: string): Promise<string>;
   commits(root: string, offset: number, ref?: string): Promise<{ entries: CommitEntry[]; more: boolean }>;
   commit(root: string, ref: string): Promise<Commit>;
+  commitRange?(root: string, from: string, to: string): Promise<CommitRange>;
   compare(root: string, base: string, head: string): Promise<Comparison>;
   blob(root: string, revision: string, path: string): Promise<Buffer>;
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
@@ -395,6 +406,10 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     },
     commits: repository.commits,
     commit: repository.commit,
+    async commitRange(root: string, from: string, to: string): Promise<CommitRange> {
+      if (!repository.commitRange) throw new ReviewError('Commit range comparison is unavailable.', 501);
+      return repository.commitRange(root, from, to);
+    },
     compare: repository.compare,
     file,
     fileDiff,

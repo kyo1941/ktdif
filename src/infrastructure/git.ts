@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { requirePath, requireRevision, ReviewError } from '../application/review.ts';
 
-import type { Change, CommitDecoration, CommitEntry, Comparison, GitRef, RepoDefaults } from '../application/service.ts';
+import type { Change, CommitDecoration, CommitEntry, CommitRange, Comparison, GitRef, RepoDefaults } from '../application/service.ts';
 
 const exec = promisify(execFile);
 
@@ -243,17 +243,16 @@ function parseRawChanges(output: string, stats: Map<string, { additions: number 
   return changes;
 }
 
+const EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const EMPTY_TREE_SHA256 = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
+
 async function listChanges(root: string, parent: string | null, revision: string): Promise<Change[]> {
   const common = ['-z', '--find-renames', '--no-ext-diff'];
-  const [raw, numstat] = parent
-    ? await Promise.all([
-      gitText(root, 'diff', '--raw', '--full-index', ...common, parent, revision, '--'),
-      gitText(root, 'diff', '--numstat', ...common, parent, revision, '--'),
-    ])
-    : await Promise.all([
-      gitText(root, 'diff-tree', '--raw', '--full-index', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
-      gitText(root, 'diff-tree', '--numstat', ...common, '--root', '--no-commit-id', '-r', revision, '--'),
-    ]);
+  const baseTree = parent ?? (revision.length === 64 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1);
+  const [raw, numstat] = await Promise.all([
+    gitText(root, 'diff', '--raw', '--full-index', ...common, baseTree, revision, '--'),
+    gitText(root, 'diff', '--numstat', ...common, baseTree, revision, '--'),
+  ]);
   return parseRawChanges(raw, parseNumstat(numstat));
 }
 
@@ -262,6 +261,89 @@ export async function getCommit(root: string, ref: string) {
   const [entry] = parseLog(await gitText(root, 'log', '-1', '--decorate=full', '-z', '--format=' + logFormat, revision));
   const [parent] = entry.parents;
   return { ...entry, parent: parent ?? null, files: await listChanges(root, parent ?? null, revision) };
+}
+
+async function isAncestor(root: string, ancestor: string, descendant: string): Promise<boolean> {
+  try {
+    await git(root, ['merge-base', '--is-ancestor', '--', ancestor, descendant]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getCommitRange(root: string, fromRef: string, toRef: string): Promise<CommitRange> {
+  const [rawFrom, rawTo] = await Promise.all([
+    resolveCommit(root, fromRef),
+    resolveCommit(root, toRef),
+  ]);
+
+  let fromRev = rawFrom;
+  let toRev = rawTo;
+  let direct = false;
+
+  if (fromRev !== toRev) {
+    const [fromIsAnc, toIsAnc] = await Promise.all([
+      isAncestor(root, fromRev, toRev),
+      isAncestor(root, toRev, fromRev),
+    ]);
+    if (!fromIsAnc && toIsAnc) {
+      fromRev = rawTo;
+      toRev = rawFrom;
+    } else if (!fromIsAnc && !toIsAnc) {
+      direct = true;
+    }
+  }
+
+  const [fromLog, toLog] = await Promise.all([
+    gitText(root, 'log', '-1', '--decorate=full', '-z', '--format=' + logFormat, fromRev),
+    fromRev === toRev
+      ? Promise.resolve('')
+      : gitText(root, 'log', '-1', '--decorate=full', '-z', '--format=' + logFormat, toRev),
+  ]);
+  const [fromEntry] = parseLog(fromLog);
+  const toEntry = fromRev === toRev ? fromEntry : parseLog(toLog)[0];
+
+  if (direct) {
+    const files = await listChanges(root, fromRev, toRev);
+    return {
+      from: fromEntry,
+      to: toEntry,
+      parent: fromRev,
+      commits: [toEntry, fromEntry],
+      moreCommits: false,
+      files,
+      direct: true,
+    };
+  }
+
+  const parent = fromEntry.parents[0] ?? null;
+  if (fromRev === toRev) {
+    const files = await listChanges(root, parent, toRev);
+    return {
+      from: fromEntry,
+      to: toEntry,
+      parent,
+      commits: [fromEntry],
+      moreCommits: false,
+      files,
+    };
+  }
+
+  const logRange = parent ? `${parent}..${toRev}` : toRev;
+  const [files, logText] = await Promise.all([
+    listChanges(root, parent, toRev),
+    gitText(root, 'log', '--date-order', '--decorate=full', '-z', '--format=' + logFormat, '--max-count=201', logRange, '--'),
+  ]);
+  const commits = parseLog(logText);
+  return {
+    from: fromEntry,
+    to: toEntry,
+    parent,
+    commits: commits.slice(0, 200),
+    moreCommits: commits.length > 200,
+    files,
+  };
 }
 
 export async function compareRefs(root: string, base: string, head: string): Promise<Comparison> {

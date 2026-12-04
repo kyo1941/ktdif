@@ -6,9 +6,9 @@ import type { GitGraphRow, GraphSegment } from '../lib/gitGraph';
 
 interface GitGraphViewProps {
   commits: CommitEntry[];
-  selectedRevision: string | null;
+  selectedRevisions: ReadonlySet<string>;
   newRevisions?: ReadonlySet<string>;
-  onSelectCommit: (revision: string) => void;
+  onSelectCommit: (revision: string, extendRange?: boolean) => void;
 }
 
 const ROW_HEIGHT = 44;
@@ -84,17 +84,18 @@ function buildRowTooltip(commit: CommitEntry): string {
   return lines.join('\n');
 }
 
-export function GitGraphView({ commits, selectedRevision, newRevisions, onSelectCommit }: GitGraphViewProps) {
+export function GitGraphView({ commits, selectedRevisions, newRevisions, onSelectCommit }: GitGraphViewProps) {
   const graph = useMemo(() => buildGitGraph(commits), [commits]);
   const svgWidth = Math.max(22, PAD_LEFT + Math.max(1, graph.laneCount) * LANE_WIDTH + 4);
   const newBoundary = useMemo(
     () => (newRevisions ? findNewCommitBoundary(commits, newRevisions) : -1),
     [commits, newRevisions],
   );
+  const isRangeSelection = selectedRevisions.size > 1;
 
   const renderRow = (row: GitGraphRow, rowIdx: number) => {
     const { commit } = row;
-    const selected = commit.revision === selectedRevision;
+    const selected = selectedRevisions.has(commit.revision);
     const isNew = Boolean(newRevisions?.has(commit.revision));
     const isAfterBoundary = rowIdx === newBoundary;
     const cx = laneX(row.lane);
@@ -104,10 +105,13 @@ export function GitGraphView({ commits, selectedRevision, newRevisions, onSelect
       <button
         key={commit.revision}
         type="button"
-        className={`graph-row${selected ? ' selected' : ''}${isNew ? ' is-new' : ''}${isAfterBoundary ? ' after-new-boundary' : ''}`}
+        className={`graph-row${selected ? ' selected' : ''}${selected && isRangeSelection ? ' in-range' : ''}${isNew ? ' is-new' : ''}${isAfterBoundary ? ' after-new-boundary' : ''}`}
         aria-current={selected ? 'true' : 'false'}
-        title={buildRowTooltip(commit)}
-        onClick={() => onSelectCommit(commit.revision)}
+        title={`${buildRowTooltip(commit)}\nShift+クリックで複数コミットの区間を比較`}
+        onMouseDown={event => {
+          if (event.shiftKey) event.preventDefault();
+        }}
+        onClick={event => onSelectCommit(commit.revision, event.shiftKey || event.metaKey || event.ctrlKey)}
       >
         {isAfterBoundary && (
           <span className="graph-new-boundary-pill" aria-hidden="true">新規</span>

@@ -46,6 +46,16 @@ export interface CommitDetail extends CommitEntry {
   files: Change[];
 }
 
+export interface CommitRange {
+  from: CommitEntry;
+  to: CommitEntry;
+  parent: string | null;
+  commits: CommitEntry[];
+  moreCommits: boolean;
+  files: Change[];
+  direct?: boolean;
+}
+
 export interface Comparison {
   base: { ref: string; revision: string };
   head: { ref: string; revision: string };
@@ -189,6 +199,9 @@ export const api = {
   },
   getCommit(repoId: string, ref: string) {
     return request<CommitDetail>('commit', repoId, { ref });
+  },
+  getCommitRange(repoId: string, from: string, to: string) {
+    return request<CommitRange>('commit-range', repoId, { from, to });
   },
   compare(repoId: string, base: string, head: string) {
     return request<Comparison>('compare', repoId, { base, head });

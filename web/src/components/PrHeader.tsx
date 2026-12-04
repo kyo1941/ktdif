@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Change, CommitDetail, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
+import type { Change, CommitDetail, CommitRange, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
 import { collectPendingReviewGroups, formatLineRange } from '../lib/comments';
 import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
@@ -18,8 +18,10 @@ interface PrHeaderProps {
   headRef: string;
   comparison: Comparison | null;
   prCommit: CommitDetail | null;
+  prCommitRange: CommitRange | null;
   prTab: PrTab;
   commit: CommitDetail | null;
+  commitRange: CommitRange | null;
   files: Change[];
   viewedFiles: Set<string>;
   layout: DiffLayout;
@@ -36,6 +38,7 @@ interface PrHeaderProps {
   onSwapRefs: () => void;
   onPrTabChange: (tab: PrTab) => void;
   onResetPrCommit: () => void;
+  onResetCommitRange: () => void;
   onLayoutChange: (layout: DiffLayout) => void;
   onToggleCollapseAll: () => void;
   onSubmitReview: (decision: ReviewDecision, summary: string) => Promise<boolean>;
@@ -81,8 +84,10 @@ export function PrHeader({
   headRef,
   comparison,
   prCommit,
+  prCommitRange,
   prTab,
   commit,
+  commitRange,
   files,
   viewedFiles,
   layout,
@@ -99,6 +104,7 @@ export function PrHeader({
   onSwapRefs,
   onPrTabChange,
   onResetPrCommit,
+  onResetCommitRange,
   onLayoutChange,
   onToggleCollapseAll,
   onSubmitReview,
@@ -214,7 +220,30 @@ export function PrHeader({
       ) : (
         <div className="pr-top-row">
           <div className="commit-summary-info">
-            {commit && (
+            {commitRange ? (
+              <>
+                <code className="sha-pill">
+                  {shortSha(commitRange.from.revision)}{commitRange.direct ? ' ↔ ' : '…'}{shortSha(commitRange.to.revision)}
+                </code>
+                <h1
+                  className="commit-subject"
+                  title={`${commitRange.from.subject || '件名なし'} 〜 ${commitRange.to.subject || '件名なし'}`}
+                >
+                  {commitRange.direct
+                    ? '2 コミット間の差分'
+                    : `${commitRange.commits.length}${commitRange.moreCommits ? '+' : ''} 件のコミット差分`}
+                </h1>
+                <span
+                  className="commit-meta commit-range-meta"
+                  title={`${commitRange.from.subject || '件名なし'}\n〜\n${commitRange.to.subject || '件名なし'}`}
+                >
+                  {commitRange.to.subject || '件名なし'}
+                </span>
+                <button type="button" className="link-btn" onClick={onResetCommitRange}>
+                  単一に戻す
+                </button>
+              </>
+            ) : commit && (
               <>
                 <code className="sha-pill">{shortSha(commit.revision)}</code>
                 <h1 className="commit-subject">{commit.subject || '件名なし'}</h1>
@@ -222,7 +251,7 @@ export function PrHeader({
               </>
             )}
           </div>
-          {commit && (
+          {(commit || commitRange) && (
             <div className="diffstat-summary">
               <Diffstat additions={totals.additions} deletions={totals.deletions} />
             </div>
@@ -275,6 +304,25 @@ export function PrHeader({
               <span className="scope-dot" aria-hidden="true" />
               <code>{shortSha(prCommit.revision)}</code>
               <span className="scope-subject">{prCommit.subject}</span>
+              <button type="button" className="link-btn" onClick={onResetPrCommit}>
+                すべての変更に戻る
+              </button>
+            </div>
+          )}
+          {mode === 'pr' && prCommitRange && (
+            <div className="scope-banner">
+              <span className="scope-dot" aria-hidden="true" />
+              <code>
+                {shortSha(prCommitRange.from.revision)}{prCommitRange.direct ? ' ↔ ' : '…'}{shortSha(prCommitRange.to.revision)}
+              </code>
+              <span
+                className="scope-subject"
+                title={`${prCommitRange.from.subject || '件名なし'} 〜 ${prCommitRange.to.subject || '件名なし'}`}
+              >
+                {prCommitRange.direct
+                  ? '2 コミット間'
+                  : `${prCommitRange.commits.length}${prCommitRange.moreCommits ? '+' : ''} コミット`} · {prCommitRange.to.subject || '件名なし'}
+              </span>
               <button type="button" className="link-btn" onClick={onResetPrCommit}>
                 すべての変更に戻る
               </button>

@@ -145,6 +145,8 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         result = await service.commits(root, integer(query.get('offset') ?? '0', 'history offset'), query.get('ref') || undefined);
       } else if (request.method === 'GET' && url.pathname === '/api/commit') {
         result = await service.commit(root, string(query.get('ref'), 'commit'));
+      } else if (request.method === 'GET' && url.pathname === '/api/commit-range') {
+        result = await service.commitRange(root, string(query.get('from'), 'from commit'), string(query.get('to'), 'to commit'));
       } else if (request.method === 'GET' && url.pathname === '/api/compare') {
         result = await service.compare(root, string(query.get('base'), 'base ref'), string(query.get('head'), 'head ref'));
       } else if (request.method === 'GET' && url.pathname === '/api/diff') {
