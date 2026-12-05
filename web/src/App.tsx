@@ -158,6 +158,7 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
   const pendingThreadJumpRef = useRef<{ fileIndex: number; threadId: string } | null>(null);
   const pendingDiffLineJumpRef = useRef<{ fileIndex: number; side: DiagramSide; line: number } | null>(null);
+  const jumpHighlightCleanupRef = useRef<(() => void) | null>(null);
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const historyInitializedRef = useRef(false);
   const lastHistoryRouteRef = useRef<AppRouteState | null>(null);
@@ -805,6 +806,90 @@ export function App() {
     return true;
   }, []);
 
+  const flashWhenVisible = useCallback((container: HTMLElement, element: HTMLElement, options?: { rootMargin?: string }) => {
+    jumpHighlightCleanupRef.current?.();
+    let observer: IntersectionObserver | null = null;
+    let waitTimer: number | null = null;
+    let clearTimer: number | null = null;
+    let triggered = false;
+
+    const cleanup = () => {
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (waitTimer !== null) {
+        window.clearTimeout(waitTimer);
+        waitTimer = null;
+      }
+      if (clearTimer !== null) {
+        window.clearTimeout(clearTimer);
+        clearTimer = null;
+      }
+      element.classList.remove('jump-highlight');
+      if (jumpHighlightCleanupRef.current === cleanup) {
+        jumpHighlightCleanupRef.current = null;
+      }
+    };
+
+    const triggerFlash = () => {
+      if (triggered) return;
+      triggered = true;
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (waitTimer !== null) {
+        window.clearTimeout(waitTimer);
+        waitTimer = null;
+      }
+      element.classList.remove('jump-highlight');
+      void element.offsetWidth;
+      element.classList.add('jump-highlight');
+      clearTimer = window.setTimeout(() => {
+        clearTimer = null;
+        element.classList.remove('jump-highlight');
+        if (jumpHighlightCleanupRef.current === cleanup) {
+          jumpHighlightCleanupRef.current = null;
+        }
+      }, 2200);
+    };
+
+    jumpHighlightCleanupRef.current = cleanup;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      triggerFlash();
+      return;
+    }
+
+    observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        triggerFlash();
+      }
+    }, {
+      root: container,
+      rootMargin: options?.rootMargin ?? '0px',
+      threshold: 0.2,
+    });
+    observer.observe(element);
+
+    // Stop observing if the user interrupts scrolling before the target enters view.
+    waitTimer = window.setTimeout(() => {
+      waitTimer = null;
+      if (!triggered) cleanup();
+    }, 3000);
+  }, []);
+
+  useEffect(() => {
+    if (prTab !== 'files') {
+      jumpHighlightCleanupRef.current?.();
+    }
+  }, [prTab]);
+
+  useEffect(() => () => {
+    jumpHighlightCleanupRef.current?.();
+  }, []);
+
   const scrollToDiffLineInCard = useCallback((fileIndex: number, side: DiagramSide, line: number): boolean => {
     const container = mainPaneRef.current;
     const card = cardNodesRef.current.get(fileIndex);
@@ -814,24 +899,22 @@ export function App() {
       targetEl = card.querySelector<HTMLElement>(`[data-diff-before="${line}"]`);
     }
     if (!targetEl) {
-      // If the exact declaration line is outside diff hunks, snap to the nearest visible line in the card if close,
-      // otherwise scroll to the top of the file card.
+      // If the exact declaration line is outside diff hunks, scroll to the file card and highlight its header.
       const cardRect = card.getBoundingClientRect();
       const containerRect = container.getBoundingClientRect();
       const top = cardRect.top - containerRect.top + container.scrollTop - 12;
       container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      const headerEl = card.querySelector<HTMLElement>('.file-card-header') ?? card;
+      flashWhenVisible(container, headerEl);
       return true;
     }
     const containerRect = container.getBoundingClientRect();
     const elRect = targetEl.getBoundingClientRect();
     const top = elRect.top - containerRect.top + container.scrollTop - Math.max(64, (container.clientHeight - elRect.height) / 3);
     container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-    targetEl.classList.remove('jump-highlight');
-    void targetEl.offsetWidth;
-    targetEl.classList.add('jump-highlight');
-    window.setTimeout(() => targetEl?.classList.remove('jump-highlight'), 1400);
+    flashWhenVisible(container, targetEl, { rootMargin: '-44px 0px -12px 0px' });
     return true;
-  }, []);
+  }, [flashWhenVisible]);
 
   useEffect(() => {
     const pending = pendingDiffLineJumpRef.current;

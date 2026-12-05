@@ -3031,12 +3031,27 @@ dialog::backdrop {
 }
 
 .code-line.jump-highlight {
-  animation: code-line-jump-flash 1.4s ease;
+  position: relative;
+}
+
+.code-line.jump-highlight::after,
+.file-card-header.jump-highlight::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+  opacity: 0;
+  animation: code-line-jump-flash 2.1s ease-out;
 }
 
 @keyframes code-line-jump-flash {
-  0% { background: color-mix(in srgb, var(--accent) 28%, transparent); }
-  100% { background: transparent; }
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  36% { opacity: 0.25; }
+  58% { opacity: 0.9; }
+  100% { opacity: 0; }
 }
 
 @keyframes thread-jump-flash {
