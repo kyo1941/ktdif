@@ -391,6 +391,12 @@ export function parseIdleTimeoutMs(env: Record<string, string | undefined> = pro
   return Math.round(minutes * 60 * 1000);
 }
 
+export function parseParallelWarm(env: Record<string, string | undefined> = process.env): boolean {
+  const raw = env.KTDIF_LSP_PARALLEL?.trim().toLowerCase();
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false;
+  return true;
+}
+
 export class KotlinDefinitions implements DefinitionPort {
   private entries = new Map<string, Entry>();
   private shutdown = new AbortController();
@@ -398,12 +404,17 @@ export class KotlinDefinitions implements DefinitionPort {
   private preparation = Promise.resolve();
   private startSession: SessionFactory;
   private idleTimeoutMs: number;
+  private parallelWarm: boolean;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivityAt = Date.now();
 
-  constructor(startSession: SessionFactory = createSession, options: { idleTimeoutMs?: number } = {}) {
+  constructor(
+    startSession: SessionFactory = createSession,
+    options: { idleTimeoutMs?: number; parallel?: boolean } = {},
+  ) {
     this.startSession = startSession;
     this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs();
+    this.parallelWarm = options.parallel ?? parseParallelWarm();
   }
 
   touch() {
@@ -464,8 +475,8 @@ export class KotlinDefinitions implements DefinitionPort {
 
   private prepare(entry: Entry): Promise<Session> {
     const combinedSignal = AbortSignal.any([this.shutdown.signal, entry.controller.signal]);
-    // Reuse both diff sides while avoiding two simultaneous cold Gradle imports.
-    const result = this.preparation.then(async () => {
+    const gate = this.parallelWarm ? Promise.resolve() : this.preparation;
+    const result = gate.then(async () => {
       if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
       if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
       entry.status = 'preparing';
@@ -504,7 +515,9 @@ export class KotlinDefinitions implements DefinitionPort {
     });
     // Prevent unhandled rejections for background warm entries.
     result.catch(() => {});
-    this.preparation = result.then(() => undefined, () => undefined);
+    if (!this.parallelWarm) {
+      this.preparation = result.then(() => undefined, () => undefined);
+    }
     return result;
   }
 
