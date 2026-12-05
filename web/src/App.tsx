@@ -1145,10 +1145,25 @@ export function App() {
       expectedScopeKey: origin.scopeKey,
     };
 
+    const targetBase = origin.baseRef || baseRef;
+    const targetHead = origin.headRef || headRef;
+    const matchesCurrentComparison = Boolean(
+      comparison &&
+      (!origin.baseRef || comparison.base.ref === origin.baseRef) &&
+      (!origin.headRef || comparison.head.ref === origin.headRef),
+    );
+
     if (origin.commitFrom && origin.commitTo && origin.commitFrom !== origin.commitTo) {
-      if (origin.mode === 'pr' && comparison) {
+      if (matchesCurrentComparison) {
         if (mode !== 'pr') setMode('pr');
         void openPrCommitRange(origin.commitFrom, origin.commitTo);
+      } else if (targetBase && targetHead) {
+        if (mode !== 'pr') setMode('pr');
+        void loadComparison(repo, targetBase, targetHead, {
+          prTab: 'files',
+          prCommitFrom: origin.commitFrom,
+          prCommitRev: origin.commitTo,
+        });
       } else {
         if (mode !== 'commit') setMode('commit');
         setPrTab('files');
@@ -1158,9 +1173,15 @@ export function App() {
     }
 
     if (origin.commitRev) {
-      if (origin.mode === 'pr' && comparison) {
+      if (matchesCurrentComparison) {
         if (mode !== 'pr') setMode('pr');
         void openPrCommit(origin.commitRev);
+      } else if (targetBase && targetHead) {
+        if (mode !== 'pr') setMode('pr');
+        void loadComparison(repo, targetBase, targetHead, {
+          prTab: 'files',
+          prCommitRev: origin.commitRev,
+        });
       } else {
         if (mode !== 'commit') setMode('commit');
         setPrTab('files');
@@ -1182,9 +1203,11 @@ export function App() {
     }
   }, [
     activeSet.files,
+    baseRef,
     comparison,
     currentDiffView,
     ensureDiff,
+    headRef,
     historyRef,
     loadComparison,
     mode,

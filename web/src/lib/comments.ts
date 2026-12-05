@@ -111,14 +111,14 @@ function inferOriginFromLegacyScope(scopeKey: string): ReviewThreadOrigin {
   const label = inferOriginLabel(scopeKey);
   if (scopeKey.startsWith('commit:')) {
     const commitRev = scopeKey.slice('commit:'.length);
-    return { scopeKey, label, mode: 'commit', commitRev, rightRevision: commitRev };
+    return { scopeKey, label, mode: 'pr', commitRev, rightRevision: commitRev };
   }
   if (scopeKey.startsWith('range:')) {
     const [commitFrom, commitTo] = scopeKey.slice('range:'.length).split('..');
     return {
       scopeKey,
       label,
-      mode: 'commit',
+      mode: 'pr',
       ...(commitFrom ? { commitFrom } : {}),
       ...(commitTo ? { commitTo, rightRevision: commitTo } : {}),
     };
