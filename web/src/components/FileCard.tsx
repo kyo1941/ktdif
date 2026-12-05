@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff } from '../api';
+import { isThreadCodeOutdated } from '../lib/comments';
 import type { CommentSide, QuoteLineKind, ReviewThread } from '../lib/comments';
 import { inlineDiffRanges, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
@@ -124,6 +125,7 @@ function ThreadSlot({
           key={thread.id}
           thread={thread}
           fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+          outdated={isThreadCodeOutdated(thread, lineLookup)}
           actions={commentActions}
         />
       ))}
@@ -185,6 +187,7 @@ function SplitThreadRow({
             key={thread.id}
             thread={thread}
             fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+            outdated={isThreadCodeOutdated(thread, lineLookup)}
             actions={commentActions}
           />
         ))}
@@ -218,6 +221,7 @@ function SplitThreadRow({
             key={thread.id}
             thread={thread}
             fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+            outdated={isThreadCodeOutdated(thread, lineLookup)}
             actions={commentActions}
           />
         ))}
@@ -737,12 +741,13 @@ export const FileCard = memo(function FileCard({
           )}
           {unanchoredThreads.length > 0 && (
             <div className="unanchored-threads">
-              <div className="unanchored-title">現在の差分範囲外のコメント</div>
+              <div className="unanchored-title">現在の差分範囲外のコメント (Outdated)</div>
               {unanchoredThreads.map(thread => (
                 <InlineThreadCard
                   key={thread.id}
                   thread={thread}
                   fallbackCodeLineKinds={resolveThreadLineKinds(thread, lineLookup)}
+                  outdated
                   actions={commentActions}
                 />
               ))}

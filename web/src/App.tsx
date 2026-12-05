@@ -43,12 +43,14 @@ import {
   deleteThread,
   editMessageInThread,
   formatReviewForAI,
-  loadReviewThreads,
-  saveReviewThreads,
+  isThreadOutdatedInView,
+  isThreadVisibleInView,
+  loadRepoReviewThreads,
+  saveRepoReviewThreads,
   setThreadStatus,
   submitPendingComments,
 } from './lib/comments';
-import type { ReviewDecision, ReviewThread } from './lib/comments';
+import type { DiffViewContext, ReviewDecision, ReviewThread, ReviewThreadOrigin } from './lib/comments';
 import type { CommentActions } from './components/InlineCommentThread';
 import { computeNewRevisions, firstPreferredReferenceIndex, kotlinPath, shortSha } from './lib/diff';
 import {
@@ -156,7 +158,7 @@ export function App() {
   const commitAnchorRef = useRef<string | null>(null);
   const inspectorTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const pendingThreadJumpRef = useRef<{ fileIndex: number; threadId: string } | null>(null);
+  const pendingThreadJumpRef = useRef<{ filePath: string; threadId: string; expectedScopeKey?: string } | null>(null);
   const pendingDiffLineJumpRef = useRef<{ fileIndex: number; side: DiagramSide; line: number } | null>(null);
   const jumpHighlightCleanupRef = useRef<(() => void) | null>(null);
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -174,20 +176,41 @@ export function App() {
   const activeSet = useMemo(() => {
     if (mode === 'pr') {
       if (prCommitRange) {
+        const viewedScopeKey = rangeCommentScopeKey(prCommitRange);
         return {
           scopeKey: `range:${prCommitRange.parent ?? 'root'}..${prCommitRange.to.revision}`,
-          commentScopeKey: rangeCommentScopeKey(prCommitRange),
+          viewedScopeKey,
           scopeLabel: rangeScopeLabel(prCommitRange),
+          threadOrigin: {
+            scopeKey: viewedScopeKey,
+            label: `${shortSha(prCommitRange.from.revision)}…${shortSha(prCommitRange.to.revision)}`,
+            leftRevision: prCommitRange.parent,
+            rightRevision: prCommitRange.to.revision,
+            mode: 'pr' as const,
+            commitFrom: prCommitRange.from.revision,
+            commitTo: prCommitRange.to.revision,
+            ...(comparison ? { baseRef: comparison.base.ref, headRef: comparison.head.ref } : {}),
+          } satisfies ReviewThreadOrigin,
           leftRevision: prCommitRange.parent,
           rightRevision: prCommitRange.to.revision,
           files: prCommitRange.files,
         };
       }
       if (prCommit) {
+        const viewedScopeKey = `commit:${prCommit.revision}`;
         return {
-          scopeKey: `commit:${prCommit.revision}`,
-          commentScopeKey: `commit:${prCommit.revision}`,
+          scopeKey: viewedScopeKey,
+          viewedScopeKey,
           scopeLabel: `${shortSha(prCommit.revision)} ${prCommit.subject}`,
+          threadOrigin: {
+            scopeKey: viewedScopeKey,
+            label: shortSha(prCommit.revision),
+            leftRevision: prCommit.parent,
+            rightRevision: prCommit.revision,
+            mode: 'pr' as const,
+            commitRev: prCommit.revision,
+            ...(comparison ? { baseRef: comparison.base.ref, headRef: comparison.head.ref } : {}),
+          } satisfies ReviewThreadOrigin,
           leftRevision: prCommit.parent,
           rightRevision: prCommit.revision,
           files: prCommit.files,
@@ -196,10 +219,20 @@ export function App() {
       if (comparison) {
         const baseName = refs.find(r => r.id === comparison.base.ref)?.name ?? comparison.base.ref;
         const headName = refs.find(r => r.id === comparison.head.ref)?.name ?? comparison.head.ref;
+        const viewedScopeKey = `pr:${comparison.base.ref}..${comparison.head.ref}`;
         return {
           scopeKey: `pr:${comparison.mergeBase}..${comparison.head.revision}`,
-          commentScopeKey: `pr:${comparison.base.ref}..${comparison.head.ref}`,
+          viewedScopeKey,
           scopeLabel: `\`${baseName} ← ${headName}\` (\`${shortSha(comparison.mergeBase)}…${shortSha(comparison.head.revision)}\`)`,
+          threadOrigin: {
+            scopeKey: viewedScopeKey,
+            label: `${baseName} ← ${headName}`,
+            leftRevision: comparison.mergeBase,
+            rightRevision: comparison.head.revision,
+            mode: 'pr' as const,
+            baseRef: comparison.base.ref,
+            headRef: comparison.head.ref,
+          } satisfies ReviewThreadOrigin,
           leftRevision: comparison.mergeBase,
           rightRevision: comparison.head.revision,
           files: comparison.files,
@@ -207,28 +240,48 @@ export function App() {
       }
       return {
         scopeKey: '',
-        commentScopeKey: '',
+        viewedScopeKey: '',
         scopeLabel: '',
+        threadOrigin: undefined as ReviewThreadOrigin | undefined,
         leftRevision: null as string | null,
         rightRevision: null as string | null,
         files: [] as Change[],
       };
     }
     if (commitRange) {
+      const viewedScopeKey = rangeCommentScopeKey(commitRange);
       return {
         scopeKey: `range:${commitRange.parent ?? 'root'}..${commitRange.to.revision}`,
-        commentScopeKey: rangeCommentScopeKey(commitRange),
+        viewedScopeKey,
         scopeLabel: rangeScopeLabel(commitRange),
+        threadOrigin: {
+          scopeKey: viewedScopeKey,
+          label: `${shortSha(commitRange.from.revision)}…${shortSha(commitRange.to.revision)}`,
+          leftRevision: commitRange.parent,
+          rightRevision: commitRange.to.revision,
+          mode: 'commit' as const,
+          commitFrom: commitRange.from.revision,
+          commitTo: commitRange.to.revision,
+        } satisfies ReviewThreadOrigin,
         leftRevision: commitRange.parent,
         rightRevision: commitRange.to.revision,
         files: commitRange.files,
       };
     }
     if (commit) {
+      const viewedScopeKey = `commit:${commit.revision}`;
       return {
-        scopeKey: `commit:${commit.revision}`,
-        commentScopeKey: `commit:${commit.revision}`,
+        scopeKey: viewedScopeKey,
+        viewedScopeKey,
         scopeLabel: `${shortSha(commit.revision)} ${commit.subject}`,
+        threadOrigin: {
+          scopeKey: viewedScopeKey,
+          label: shortSha(commit.revision),
+          leftRevision: commit.parent,
+          rightRevision: commit.revision,
+          mode: 'commit' as const,
+          commitRev: commit.revision,
+        } satisfies ReviewThreadOrigin,
         leftRevision: commit.parent,
         rightRevision: commit.revision,
         files: commit.files,
@@ -236,8 +289,9 @@ export function App() {
     }
     return {
       scopeKey: '',
-      commentScopeKey: '',
+      viewedScopeKey: '',
       scopeLabel: '',
+      threadOrigin: undefined as ReviewThreadOrigin | undefined,
       leftRevision: null as string | null,
       rightRevision: null as string | null,
       files: [] as Change[],
@@ -245,41 +299,78 @@ export function App() {
   }, [commit, commitRange, comparison, mode, prCommit, prCommitRange, refs]);
 
   useEffect(() => {
-    if (!repo || !activeSet.commentScopeKey) {
+    if (!repo) {
       setThreads([]);
       return;
     }
-    setThreads(loadReviewThreads(repo.root, activeSet.commentScopeKey));
-  }, [activeSet.commentScopeKey, repo]);
+    setThreads(loadRepoReviewThreads(repo.root));
+  }, [repo]);
 
   const updateThreads = useCallback((updater: (prev: ReviewThread[]) => ReviewThread[]) => {
     setThreads(prev => {
       const next = updater(prev);
-      if (repo && activeSet.commentScopeKey) {
-        saveReviewThreads(repo.root, activeSet.commentScopeKey, next);
+      if (repo) {
+        saveRepoReviewThreads(repo.root, next);
       }
       return next;
     });
-  }, [activeSet.commentScopeKey, repo]);
+  }, [repo]);
 
   const commentActions = useMemo<CommentActions>(() => ({
-    onAddComment: input => updateThreads(prev => addThreadComment(prev, input)),
+    onAddComment: input => updateThreads(prev => addThreadComment(prev, {
+      ...input,
+      origin: activeSet.threadOrigin,
+    })),
     onReplyThread: (threadId, body) => updateThreads(prev => appendReplyToThread(prev, threadId, body)),
     onEditMessage: (threadId, messageId, body) => updateThreads(prev => editMessageInThread(prev, threadId, messageId, body)),
     onToggleThreadStatus: (threadId, status) => updateThreads(prev => setThreadStatus(prev, threadId, status)),
     onDeleteThread: threadId => updateThreads(prev => deleteThread(prev, threadId)),
     onDeleteMessage: (threadId, messageId) => updateThreads(prev => deleteMessageFromThread(prev, threadId, messageId)),
-  }), [updateThreads]);
+  }), [activeSet.threadOrigin, updateThreads]);
 
-  const { threadsByFile, openCommentCounts, openCommentCount, pendingCommentCount } = useMemo(() => {
+  const currentDiffView = useMemo<DiffViewContext>(() => ({
+    scopeKey: activeSet.viewedScopeKey,
+    leftRevision: activeSet.leftRevision,
+    rightRevision: activeSet.rightRevision,
+  }), [activeSet.leftRevision, activeSet.rightRevision, activeSet.viewedScopeKey]);
+
+  const lineLookupsByPath = useMemo(() => {
+    const map = new Map<string, Map<string, { text: string }>>();
+    activeSet.files.forEach((file, index) => {
+      const entry = diffCache[index];
+      if (entry?.status !== 'loaded' || !entry.data) return;
+      const filePath = file.after ?? file.before ?? '';
+      if (!filePath) return;
+      const lookup = new Map<string, { text: string }>();
+      for (const hunk of entry.data.hunks) {
+        for (const row of hunk.rows) {
+          if (row.left) lookup.set(`before:${row.left.number}`, { text: row.left.text });
+          if (row.right) lookup.set(`after:${row.right.number}`, { text: row.right.text });
+        }
+      }
+      map.set(filePath, lookup);
+    });
+    return map;
+  }, [activeSet.files, diffCache]);
+
+  const { threadsByFile, openCommentCounts, openCommentCount, pendingCommentCount, outdatedThreadIds } = useMemo(() => {
     const byFile: Record<string, ReviewThread[]> = {};
     const counts: Record<string, number> = {};
+    const outdated = new Set<string>();
     let open = 0;
     for (const thread of threads) {
-      (byFile[thread.path] ??= []).push(thread);
       if (thread.status === 'open') {
         open++;
-        counts[thread.path] = (counts[thread.path] ?? 0) + 1;
+      }
+      const lookup = lineLookupsByPath.get(thread.path) ?? null;
+      if (isThreadOutdatedInView(thread, currentDiffView, lookup)) {
+        outdated.add(thread.id);
+      }
+      if (isThreadVisibleInView(thread, currentDiffView)) {
+        (byFile[thread.path] ??= []).push(thread);
+        if (thread.status === 'open') {
+          counts[thread.path] = (counts[thread.path] ?? 0) + 1;
+        }
       }
     }
     return {
@@ -287,8 +378,9 @@ export function App() {
       openCommentCounts: counts,
       openCommentCount: open,
       pendingCommentCount: countPendingMessages(threads),
+      outdatedThreadIds: outdated,
     };
-  }, [threads]);
+  }, [currentDiffView, lineLookupsByPath, threads]);
 
   const analysis = useAnalysis(repo?.id ?? null, activeSet.leftRevision, activeSet.rightRevision, activeSet.files);
   const watcher = useRepoWatcher(repo?.id ?? null);
@@ -975,35 +1067,29 @@ export function App() {
 
   useEffect(() => {
     const pending = pendingThreadJumpRef.current;
-    if (!pending) return;
-    if (diffCache[pending.fileIndex]?.status !== 'loaded') return;
-    pendingThreadJumpRef.current = null;
-    window.requestAnimationFrame(() => {
-      scrollToThreadElement(pending.threadId);
-    });
-  }, [diffCache, scrollToThreadElement]);
-
-  const jumpToThread = useCallback((thread: ReviewThread) => {
-    if (mode === 'pr' && prTab !== 'files') {
-      if (prTab === 'commits') setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
-      setPrTab('files');
+    if (!pending || prTab !== 'files') return;
+    if (pending.expectedScopeKey && activeSet.viewedScopeKey !== pending.expectedScopeKey) return;
+    const idx = activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === pending.filePath);
+    if (idx < 0) {
+      if (!pending.expectedScopeKey || activeSet.viewedScopeKey === pending.expectedScopeKey) {
+        pendingThreadJumpRef.current = null;
+      }
+      return;
     }
-    const idx = activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === thread.path);
-    if (idx < 0) return;
     setCollapsedFiles(prev => {
       if (!prev.has(idx)) return prev;
       const next = new Set(prev);
       next.delete(idx);
       return next;
     });
-    ensureDiff(idx);
     setActiveFileIndex(idx);
-    pendingThreadJumpRef.current = { fileIndex: idx, threadId: thread.id };
+    if (diffCache[idx]?.status !== 'loaded') {
+      ensureDiff(idx);
+      return;
+    }
+    pendingThreadJumpRef.current = null;
     window.requestAnimationFrame(() => {
-      if (scrollToThreadElement(thread.id)) {
-        pendingThreadJumpRef.current = null;
-        return;
-      }
+      if (scrollToThreadElement(pending.threadId)) return;
       const container = mainPaneRef.current;
       const card = cardNodesRef.current.get(idx);
       if (!container || !card) return;
@@ -1012,7 +1098,105 @@ export function App() {
       const top = cardRect.top - containerRect.top + container.scrollTop - 12;
       container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
     });
-  }, [activeSet.files, ensureDiff, mode, prTab, scrollToThreadElement]);
+  }, [activeSet.files, activeSet.viewedScopeKey, diffCache, ensureDiff, prTab, scrollToThreadElement]);
+
+  const jumpToThread = useCallback((thread: ReviewThread) => {
+    const visibleHere = isThreadVisibleInView(thread, currentDiffView);
+    const localIdx = visibleHere
+      ? activeSet.files.findIndex(f => (f.after ?? f.before ?? '') === thread.path)
+      : -1;
+
+    if (localIdx >= 0) {
+      if (prTab !== 'files') {
+        if (prTab === 'commits') setNewPrCommitRevisions(prev => (prev.size ? new Set() : prev));
+        setPrTab('files');
+      }
+      setCollapsedFiles(prev => {
+        if (!prev.has(localIdx)) return prev;
+        const next = new Set(prev);
+        next.delete(localIdx);
+        return next;
+      });
+      ensureDiff(localIdx);
+      setActiveFileIndex(localIdx);
+      pendingThreadJumpRef.current = { filePath: thread.path, threadId: thread.id };
+      window.requestAnimationFrame(() => {
+        if (scrollToThreadElement(thread.id)) {
+          pendingThreadJumpRef.current = null;
+          return;
+        }
+        const container = mainPaneRef.current;
+        const card = cardNodesRef.current.get(localIdx);
+        if (!container || !card) return;
+        const containerRect = container.getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        const top = cardRect.top - containerRect.top + container.scrollTop - 12;
+        container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      });
+      return;
+    }
+
+    const origin = thread.origin;
+    if (!repo || !origin) return;
+
+    pendingThreadJumpRef.current = {
+      filePath: thread.path,
+      threadId: thread.id,
+      expectedScopeKey: origin.scopeKey,
+    };
+
+    if (origin.commitFrom && origin.commitTo && origin.commitFrom !== origin.commitTo) {
+      if (origin.mode === 'pr' && comparison) {
+        if (mode !== 'pr') setMode('pr');
+        void openPrCommitRange(origin.commitFrom, origin.commitTo);
+      } else {
+        if (mode !== 'commit') setMode('commit');
+        setPrTab('files');
+        void selectStandaloneCommitRange(repo, origin.commitFrom, origin.commitTo, historyRef);
+      }
+      return;
+    }
+
+    if (origin.commitRev) {
+      if (origin.mode === 'pr' && comparison) {
+        if (mode !== 'pr') setMode('pr');
+        void openPrCommit(origin.commitRev);
+      } else {
+        if (mode !== 'commit') setMode('commit');
+        setPrTab('files');
+        void selectStandaloneCommit(repo, origin.commitRev, historyRef);
+      }
+      return;
+    }
+
+    if (origin.mode === 'pr' && origin.baseRef && origin.headRef) {
+      if (mode !== 'pr') setMode('pr');
+      if (comparison && comparison.base.ref === origin.baseRef && comparison.head.ref === origin.headRef) {
+        setPrCommit(null);
+        setPrCommitRange(null);
+        setPrTab('files');
+        resetScope(repo.root, `pr:${comparison.base.ref}..${comparison.head.ref}`, comparison.files);
+      } else {
+        void loadComparison(repo, origin.baseRef, origin.headRef, { prTab: 'files' });
+      }
+    }
+  }, [
+    activeSet.files,
+    comparison,
+    currentDiffView,
+    ensureDiff,
+    historyRef,
+    loadComparison,
+    mode,
+    openPrCommit,
+    openPrCommitRange,
+    prTab,
+    repo,
+    resetScope,
+    scrollToThreadElement,
+    selectStandaloneCommit,
+    selectStandaloneCommitRange,
+  ]);
 
   const handleToggleCollapse = useCallback((index: number) => {
     setCollapsedFiles(prev => {
@@ -1032,7 +1216,7 @@ export function App() {
       const next = new Set(prev);
       if (checked) next.add(filePath);
       else next.delete(filePath);
-      if (repo) saveViewedFiles(repo.root, activeSet.commentScopeKey, next, activeSet.files);
+      if (repo) saveViewedFiles(repo.root, activeSet.viewedScopeKey, next, activeSet.files);
       return next;
     });
     setCollapsedFiles(prev => {
@@ -1044,7 +1228,7 @@ export function App() {
       }
       return next;
     });
-  }, [activeSet.commentScopeKey, activeSet.files, ensureDiff, repo]);
+  }, [activeSet.viewedScopeKey, activeSet.files, ensureDiff, repo]);
 
   const allCollapsed = activeSet.files.length > 0 && collapsedFiles.size >= activeSet.files.length;
 
@@ -1092,6 +1276,7 @@ export function App() {
       decision,
       summary,
       scopeLabel: activeSet.scopeLabel,
+      outdatedThreadIds,
     });
     if (submittedCount > 0) {
       updateThreads(prev => submitPendingComments(prev));
@@ -1106,7 +1291,7 @@ export function App() {
       showStatus('レビューを確定しましたが、クリップボードへのコピーに失敗しました。', true);
       return true;
     }
-  }, [activeSet.scopeLabel, showStatus, threads, updateThreads]);
+  }, [activeSet.scopeLabel, outdatedThreadIds, showStatus, threads, updateThreads]);
 
   const handleCloseAllComments = useCallback(() => {
     if (openCommentCount === 0) return;
@@ -1116,7 +1301,7 @@ export function App() {
 
   const handleDeleteAllComments = useCallback(() => {
     if (!threads.length) return;
-    if (!window.confirm(`このレビューのコメント ${threads.length} 件をすべて削除しますか？`)) return;
+    if (!window.confirm(`このリポジトリのコメント ${threads.length} 件をすべて削除しますか？`)) return;
     updateThreads(() => []);
     showStatus('コメントをすべて削除しました。');
   }, [showStatus, threads.length, updateThreads]);
@@ -1950,6 +2135,8 @@ export function App() {
           openCommentCount={openCommentCount}
           pendingCommentCount={pendingCommentCount}
           threads={threads}
+          currentScopeKey={activeSet.viewedScopeKey}
+          outdatedThreadIds={outdatedThreadIds}
           onToggleSidebar={handleToggleSidebar}
           onToggleInspector={handleToggleInspector}
           onRefreshRepo={() => void handleRefreshRepo()}

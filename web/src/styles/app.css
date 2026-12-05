@@ -2907,7 +2907,8 @@ dialog::backdrop {
 .review-pending-item-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -2924,6 +2925,26 @@ dialog::backdrop {
   font: 11px var(--mono);
   color: var(--accent);
   flex: none;
+}
+
+.review-origin-badge {
+  font: 10px/1.3 var(--mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+
+.review-origin-badge.other-scope {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--accent-subtle);
 }
 
 .review-pending-item-head .side-badge {
@@ -3179,6 +3200,17 @@ dialog::backdrop {
   color: var(--text-muted);
   background: var(--surface-raised);
   border: 1px solid var(--border);
+}
+
+.outdated-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--mod-text);
+  background: color-mix(in srgb, var(--mod-bg) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mod-text) 45%, transparent);
+  flex: none;
 }
 
 .comment-textarea {

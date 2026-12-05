@@ -9,7 +9,12 @@ import {
   deleteThread,
   editMessageInThread,
   formatReviewForAI,
+  isThreadCodeOutdated,
+  isThreadOutdatedInView,
+  isThreadVisibleInView,
+  loadRepoReviewThreads,
   loadReviewThreads,
+  saveRepoReviewThreads,
   saveReviewThreads,
   setThreadStatus,
   submitPendingComments,
@@ -141,4 +146,108 @@ test('close, reopen, closeAll, delete, storage roundtrip, and AI Markdown export
   assert.ok(threads.every(t => t.status === 'closed'));
   threads = deleteThread(threads, threads[0].id);
   assert.equal(threads.length, 1);
+});
+
+test('repo-wide comments unify multiple commits, migrate legacy keys, and detect outdated lines', () => {
+  const originA = {
+    scopeKey: 'commit:aaaaaaa1111111',
+    label: 'aaaaaaa',
+    leftRevision: '0000000',
+    rightRevision: 'aaaaaaa1111111',
+    mode: 'commit' as const,
+    commitRev: 'aaaaaaa1111111',
+  };
+  const originB = {
+    scopeKey: 'commit:bbbbbbb2222222',
+    label: 'bbbbbbb',
+    leftRevision: 'aaaaaaa1111111',
+    rightRevision: 'bbbbbbb2222222',
+    mode: 'commit' as const,
+    commitRev: 'bbbbbbb2222222',
+  };
+
+  let threads = addThreadComment([], {
+    path: 'src/App.kt',
+    side: 'after',
+    startLine: 10,
+    endLine: 10,
+    codeLines: ['val x = 1'],
+    origin: originA,
+    body: 'Commit A への指摘',
+  });
+  // Same file+line on a different commit creates a separate thread instead of merging
+  threads = addThreadComment(threads, {
+    path: 'src/App.kt',
+    side: 'after',
+    startLine: 10,
+    endLine: 10,
+    codeLines: ['val x = 2'],
+    origin: originB,
+    body: 'Commit B への指摘',
+  });
+  assert.equal(threads.length, 2);
+  assert.equal(countPendingMessages(threads), 2);
+
+  // Visibility: Commit A thread is visible on Commit A, hidden on Commit B,
+  // while Commit B thread is also visible on PR diff whose HEAD matches Commit B.
+  const viewA = { scopeKey: originA.scopeKey, leftRevision: '0000000', rightRevision: 'aaaaaaa1111111' };
+  const viewB = { scopeKey: originB.scopeKey, leftRevision: 'aaaaaaa1111111', rightRevision: 'bbbbbbb2222222' };
+  const viewPr = { scopeKey: 'pr:main..feat', leftRevision: '0000000', rightRevision: 'bbbbbbb2222222' };
+
+  assert.equal(isThreadVisibleInView(threads[0], viewA), true);
+  assert.equal(isThreadVisibleInView(threads[0], viewB), false);
+  assert.equal(isThreadVisibleInView(threads[0], viewPr), false);
+  assert.equal(isThreadVisibleInView(threads[1], viewPr), true);
+
+  // Outdated detection when code at line 10 changed from 'val x = 1' to 'val x = 2'
+  const lookupB = new Map([['after:10', { text: 'val x = 2' }]]);
+  assert.equal(isThreadCodeOutdated(threads[0], lookupB), true);
+  assert.equal(isThreadCodeOutdated(threads[1], lookupB), false);
+  assert.equal(isThreadOutdatedInView(threads[0], viewPr, lookupB), true);
+  assert.equal(isThreadOutdatedInView(threads[1], viewPr, lookupB), false);
+  // In Commit B view, exact line 10 changed text -> Commit A thread is outdated
+  assert.equal(isThreadOutdatedInView(threads[0], viewB, lookupB), true);
+  // In Commit B view where line 10 is NOT in Commit B's hunk -> NOT falsely marked outdated
+  const lookupOtherLine = new Map([['after:50', { text: 'val y = 9' }]]);
+  assert.equal(isThreadOutdatedInView(threads[0], viewB, lookupOtherLine), false);
+
+  // Multi-commit Markdown export combines both commits and tags outdated thread
+  const md = formatReviewForAI(threads, {
+    decision: 'request_changes',
+    outdatedThreadIds: new Set([threads[0].id]),
+  });
+  assert.match(md, /対象: 複数コミット \(`aaaaaaa`, `bbbbbbb`\)/);
+  assert.match(md, /### `src\/App\.kt` L10 \(変更後 · `aaaaaaa` · Outdated\)/);
+  assert.match(md, /### `src\/App\.kt` L10 \(変更後 · `bbbbbbb`\)/);
+  assert.match(md, /- Commit A への指摘/);
+  assert.match(md, /- Commit B への指摘/);
+
+  // Legacy per-scope storage migrates into unified repo storage
+  const map = new Map<string, string>();
+  const storage = {
+    get length() { return map.size; },
+    key: (i: number) => [...map.keys()][i] ?? null,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => { map.set(k, v); },
+    removeItem: (k: string) => { map.delete(k); },
+  };
+  saveReviewThreads('/repo', 'commit:1111111abcdef', [
+    { ...threads[0], id: 'legacy-1', origin: undefined },
+  ], storage);
+  saveReviewThreads('/repo', 'pr:main..feat', [
+    { ...threads[1], id: 'legacy-2', origin: undefined },
+  ], storage);
+
+  const migrated = loadRepoReviewThreads('/repo', storage);
+  assert.equal(migrated.length, 2);
+  const m1 = migrated.find(t => t.id === 'legacy-1');
+  const m2 = migrated.find(t => t.id === 'legacy-2');
+  assert.equal(m1?.origin?.label, '1111111');
+  assert.equal(m1?.origin?.commitRev, '1111111abcdef');
+  assert.equal(m2?.origin?.label, 'main ← feat');
+  assert.equal(m2?.origin?.mode, 'pr');
+  // Legacy keys removed and unified repo bucket saved
+  assert.equal(map.size, 1);
+  saveRepoReviewThreads('/repo', migrated, storage);
+  assert.equal(loadRepoReviewThreads('/repo', storage).length, 2);
 });

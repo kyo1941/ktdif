@@ -147,6 +147,7 @@ export function InlineCommentComposer({
 interface InlineThreadCardProps {
   thread: ReviewThread;
   fallbackCodeLineKinds?: QuoteLineKind[];
+  outdated?: boolean;
   actions: CommentActions;
 }
 
@@ -156,7 +157,7 @@ function formatTime(iso: string): string {
   return date.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function InlineThreadCard({ thread, fallbackCodeLineKinds, actions }: InlineThreadCardProps) {
+export function InlineThreadCard({ thread, fallbackCodeLineKinds, outdated = false, actions }: InlineThreadCardProps) {
   const [replying, setReplying] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -188,6 +189,9 @@ export function InlineThreadCard({ thread, fallbackCodeLineKinds, actions }: Inl
       <div className="comment-thread closed-bar" data-thread-id={thread.id}>
         <div className="closed-bar-left">
           <span className="closed-pill">Closed</span>
+          {outdated && (
+            <span className="outdated-pill" title="コメント作成時から対象コードが変更されています">Outdated</span>
+          )}
           <span className={`side-badge ${thread.side}`}>{thread.side === 'before' ? '変更前' : '変更後'}</span>
           <code className="comment-line-tag">{rangeLabel}</code>
           <span className="closed-preview">{firstLine}</span>
@@ -230,6 +234,9 @@ export function InlineThreadCard({ thread, fallbackCodeLineKinds, actions }: Inl
           <span className={`side-badge ${thread.side}`}>{thread.side === 'before' ? '変更前' : '変更後'}</span>
           <code className="comment-line-tag">{rangeLabel}</code>
           {hasPending && thread.status === 'open' && <span className="pending-pill">Pending</span>}
+          {outdated && (
+            <span className="outdated-pill" title="コメント作成時から対象コードが変更されています">Outdated</span>
+          )}
           {thread.status === 'closed' && <span className="closed-pill">Closed</span>}
         </div>
         <div className="comment-thread-actions">

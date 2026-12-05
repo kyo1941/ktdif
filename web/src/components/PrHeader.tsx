@@ -29,6 +29,8 @@ interface PrHeaderProps {
   openCommentCount: number;
   pendingCommentCount: number;
   threads: ReviewThread[];
+  currentScopeKey: string;
+  outdatedThreadIds: ReadonlySet<string>;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onRefreshRepo: () => void;
@@ -95,6 +97,8 @@ export function PrHeader({
   openCommentCount,
   pendingCommentCount,
   threads,
+  currentScopeKey,
+  outdatedThreadIds,
   onToggleSidebar,
   onToggleInspector,
   onRefreshRepo,
@@ -363,98 +367,101 @@ export function PrHeader({
         </div>
 
         <div className="pr-sub-right">
-          {showDiffControls && (
-            <div className="diff-controls">
-            <div className="comment-bulk-bar" role="group" aria-label="レビューコメント操作">
-              <div ref={popoverRef} className="review-submit-wrap">
-                <button
-                  type="button"
-                  className={`review-submit-trigger${pendingCommentCount > 0 ? ' primary' : ' ghost-btn'}`}
-                  aria-expanded={reviewMenuOpen}
-                  onClick={() => {
-                    setOpenMenuOpen(false);
-                    setReviewMenuOpen(prev => !prev);
-                  }}
-                >
-                  <CommentIcon />
-                  <span>{pendingCommentCount > 0 ? 'Finish review' : 'Review'}</span>
-                  {pendingCommentCount > 0 && (
-                    <span className="review-count-badge pending">
-                      {pendingCommentCount}
+          <div className="comment-bulk-bar" role="group" aria-label="レビューコメント操作">
+            <div ref={popoverRef} className="review-submit-wrap">
+              <button
+                type="button"
+                className={`review-submit-trigger${pendingCommentCount > 0 ? ' primary' : ' ghost-btn'}`}
+                aria-expanded={reviewMenuOpen}
+                onClick={() => {
+                  setOpenMenuOpen(false);
+                  setReviewMenuOpen(prev => !prev);
+                }}
+              >
+                <CommentIcon />
+                <span>{pendingCommentCount > 0 ? 'Finish review' : 'Review'}</span>
+                {pendingCommentCount > 0 && (
+                  <span className="review-count-badge pending">
+                    {pendingCommentCount}
+                  </span>
+                )}
+                <CaretDownIcon />
+              </button>
+
+              {reviewMenuOpen && (
+                <div className="review-popover" role="dialog" aria-label="レビューを提出">
+                  <div className="review-popover-title">
+                    <span>Finish your review</span>
+                    <span className="review-popover-counts">
+                      Pending {pendingCommentCount}件
                     </span>
-                  )}
-                  <CaretDownIcon />
-                </button>
-
-                {reviewMenuOpen && (
-                  <div className="review-popover" role="dialog" aria-label="レビューを提出">
-                    <div className="review-popover-title">
-                      <span>Finish your review</span>
-                      <span className="review-popover-counts">
-                        Pending {pendingCommentCount}件
+                  </div>
+                  <textarea
+                    className="comment-textarea"
+                    rows={3}
+                    autoFocus
+                    placeholder="Submit コメント（空欄でも OK）"
+                    value={summary}
+                    onChange={e => setSummary(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        void handleSubmit();
+                      }
+                    }}
+                  />
+                  <div className="review-decision-list" role="radiogroup" aria-label="レビュー種別">
+                    <label className={`review-decision-item${decision === 'comment' ? ' selected' : ''}`}>
+                      <input
+                        type="radio"
+                        name="review-decision"
+                        checked={decision === 'comment'}
+                        onChange={() => setDecision('comment')}
+                      />
+                      <span>
+                        <strong>Comment</strong>
+                        <small>一般的なフィードバック・確認事項として渡す</small>
                       </span>
-                    </div>
-                    <textarea
-                      className="comment-textarea"
-                      rows={3}
-                      autoFocus
-                      placeholder="Submit コメント（空欄でも OK）"
-                      value={summary}
-                      onChange={e => setSummary(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                          e.preventDefault();
-                          void handleSubmit();
-                        }
-                      }}
-                    />
-                    <div className="review-decision-list" role="radiogroup" aria-label="レビュー種別">
-                      <label className={`review-decision-item${decision === 'comment' ? ' selected' : ''}`}>
-                        <input
-                          type="radio"
-                          name="review-decision"
-                          checked={decision === 'comment'}
-                          onChange={() => setDecision('comment')}
-                        />
-                        <span>
-                          <strong>Comment</strong>
-                          <small>一般的なフィードバック・確認事項として渡す</small>
-                        </span>
-                      </label>
-                      <label className={`review-decision-item${decision === 'request_changes' ? ' selected' : ''}`}>
-                        <input
-                          type="radio"
-                          name="review-decision"
-                          checked={decision === 'request_changes'}
-                          onChange={() => setDecision('request_changes')}
-                        />
-                        <span>
-                          <strong>Request changes</strong>
-                          <small>修正が必要な指摘として AI に渡す</small>
-                        </span>
-                      </label>
-                    </div>
-                    <div className="review-popover-footer">
-                      <button type="button" className="ghost-btn" onClick={() => setReviewMenuOpen(false)}>
-                        閉じる
-                      </button>
-                      <button type="button" className="primary" onClick={() => void handleSubmit()}>
-                        Submit &amp; コピー
-                      </button>
-                    </div>
+                    </label>
+                    <label className={`review-decision-item${decision === 'request_changes' ? ' selected' : ''}`}>
+                      <input
+                        type="radio"
+                        name="review-decision"
+                        checked={decision === 'request_changes'}
+                        onChange={() => setDecision('request_changes')}
+                      />
+                      <span>
+                        <strong>Request changes</strong>
+                        <small>修正が必要な指摘として AI に渡す</small>
+                      </span>
+                    </label>
+                  </div>
+                  <div className="review-popover-footer">
+                    <button type="button" className="ghost-btn" onClick={() => setReviewMenuOpen(false)}>
+                      閉じる
+                    </button>
+                    <button type="button" className="primary" onClick={() => void handleSubmit()}>
+                      Submit &amp; コピー
+                    </button>
+                  </div>
 
-                    {pendingGroups.length > 0 && (
-                      <div className="review-pending-section">
-                        <div className="review-pending-heading">
-                          送信対象のコメント ({pendingCommentCount}件)
-                        </div>
-                        <div className="review-pending-list">
-                          {pendingGroups.map(({ thread, messages }) => (
+                  {pendingGroups.length > 0 && (
+                    <div className="review-pending-section">
+                      <div className="review-pending-heading">
+                        送信対象のコメント ({pendingCommentCount}件)
+                      </div>
+                      <div className="review-pending-list">
+                        {pendingGroups.map(({ thread, messages }) => {
+                          const isOutdated = outdatedThreadIds.has(thread.id);
+                          const isOtherScope = Boolean(
+                            thread.origin?.scopeKey && currentScopeKey && thread.origin.scopeKey !== currentScopeKey,
+                          );
+                          return (
                             <button
                               key={thread.id}
                               type="button"
                               className="review-pending-item"
-                              title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}`}
+                              title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}${thread.origin?.label ? ` (${thread.origin.label})` : ''}`}
                               onClick={() => {
                                 setReviewMenuOpen(false);
                                 onJumpToThread(thread);
@@ -465,6 +472,15 @@ export function PrHeader({
                                 <code className="review-pending-line">
                                   {formatLineRange(thread.startLine, thread.endLine)}
                                 </code>
+                                {thread.origin?.label && (
+                                  <code
+                                    className={`review-origin-badge${isOtherScope ? ' other-scope' : ''}`}
+                                    title={isOtherScope ? 'クリックでこのコミット／差分に切り替えてジャンプ' : undefined}
+                                  >
+                                    {thread.origin.label}
+                                  </code>
+                                )}
+                                {isOutdated && <span className="outdated-pill">Outdated</span>}
                                 <span className={`side-badge ${thread.side}`}>
                                   {thread.side === 'before' ? '変更前' : '変更後'}
                                 </span>
@@ -477,97 +493,114 @@ export function PrHeader({
                                 ))}
                               </div>
                             </button>
-                          ))}
-                        </div>
+                          );
+                        })}
                       </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
-              {totalCommentCount > 0 && (
-                <>
-                  <div ref={openPopoverRef} className="review-submit-wrap">
-                    <button
-                      type="button"
-                      className="ghost-btn comment-bulk-btn"
-                      disabled={openCommentCount === 0}
-                      aria-expanded={openMenuOpen}
-                      title="Open スレッド一覧を開いてジャンプ"
-                      onClick={() => {
-                        setReviewMenuOpen(false);
-                        setOpenMenuOpen(prev => !prev);
-                      }}
-                    >
-                      <span>Open</span>
-                      <span className="count-pill comment-bulk-count">{openCommentCount}</span>
-                      <CaretDownIcon />
-                    </button>
-
-                    {openMenuOpen && openThreads.length > 0 && (
-                      <div className="review-popover open-threads-popover" role="dialog" aria-label="Open スレッド一覧">
-                        <div className="review-popover-title">
-                          <span>Open スレッド</span>
-                          <span className="review-popover-counts">{openThreads.length}件</span>
-                        </div>
-                        <div className="review-pending-list open-threads-list">
-                          {openThreads.map(thread => {
-                            const hasPending = thread.messages.some(m => m.pending);
-                            const preview = thread.messages[thread.messages.length - 1]?.body ?? '';
-                            return (
-                              <button
-                                key={thread.id}
-                                type="button"
-                                className={`review-pending-item${hasPending ? '' : ' is-submitted'}`}
-                                title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}`}
-                                onClick={() => {
-                                  setOpenMenuOpen(false);
-                                  onJumpToThread(thread);
-                                }}
-                              >
-                                <div className="review-pending-item-head">
-                                  <span className="review-pending-file">{baseName(thread.path)}</span>
-                                  <code className="review-pending-line">
-                                    {formatLineRange(thread.startLine, thread.endLine)}
-                                  </code>
-                                  {hasPending && <span className="pending-pill">Pending</span>}
-                                  <span className={`side-badge ${thread.side}`}>
-                                    {thread.side === 'before' ? '変更前' : '変更後'}
-                                  </span>
-                                </div>
-                                <div className="review-pending-body">{preview}</div>
-                                {thread.messages.length > 1 && (
-                                  <div className="open-thread-replies">全 {thread.messages.length} 件のコメント</div>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
+            {totalCommentCount > 0 && (
+              <>
+                <div ref={openPopoverRef} className="review-submit-wrap">
                   <button
                     type="button"
                     className="ghost-btn comment-bulk-btn"
                     disabled={openCommentCount === 0}
-                    title={`Open スレッド ${openCommentCount} 件をすべて Close にする`}
-                    onClick={onCloseAllComments}
+                    aria-expanded={openMenuOpen}
+                    title="Open スレッド一覧を開いてジャンプ"
+                    onClick={() => {
+                      setReviewMenuOpen(false);
+                      setOpenMenuOpen(prev => !prev);
+                    }}
                   >
-                    すべてClose
+                    <span>Open</span>
+                    <span className="count-pill comment-bulk-count">{openCommentCount}</span>
+                    <CaretDownIcon />
                   </button>
-                  <button
-                    type="button"
-                    className="ghost-btn comment-bulk-btn danger"
-                    title="このレビューのコメントをすべて削除する"
-                    onClick={onDeleteAllComments}
-                  >
-                    <TrashIcon />
-                    すべて削除
-                  </button>
-                </>
-              )}
-            </div>
+
+                  {openMenuOpen && openThreads.length > 0 && (
+                    <div className="review-popover open-threads-popover" role="dialog" aria-label="Open スレッド一覧">
+                      <div className="review-popover-title">
+                        <span>Open スレッド</span>
+                        <span className="review-popover-counts">{openThreads.length}件</span>
+                      </div>
+                      <div className="review-pending-list open-threads-list">
+                        {openThreads.map(thread => {
+                          const hasPending = thread.messages.some(m => m.pending);
+                          const isOutdated = outdatedThreadIds.has(thread.id);
+                          const isOtherScope = Boolean(
+                            thread.origin?.scopeKey && currentScopeKey && thread.origin.scopeKey !== currentScopeKey,
+                          );
+                          const preview = thread.messages[thread.messages.length - 1]?.body ?? '';
+                          return (
+                            <button
+                              key={thread.id}
+                              type="button"
+                              className={`review-pending-item${hasPending ? '' : ' is-submitted'}`}
+                              title={`${thread.path} ${formatLineRange(thread.startLine, thread.endLine)}${thread.origin?.label ? ` (${thread.origin.label})` : ''}`}
+                              onClick={() => {
+                                setOpenMenuOpen(false);
+                                onJumpToThread(thread);
+                              }}
+                            >
+                              <div className="review-pending-item-head">
+                                <span className="review-pending-file">{baseName(thread.path)}</span>
+                                <code className="review-pending-line">
+                                  {formatLineRange(thread.startLine, thread.endLine)}
+                                </code>
+                                {thread.origin?.label && (
+                                  <code
+                                    className={`review-origin-badge${isOtherScope ? ' other-scope' : ''}`}
+                                    title={isOtherScope ? 'クリックでこのコミット／差分に切り替えてジャンプ' : undefined}
+                                  >
+                                    {thread.origin.label}
+                                  </code>
+                                )}
+                                {hasPending && <span className="pending-pill">Pending</span>}
+                                {isOutdated && <span className="outdated-pill">Outdated</span>}
+                                <span className={`side-badge ${thread.side}`}>
+                                  {thread.side === 'before' ? '変更前' : '変更後'}
+                                </span>
+                              </div>
+                              <div className="review-pending-body">{preview}</div>
+                              {thread.messages.length > 1 && (
+                                <div className="open-thread-replies">全 {thread.messages.length} 件のコメント</div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  className="ghost-btn comment-bulk-btn"
+                  disabled={openCommentCount === 0}
+                  title={`Open スレッド ${openCommentCount} 件をすべて Close にする`}
+                  onClick={onCloseAllComments}
+                >
+                  すべてClose
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn comment-bulk-btn danger"
+                  title="このリポジトリのコメントをすべて削除する"
+                  onClick={onDeleteAllComments}
+                >
+                  <TrashIcon />
+                  すべて削除
+                </button>
+              </>
+            )}
+          </div>
+
+          {showDiffControls && (
+            <div className="diff-controls">
 
             {files.length > 0 && (
               <div className="viewed-progress">
