@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { validateDiagramFiles, validateDiagramKind, validateDiagramSide } from '../application/diagrams.ts';
 import { ReviewError } from '../application/review.ts';
 import type { review } from '../application/service.ts';
-import { browseDirectories } from '../infrastructure/directories.ts';
+import { browseDirectories, pickDirectory } from '../infrastructure/directories.ts';
 
 const publicDir = resolve(fileURLToPath(new URL('../../dist/public', import.meta.url)));
 
@@ -176,6 +176,14 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       if (request.method === 'GET' && url.pathname === '/api/directories') {
         const path = query.get('path');
         json(response, 200, await browseDirectories(path === null ? undefined : string(path, 'folder path')));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/directories/pick') {
+        const input = await body(request);
+        const initialPath = typeof input.initialPath === 'string' && input.initialPath && !input.initialPath.includes('\0')
+          ? input.initialPath
+          : undefined;
+        json(response, 200, await pickDirectory(initialPath));
         return;
       }
       if (request.method === 'POST' && url.pathname === '/api/open') {

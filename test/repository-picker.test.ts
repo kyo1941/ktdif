@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { loadViewedFiles, rememberRepository, saveViewedFiles } from '../web/src/lib/storage.ts';
-import { browseDirectories } from '../src/infrastructure/directories.ts';
+import { filterFoldersByPrefix, formatDirectoryInput, parsePathSearchInput } from '../web/src/lib/pathSearch.ts';
+import { browseDirectories, expandHomePath } from '../src/infrastructure/directories.ts';
 
 test('folder picker lists ordinary folders and recognizes Git roots and linked worktrees', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ktdif-folders-'));
@@ -60,4 +61,56 @@ test('viewed files persist across reloads and auto-uncheck only when file diffHa
   const afterCommit = loadViewedFiles('/repo', 'pr:main..feat', updatedFiles, storage);
   assert.deepEqual([...afterCommit.viewed], ['src/A.kt']);
   assert.equal(afterCommit.invalidatedCount, 1);
+});
+
+test('path search parses absolute, tilde, and relative prefix queries and filters strictly by prefix', () => {
+  assert.equal(expandHomePath('~', '/Users/dev'), '/Users/dev');
+  assert.equal(expandHomePath('~/work/ktdif', '/Users/dev'), '/Users/dev/work/ktdif');
+  assert.equal(expandHomePath('/tmp/repo', '/Users/dev'), '/tmp/repo');
+
+  assert.equal(formatDirectoryInput('/Users/dev'), '/Users/dev/');
+  assert.equal(formatDirectoryInput('/'), '/');
+
+  assert.deepEqual(
+    parsePathSearchInput('/Users/dev/', '/Users/dev', '/Users/dev'),
+    { targetDir: '/Users/dev', prefix: '' },
+  );
+  assert.deepEqual(
+    parsePathSearchInput('/Users/dev/kt', '/Users/dev', '/Users/dev'),
+    { targetDir: '/Users/dev', prefix: 'kt' },
+  );
+  assert.deepEqual(
+    parsePathSearchInput('~/work/app', '/Users/dev', '/Users/dev'),
+    { targetDir: '/Users/dev/work', prefix: 'app' },
+  );
+  assert.deepEqual(
+    parsePathSearchInput('ktd', '/Users/dev', '/Users/dev'),
+    { targetDir: '/Users/dev', prefix: 'ktd' },
+  );
+  assert.deepEqual(
+    parsePathSearchInput('work/my', '/Users/dev', '/Users/dev'),
+    { targetDir: '/Users/dev/work', prefix: 'my' },
+  );
+  assert.deepEqual(
+    parsePathSearchInput('/', '/Users/dev', '/Users/dev'),
+    { targetDir: '/', prefix: '' },
+  );
+
+  const folders = [
+    { name: 'ktdif', path: '/Users/dev/ktdif', repository: true },
+    { name: 'KotlinApp', path: '/Users/dev/KotlinApp', repository: true },
+    { name: 'my-ktdif', path: '/Users/dev/my-ktdif', repository: true },
+  ];
+  assert.deepEqual(
+    filterFoldersByPrefix(folders, 'kt').map(f => f.name),
+    ['ktdif'],
+  );
+  assert.deepEqual(
+    filterFoldersByPrefix(folders, 'k').map(f => f.name),
+    ['ktdif', 'KotlinApp'],
+  );
+  assert.deepEqual(
+    filterFoldersByPrefix(folders, '').map(f => f.name),
+    ['ktdif', 'KotlinApp', 'my-ktdif'],
+  );
 });

@@ -2507,15 +2507,60 @@ dialog::backdrop {
 
 .folder-toolbar .primary { margin-left: auto; }
 
-.folder-path {
-  padding: 8px 10px;
+.folder-path-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
   margin: 8px 0 4px;
+}
+
+.folder-path-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: var(--text-secondary);
+  color: var(--text);
   font: 12px/1.4 var(--mono);
-  overflow-wrap: anywhere;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.folder-path-input::placeholder {
+  color: var(--text-muted);
+}
+
+.folder-path-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-subtle);
+}
+
+.folder-filer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 34px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.folder-filer-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.folder-filer-btn .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.folder-match-prefix {
+  background: var(--jump-flash-bg);
+  color: inherit;
+  border-radius: 2px;
+  font-weight: 600;
 }
 
 .browse-folders {

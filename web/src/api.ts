@@ -208,10 +208,17 @@ export interface DirectoryEntry {
 
 export interface DirectoryListing {
   path: string;
+  home?: string;
   name: string;
   parent: string | null;
   repository: boolean;
   folders: DirectoryEntry[];
+}
+
+export interface PickDirectoryResult {
+  canceled: boolean;
+  path: string | null;
+  repository: boolean;
 }
 
 async function request<T>(
@@ -248,6 +255,9 @@ export const api = {
   },
   browseDirectories(path?: string) {
     return request<DirectoryListing>('directories', undefined, { path });
+  },
+  pickDirectory(initialPath?: string) {
+    return request<PickDirectoryResult>('directories/pick', undefined, {}, { initialPath });
   },
   openRepository(path: string) {
     return request<RepoSession>('open', undefined, {}, { path });
