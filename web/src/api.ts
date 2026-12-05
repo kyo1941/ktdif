@@ -140,7 +140,9 @@ export interface AnalysisState {
   revision: string;
   status: 'idle' | 'queued' | 'preparing' | 'ready' | 'error';
   detail?: string;
-  progress?: number;
+  step?: number;
+  totalSteps?: number;
+  stage?: string;
 }
 
 export interface ClassDiagramMember {

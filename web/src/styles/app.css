@@ -586,99 +586,56 @@ input[type="search"]:hover {
   animation: spin 0.75s linear infinite;
 }
 
-.analysis-pill.has-bars {
-  padding: 4px 12px;
+.analysis-pill.has-steps {
+  padding: 4px 11px;
 }
 
-.analysis-bars {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.analysis-bar-item {
+.analysis-steps {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 11.5px;
 }
 
-.analysis-bar-label {
+.analysis-step-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.analysis-step-sep {
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.analysis-step-side {
   font-size: 11px;
+  color: var(--text-muted);
+}
+
+.analysis-step-text {
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
-.analysis-bar-item.is-ready .analysis-bar-label {
+.analysis-step-item.is-preparing .analysis-step-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.analysis-step-item.is-ready .analysis-step-text {
   color: var(--add-text);
   font-weight: 600;
 }
 
-.analysis-bar-item.is-preparing .analysis-bar-label {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.analysis-bar-item.is-queued .analysis-bar-label {
+.analysis-step-item.is-queued .analysis-step-text {
   color: var(--text-muted);
 }
 
-.analysis-bar-item.is-error .analysis-bar-label {
+.analysis-step-item.is-error .analysis-step-text {
   color: var(--del-text);
-}
-
-.analysis-bar-track {
-  position: relative;
-  display: inline-block;
-  width: 108px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-raised);
-  box-shadow: inset 0 0 0 1px var(--border);
-  overflow: hidden;
-  flex: none;
-}
-
-.analysis-bars.single .analysis-bar-track {
-  width: 140px;
-}
-
-.analysis-bar-fill {
-  position: relative;
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  transition: width 320ms ease;
-}
-
-.analysis-bar-fill.is-ready {
-  background: var(--add-text);
-}
-
-.analysis-bar-fill.is-preparing {
-  background: var(--accent);
-}
-
-.analysis-bar-fill.is-preparing::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.35) 50%,
-    transparent 100%
-  );
-  background-size: 200% 100%;
-  animation: analysis-shimmer 1.3s ease-in-out infinite;
-}
-
-.analysis-bar-fill.is-error {
-  width: 100% !important;
-  background: var(--del-text);
-}
-
-@keyframes analysis-shimmer {
-  0% { background-position: 150% 0; }
-  100% { background-position: -150% 0; }
+  font-weight: 600;
 }
 
 /* ─── PR Header / Context Bar ─── */
@@ -3897,21 +3854,45 @@ dialog::backdrop {
   border-width: 2.5px !important;
 }
 
-.diagram-wait-bar {
-  width: 240px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--surface-raised);
-  box-shadow: inset 0 0 0 1px var(--border);
-  overflow: hidden;
-  margin-top: 4px;
+.diagram-stepper {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  list-style: none;
+  margin: 4px 0 2px;
+  padding: 0;
 }
 
-.diagram-wait-fill {
-  height: 100%;
+.diagram-stepper-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: var(--accent);
-  transition: width 320ms ease;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.diagram-stepper-item.is-done {
+  color: var(--add-text);
+  background: var(--add-bg);
+  border-color: color-mix(in srgb, var(--add-text) 35%, transparent);
+}
+
+.diagram-stepper-item.is-active {
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 600;
+}
+
+.diagram-stepper-num {
+  font: 600 10px var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 /* SVG diagram primitives */

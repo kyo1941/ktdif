@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type {
-  AnalysisState,
   ClassDiagram,
   DiagramSide,
   SourcePosition,
   SourceRevision,
 } from '../api';
+import type { RevisionAnalysisState } from '../hooks/useAnalysis';
 import { layoutClassDiagram } from '../lib/diagramLayout';
 import type { ClassDiagramLayout } from '../lib/diagramLayout';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
@@ -22,7 +22,7 @@ interface DiagramViewProps {
   side: DiagramSide;
   revision: string | null;
   hasKotlinFiles: boolean;
-  analysisState?: { status: AnalysisState['status']; detail: string; progress?: number };
+  analysisState?: RevisionAnalysisState;
   statusSynced: boolean;
   warmPending: boolean;
   loading: boolean;
@@ -623,11 +623,9 @@ export function DiagramView({
   if (!statusSynced || (status === 'idle' && warmPending)) {
     return (
       <div className="diagram-empty-state">
+        <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
         <h2>Kotlin LSP を準備中…</h2>
         <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの解析を準備しています。完了するとクラス図を自動で生成します。</p>
-        <div className="diagram-wait-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={8}>
-          <div className="diagram-wait-fill" style={{ width: '8%' }} />
-        </div>
       </div>
     );
   }
@@ -645,14 +643,34 @@ export function DiagramView({
   }
 
   if (status === 'queued' || status === 'preparing') {
-    const pct = status === 'preparing' ? Math.max(8, analysisState?.progress ?? 10) : 0;
+    const stepLabels = ['worktree準備', 'LSP起動', 'Gradle取込', 'インデックス'];
+    const currentStep = status === 'preparing' ? Math.max(1, Math.min(4, analysisState?.step ?? 1)) : 0;
+    const heading = status === 'preparing'
+      ? `Kotlin LSP を解析中 (${currentStep}/${stepLabels.length} ${analysisState?.stage || stepLabels[currentStep - 1]})`
+      : 'Kotlin LSP の解析順番を待機中…';
     return (
       <div className="diagram-empty-state">
-        <h2>Kotlin LSP を解析中…</h2>
-        <p>{analysisState?.detail || 'Gradle プロジェクトを取り込んでいます。完了すると自動でクラス図を生成します。'}</p>
-        <div className="diagram-wait-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-          <div className="diagram-wait-fill" style={{ width: `${pct}%` }} />
-        </div>
+        <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
+        <h2>{heading}</h2>
+        <ol className="diagram-stepper" aria-label="解析ステップ">
+          {stepLabels.map((label, idx) => {
+            const num = idx + 1;
+            const stateClass = currentStep === 0
+              ? 'pending'
+              : num < currentStep
+                ? 'done'
+                : num === currentStep
+                  ? 'active'
+                  : 'pending';
+            return (
+              <li key={label} className={`diagram-stepper-item is-${stateClass}`}>
+                <span className="diagram-stepper-num">{`${num}/${stepLabels.length}`}</span>
+                <span>{label}</span>
+              </li>
+            );
+          })}
+        </ol>
+        <p>{analysisState?.detail || '完了すると自動でクラス図を生成します。'}</p>
       </div>
     );
   }

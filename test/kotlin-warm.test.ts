@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { KotlinDefinitions, parseHoverContents, parseIdleTimeoutMs, parseParallelWarm } from '../src/infrastructure/kotlin.ts';
+import { KotlinDefinitions, parseHoverContents, parseIdleTimeoutMs, parseWarmMode } from '../src/infrastructure/kotlin.ts';
 import type { Session, SessionFactory } from '../src/infrastructure/kotlin.ts';
 
 const revA = 'a'.repeat(40);
@@ -44,14 +44,21 @@ function fakeSession(root: string, readyGate: Promise<void>, signal: AbortSignal
   };
 }
 
-test('warm prepares revisions in parallel by default and find reuses the in-flight session', async () => {
+test('warm pipelines revisions (starts next once import finishes), tracks 4 steps monotonically, and find reuses in-flight session', async () => {
   const started: string[] = [];
   const gates = new Map<string, ReturnType<typeof deferred>>();
-  const factory: SessionFactory = async (_repo, commit, signal, onProgress) => {
+  const finishImport = new Map<string, () => void>();
+  const factory: SessionFactory = async (_repo, commit, signal, onProgress, onImportFinished) => {
     started.push(commit);
-    onProgress('Gradle 取り込み中: ' + commit.slice(0, 4), 45);
-    // Out-of-order lower progress must never move the progress bar backwards.
-    onProgress('Gradle 取り込み中: ' + commit.slice(0, 4), 20);
+    onProgress({ step: 3, totalSteps: 4, stage: 'Gradle取込', detail: 'Gradle 取り込み中: ' + commit.slice(0, 4) });
+    // Out-of-order lower step must never move step backwards.
+    onProgress({ step: 2, totalSteps: 4, stage: 'LSP起動', detail: 'Gradle 取り込み中: ' + commit.slice(0, 4) });
+    if (onImportFinished) {
+      finishImport.set(commit, () => {
+        onProgress({ step: 4, totalSteps: 4, stage: 'インデックス', detail: 'インデックスを構築中…' });
+        onImportFinished();
+      });
+    }
     const gate = deferred();
     gates.set(commit, gate);
     return fakeSession('/tmp/fake-' + commit.slice(0, 4), gate.promise, signal);
@@ -62,13 +69,27 @@ test('warm prepares revisions in parallel by default and find reuses the in-flig
     defs.warm('/repo', [revA, revB]);
     await new Promise(resolve => setImmediate(resolve));
 
-    assert.deepEqual(started, [revA, revB]);
+    // In default pipeline mode, revB stays queued while revA is still importing Gradle (step 3).
+    assert.deepEqual(started, [revA]);
     const mid = defs.status('/repo', [revA, revB]);
     assert.equal(mid[0].status, 'preparing');
-    assert.equal(mid[0].progress, 45);
+    assert.equal(mid[0].step, 3);
+    assert.equal(mid[0].totalSteps, 4);
+    assert.equal(mid[0].stage, 'Gradle取込');
     assert.match(mid[0].detail ?? '', /Gradle/);
-    assert.equal(mid[1].status, 'preparing');
-    assert.equal(mid[1].progress, 45);
+    assert.equal(mid[1].status, 'queued');
+    assert.equal(mid[1].step, 0);
+
+    // As soon as revA finishes Gradle import and enters indexing (step 4), revB starts immediately!
+    finishImport.get(revA)!();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, [revA, revB]);
+    const overlapped = defs.status('/repo', [revA, revB]);
+    assert.equal(overlapped[0].status, 'preparing');
+    assert.equal(overlapped[0].step, 4);
+    assert.equal(overlapped[0].stage, 'インデックス');
+    assert.equal(overlapped[1].status, 'preparing');
+    assert.equal(overlapped[1].step, 3);
 
     // Explicit find() on revA must join the in-flight warm without creating a second session.
     const lookup = defs.find('/repo', { revision: revA, path: 'src/Main.kt' }, { line: 0, character: 0 }, 'fun main() {}');
@@ -81,19 +102,20 @@ test('warm prepares revisions in parallel by default and find reuses the in-flig
     await new Promise(resolve => setImmediate(resolve));
 
     assert.deepEqual(defs.status('/repo', [revA, revB]), [
-      { revision: revA, status: 'ready', progress: 100 },
-      { revision: revB, status: 'ready', progress: 100 },
+      { revision: revA, status: 'ready', step: 4, totalSteps: 4 },
+      { revision: revB, status: 'ready', step: 4, totalSteps: 4 },
     ]);
   } finally {
     await defs.close();
   }
 });
 
-test('warm prepares revisions serially when parallel is disabled (KTDIF_LSP_PARALLEL=0)', async () => {
-  assert.equal(parseParallelWarm({}), true);
-  assert.equal(parseParallelWarm({ KTDIF_LSP_PARALLEL: '1' }), true);
-  assert.equal(parseParallelWarm({ KTDIF_LSP_PARALLEL: '0' }), false);
-  assert.equal(parseParallelWarm({ KTDIF_LSP_PARALLEL: 'false' }), false);
+test('parseWarmMode supports pipeline default, serial (0), and full parallel (1)', async () => {
+  assert.equal(parseWarmMode({}), 'pipeline');
+  assert.equal(parseWarmMode({ KTDIF_LSP_PARALLEL: '1' }), 'parallel');
+  assert.equal(parseWarmMode({ KTDIF_LSP_PARALLEL: 'parallel' }), 'parallel');
+  assert.equal(parseWarmMode({ KTDIF_LSP_PARALLEL: '0' }), 'serial');
+  assert.equal(parseWarmMode({ KTDIF_LSP_PARALLEL: 'false' }), 'serial');
 
   const started: string[] = [];
   const gates = new Map<string, ReturnType<typeof deferred>>();
@@ -104,17 +126,12 @@ test('warm prepares revisions serially when parallel is disabled (KTDIF_LSP_PARA
     return fakeSession('/tmp/fake-' + commit.slice(0, 4), gate.promise, signal);
   };
 
-  const defs = new KotlinDefinitions(factory, { parallel: false });
+  const defs = new KotlinDefinitions(factory, { warmMode: 'parallel' });
   try {
     defs.warm('/repo', [revA, revB]);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(started, [revA]);
-    assert.equal(defs.status('/repo', [revA, revB])[1].status, 'queued');
-
-    gates.get(revA)!.resolve();
-    await new Promise(resolve => setImmediate(resolve));
-    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(started, [revA, revB]);
+    gates.get(revA)!.resolve();
     gates.get(revB)!.resolve();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(defs.status('/repo', [revB])[0].status, 'ready');
@@ -141,16 +158,17 @@ test('switching PR cancels stale background warms and cancelWarm respects active
     defs.warm('/repo', [revA, revB]);
     await new Promise(resolve => setImmediate(resolve));
 
-    // Switch to revC before revA/revB finish: both stale background warms are aborted.
+    // Switch to revC before revA finishes: revA is aborted, revB never even starts.
     defs.warm('/repo', [revC]);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(aborted.sort(), [revA, revB].sort());
+    assert.deepEqual(aborted, [revA]);
+    assert.equal(gates.has(revB), false);
     assert.equal(defs.status('/repo', [revC])[0].status, 'preparing');
 
     // Promote revC to user find(); cancelWarm must NOT abort it.
     const lookup = defs.find('/repo', { revision: revC, path: 'src/Main.kt' }, { line: 0, character: 0 }, 'fun main() {}');
     defs.cancelWarm('/repo');
-    assert.deepEqual(aborted.sort(), [revA, revB].sort());
+    assert.deepEqual(aborted, [revA]);
     gates.get(revC)!.resolve();
     const targets = await lookup;
     assert.equal(targets.length, 1);
@@ -182,7 +200,7 @@ test('failed warm reports error status and recovers on retry', async () => {
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
 
-    assert.deepEqual(defs.status('/repo', [revA]), [{ revision: revA, status: 'ready', progress: 100 }]);
+    assert.deepEqual(defs.status('/repo', [revA]), [{ revision: revA, status: 'ready', step: 4, totalSteps: 4 }]);
   } finally {
     await defs.close();
   }
@@ -512,22 +530,23 @@ test('warm keeps shared in-flight revision on adjacent commit switch and does no
 
   const defs = new KotlinDefinitions(factory);
   try {
-    // Start warming [revA, revB]: both enter preparing in parallel.
+    // Start warming [revA, revB] in pipeline mode: revA is preparing, revB is queued.
     defs.warm('/repo', [revA, revB]);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(defs.status('/repo', [revA, revB])[0].status, 'preparing');
-    assert.equal(defs.status('/repo', [revA, revB])[1].status, 'preparing');
+    assert.equal(defs.status('/repo', [revA, revB])[1].status, 'queued');
 
-    // Switch to adjacent commit [revC, revA]: revA stays preparing, revB is aborted, revC starts preparing.
+    // Switch to adjacent commit [revC, revA]: revA stays preparing, revB is cancelled, revC is queued.
     defs.warm('/repo', [revC, revA]);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(aborted, [revB]);
-    assert.equal(defs.status('/repo', [revC, revA])[0].status, 'preparing');
+    assert.deepEqual(aborted, []);
+    assert.equal(defs.status('/repo', [revC, revA])[0].status, 'queued');
     assert.equal(defs.status('/repo', [revC, revA])[1].status, 'preparing');
     assert.equal(defs.status('/repo', [revB])[0].status, 'idle');
 
-    // Finish revA while revC is still preparing.
+    // Finish revA -> revC starts preparing.
     gates.get(revA)!.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(defs.status('/repo', [revA])[0].status, 'ready');
     assert.equal(defs.status('/repo', [revC])[0].status, 'preparing');
@@ -535,7 +554,7 @@ test('warm keeps shared in-flight revision on adjacent commit switch and does no
     // Preload-only warm on already-ready [revA] must NOT abort preparing revC.
     defs.warm('/repo', [revA], { [revA]: ['src/Main.kt'] });
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(aborted, [revB]);
+    assert.deepEqual(aborted, []);
     assert.equal(defs.status('/repo', [revC])[0].status, 'preparing');
 
     gates.get(revC)!.resolve();
