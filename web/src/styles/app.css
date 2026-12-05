@@ -3808,7 +3808,7 @@ dialog::backdrop {
 .diagram-edge-legend {
   position: absolute;
   left: 12px;
-  bottom: 12px;
+  top: 12px;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
