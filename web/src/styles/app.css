@@ -42,6 +42,8 @@
   --target-symbol-border: rgba(227, 179, 65, 0.72);
   --target-symbol-secondary-bg: rgba(210, 153, 34, 0.18);
   --target-symbol-secondary-border: rgba(227, 179, 65, 0.38);
+  --jump-flash-bg: rgba(245, 200, 66, 0.3);
+  --jump-flash-bar: #f5c842;
   --blank-stripe: rgba(255, 255, 255, 0.015);
 
   --tok-keyword: #ff7b72;
@@ -120,6 +122,8 @@
   --target-symbol-border: rgba(180, 125, 0, 0.55);
   --target-symbol-secondary-bg: rgba(255, 212, 59, 0.26);
   --target-symbol-secondary-border: rgba(180, 125, 0, 0.3);
+  --jump-flash-bg: rgba(255, 212, 59, 0.45);
+  --jump-flash-bar: #d49b00;
   --blank-stripe: rgba(31, 35, 40, 0.035);
 
   --tok-keyword: #cf222e;
@@ -189,6 +193,8 @@
     --hunk-bg: #ddf4ff;
     --hunk-text: #0969da;
     --target-bg: rgba(9, 105, 218, 0.11);
+    --jump-flash-bg: rgba(255, 212, 59, 0.45);
+    --jump-flash-bar: #d49b00;
     --blank-stripe: rgba(31, 35, 40, 0.035);
 
     --tok-keyword: #cf222e;
@@ -3040,8 +3046,8 @@ dialog::backdrop {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--jump-flash-bg);
+  box-shadow: inset 3px 0 0 var(--jump-flash-bar);
   opacity: 0;
   animation: code-line-jump-flash 2.1s ease-out;
 }
