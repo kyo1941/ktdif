@@ -309,13 +309,13 @@ test('hover returns null when revision is not ready and queries textDocument/hov
   }
 });
 
-test('parseIdleTimeoutMs defaults to 30 minutes, honors custom minutes and 0 disables', () => {
-  assert.equal(parseIdleTimeoutMs({}), 30 * 60_000);
-  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '' }), 30 * 60_000);
+test('parseIdleTimeoutMs defaults to 60 minutes, honors custom minutes and 0 disables', () => {
+  assert.equal(parseIdleTimeoutMs({}), 60 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '' }), 60 * 60_000);
   assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '5' }), 5 * 60_000);
   assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '0' }), 0);
-  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: 'abc' }), 30 * 60_000);
-  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '-1' }), 30 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: 'abc' }), 60 * 60_000);
+  assert.equal(parseIdleTimeoutMs({ KTDIF_LSP_IDLE_MINUTES: '-1' }), 60 * 60_000);
 });
 
 test('idle sessions are released after the idle timeout and touch postpones release', async () => {

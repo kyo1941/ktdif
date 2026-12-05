@@ -368,7 +368,7 @@ export function parseHoverContents(contents: unknown): HoverInfo | null {
   return docs ? { signature, docs } : { signature };
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
 
 function findPrimePosition(text: string): Position {
   const lines = text.split(/\r?\n/);
