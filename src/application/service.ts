@@ -49,6 +49,7 @@ export type Comparison = {
   base: { ref: string; revision: string };
   head: { ref: string; revision: string };
   mergeBase: string;
+  suggestedBase?: string | null;
   commits: CommitEntry[];
   moreCommits: boolean;
   files: Change[];

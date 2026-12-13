@@ -10,6 +10,7 @@ export interface SavedReviewState {
   mode?: ReviewMode;
   baseRef?: string;
   headRef?: string;
+  repoCurrentRef?: string | null;
   historyRef?: string;
   commit?: string;
   commitFrom?: string;

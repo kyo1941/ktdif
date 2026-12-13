@@ -120,12 +120,17 @@ export async function listRefs(root: string): Promise<GitRef[]> {
   });
 }
 
-export async function repoDefaults(root: string): Promise<RepoDefaults> {
-  const [refs, currentRef, originHead] = await Promise.all([
-    listRefs(root),
-    symbolicRef(root, 'HEAD'),
-    symbolicRef(root, 'refs/remotes/origin/HEAD'),
-  ]);
+type BranchCandidate = {
+  id: string;
+  kind: 'local' | 'remote';
+  sha: string;
+};
+
+const MAX_ANCESTRY_SCAN = 500;
+const MAX_MINIMAL_COMMITS = 5;
+const MAX_PARENT_CANDIDATES = 30;
+
+function resolveTrunkBranch(refs: ReadonlyArray<GitRef>, originHead: string | null): string | null {
   const ids = new Set(refs.map(ref => ref.id));
   const candidates: string[] = [];
   if (originHead?.startsWith('refs/remotes/origin/')) {
@@ -139,12 +144,222 @@ export async function repoDefaults(root: string): Promise<RepoDefaults> {
     'refs/remotes/origin/main',
     'refs/remotes/origin/master',
   );
-  const defaultBase =
+  return (
     candidates.find(id => ids.has(id)) ??
     refs.find(ref => ref.kind === 'local')?.id ??
     refs[0]?.id ??
-    null;
-  return { currentRef: currentRef && ids.has(currentRef) ? currentRef : null, defaultBase };
+    null
+  );
+}
+
+function remoteBranchShortName(remoteName: string): string | null {
+  const slash = remoteName.indexOf('/');
+  return slash >= 0 ? remoteName.slice(slash + 1) : null;
+}
+
+function parseBranchCandidates(text: string): BranchCandidate[] {
+  const results: BranchCandidate[] = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    const [id, symbolic, sha] = line.split('\t');
+    if (symbolic || !sha) continue;
+    if (id.startsWith('refs/heads/')) {
+      results.push({ id, kind: 'local', sha });
+    } else if (id.startsWith('refs/remotes/')) {
+      results.push({ id, kind: 'remote', sha });
+    }
+  }
+  return results;
+}
+
+async function collectCounterpartRefs(root: string, headEntry: GitRef, refs: ReadonlyArray<GitRef>): Promise<Set<string>> {
+  const excluded = new Set<string>([headEntry.id]);
+  if (headEntry.kind === 'local') {
+    for (const ref of refs) {
+      if (ref.kind === 'remote' && remoteBranchShortName(ref.name) === headEntry.name) {
+        excluded.add(ref.id);
+      }
+    }
+    const upstream = await gitText(root, 'rev-parse', '--symbolic-full-name', '--verify', `${headEntry.id}@{upstream}`)
+      .then(out => out.trim())
+      .catch(() => '');
+    if (upstream.startsWith('refs/remotes/')) {
+      excluded.add(upstream);
+    }
+  } else if (headEntry.kind === 'remote') {
+    const shortName = remoteBranchShortName(headEntry.name);
+    if (shortName) {
+      excluded.add('refs/heads/' + shortName);
+      for (const ref of refs) {
+        if (ref.kind === 'remote' && remoteBranchShortName(ref.name) === shortName) {
+          excluded.add(ref.id);
+        }
+      }
+    }
+  }
+  return excluded;
+}
+
+function findBranchRef(refs: ReadonlyArray<GitRef>, ref: string): GitRef | null {
+  const exact = refs.find(entry => entry.id === ref);
+  if (exact) return exact.kind === 'tag' ? null : exact;
+  return refs.find(entry => entry.kind === 'local' && entry.name === ref)
+    ?? refs.find(entry => entry.kind === 'remote' && entry.name === ref)
+    ?? null;
+}
+
+async function countDivergence(root: string, candidateId: string, headId: string): Promise<{ candDist: number; headDist: number } | null> {
+  try {
+    const raw = (await gitText(root, 'rev-list', '--left-right', '--count', `${candidateId}...${headId}`, '--')).trim();
+    const [left, right] = raw.split('\t');
+    const candDist = Number(left);
+    const headDist = Number(right);
+    if (!Number.isSafeInteger(candDist) || !Number.isSafeInteger(headDist)) return null;
+    return { candDist, headDist };
+  } catch {
+    return null;
+  }
+}
+
+export async function inferParentBranch(
+  root: string,
+  headRef: string,
+  context?: { refs: ReadonlyArray<GitRef>; originHead: string | null },
+): Promise<string | null> {
+  const [refs, originHead] = context
+    ? [context.refs, context.originHead]
+    : await Promise.all([listRefs(root), symbolicRef(root, 'refs/remotes/origin/HEAD')]);
+
+  const headEntry = findBranchRef(refs, headRef);
+  if (!headEntry) return null;
+
+  const trunkBase = resolveTrunkBranch(refs, originHead);
+  if (!trunkBase || trunkBase === headEntry.id) return null;
+
+  const excluded = await collectCounterpartRefs(root, headEntry, refs);
+  if (excluded.has(trunkBase)) return null;
+
+  let trunkMergeBase: string;
+  try {
+    trunkMergeBase = requireRevision((await gitText(root, 'merge-base', '--', trunkBase, headEntry.id)).trim());
+  } catch {
+    return null;
+  }
+
+  let revListText: string;
+  try {
+    revListText = await gitText(
+      root,
+      'rev-list',
+      '--parents',
+      `--max-count=${MAX_ANCESTRY_SCAN + 1}`,
+      `${trunkMergeBase}..${headEntry.id}`,
+      '--',
+    );
+  } catch {
+    return trunkBase;
+  }
+
+  const commitRows = revListText
+    .split('\n')
+    .filter(Boolean)
+    .map(line => {
+      const [sha, ...parents] = line.split(' ');
+      return { sha, parents };
+    });
+
+  if (commitRows.length === 0) return trunkBase;
+
+  const truncated = commitRows.length > MAX_ANCESTRY_SCAN;
+  const scanned = truncated ? commitRows.slice(0, MAX_ANCESTRY_SCAN) : commitRows;
+  const headSha = scanned[0].sha;
+  const commitSet = new Set(scanned.map(row => row.sha));
+
+  const candidateMap = new Map<string, BranchCandidate>();
+  if (!truncated) {
+    // 全ブランチへ個別に merge-base を走らせると大規模リポジトリで遅くなるため、
+    // 幹線から分岐した直後のコミットを含むブランチだけに絞り込む。
+    const minimalCommits = scanned
+      .filter(row => row.parents.every(parent => !commitSet.has(parent)))
+      .slice(0, MAX_MINIMAL_COMMITS)
+      .map(row => row.sha);
+
+    const outputs = await Promise.all(
+      minimalCommits.map(sha =>
+        gitText(root, 'for-each-ref', `--contains=${sha}`, '--format=%(refname)%09%(symref)%09%(objectname)', 'refs/heads', 'refs/remotes')
+          .catch(() => ''),
+      ),
+    );
+    for (const out of outputs) {
+      for (const candidate of parseBranchCandidates(out)) {
+        if (excluded.has(candidate.id) || candidate.id === trunkBase) continue;
+        candidateMap.set(candidate.id, candidate);
+      }
+    }
+  } else {
+    const out = await gitText(root, 'for-each-ref', '--format=%(refname)%09%(symref)%09%(objectname)', 'refs/heads', 'refs/remotes')
+      .catch(() => '');
+    for (const candidate of parseBranchCandidates(out)) {
+      if (excluded.has(candidate.id) || candidate.id === trunkBase) continue;
+      if (candidate.sha !== headSha && commitSet.has(candidate.sha)) {
+        candidateMap.set(candidate.id, candidate);
+      }
+    }
+  }
+
+  if (candidateMap.size === 0) return trunkBase;
+
+  const prioritized = [...candidateMap.values()]
+    .sort((a, b) => {
+      const aDirect = a.sha !== headSha && commitSet.has(a.sha) ? 0 : 1;
+      const bDirect = b.sha !== headSha && commitSet.has(b.sha) ? 0 : 1;
+      return aDirect - bDirect
+        || (a.kind === b.kind ? 0 : a.kind === 'local' ? -1 : 1)
+        || a.id.localeCompare(b.id);
+    })
+    .slice(0, MAX_PARENT_CANDIDATES);
+
+  const trunkDist = truncated
+    ? Number((await gitText(root, 'rev-list', '--count', `${trunkMergeBase}..${headEntry.id}`, '--').catch(() => '0')).trim())
+    : scanned.length;
+  if (!Number.isSafeInteger(trunkDist) || trunkDist <= 0) return trunkBase;
+
+  const evaluated = (await Promise.all(
+    prioritized.map(async candidate => {
+      const dist = await countDivergence(root, candidate.id, headEntry.id);
+      if (!dist) return null;
+      if (dist.headDist <= 0 || dist.headDist >= trunkDist) return null;
+      return { ...candidate, ...dist };
+    }),
+  )).filter((item): item is BranchCandidate & { candDist: number; headDist: number } => item !== null);
+
+  if (evaluated.length === 0) return trunkBase;
+
+  evaluated.sort((a, b) =>
+    a.headDist - b.headDist
+    || a.candDist - b.candDist
+    || (a.kind === b.kind ? 0 : a.kind === 'local' ? -1 : 1)
+    || a.id.localeCompare(b.id),
+  );
+  return evaluated[0].id;
+}
+
+export async function repoDefaults(root: string): Promise<RepoDefaults> {
+  const [refs, currentRef, originHead] = await Promise.all([
+    listRefs(root),
+    symbolicRef(root, 'HEAD'),
+    symbolicRef(root, 'refs/remotes/origin/HEAD'),
+  ]);
+  const ids = new Set(refs.map(ref => ref.id));
+  const resolvedCurrent = currentRef && ids.has(currentRef) ? currentRef : null;
+  const trunkBase = resolveTrunkBranch(refs, originHead);
+  const inferredParent = resolvedCurrent
+    ? await inferParentBranch(root, resolvedCurrent, { refs, originHead })
+    : null;
+  return {
+    currentRef: resolvedCurrent,
+    defaultBase: inferredParent ?? trunkBase,
+  };
 }
 
 export async function repoFingerprint(root: string): Promise<string> {
@@ -357,25 +572,29 @@ export async function compareRefs(root: string, base: string, head: string): Pro
   } catch {
     throw new ReviewError('比較元と比較先に共通の祖先が見つかりません。', 422);
   }
+  const suggestedBasePromise = inferParentBranch(root, head).catch(() => null);
   if (mergeBase === headRevision) {
     return {
       base: { ref: base, revision: baseRevision },
       head: { ref: head, revision: headRevision },
       mergeBase,
+      suggestedBase: await suggestedBasePromise,
       commits: [],
       moreCommits: false,
       files: [],
     };
   }
-  const [files, logText] = await Promise.all([
+  const [files, logText, suggestedBase] = await Promise.all([
     listChanges(root, mergeBase, headRevision),
     gitText(root, 'log', '--date-order', '--decorate=full', '-z', '--format=' + logFormat, '--max-count=201', mergeBase + '..' + headRevision, '--'),
+    suggestedBasePromise,
   ]);
   const commits = parseLog(logText);
   return {
     base: { ref: base, revision: baseRevision },
     head: { ref: head, revision: headRevision },
     mergeBase,
+    suggestedBase,
     commits: commits.slice(0, 200),
     moreCommits: commits.length > 200,
     files,

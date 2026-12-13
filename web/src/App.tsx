@@ -484,6 +484,7 @@ export function App() {
       mode: 'pr',
       baseRef: nextBase,
       headRef: nextHead,
+      repoCurrentRef: activeRepo.currentRef,
       historyRef,
       commit: commitRange?.to.revision ?? commit?.revision,
       commitFrom: commitRange?.from.revision,
@@ -583,6 +584,7 @@ export function App() {
         mode: 'commit',
         baseRef,
         headRef,
+        repoCurrentRef: activeRepo.currentRef,
         historyRef: currentHistoryRef,
         commit: detail.revision,
       });
@@ -619,6 +621,7 @@ export function App() {
         mode: 'commit',
         baseRef,
         headRef,
+        repoCurrentRef: activeRepo.currentRef,
         historyRef: currentHistoryRef,
         commitFrom: range.from.revision,
         commit: range.to.revision,
@@ -673,6 +676,7 @@ export function App() {
           mode: 'commit',
           baseRef,
           headRef,
+          repoCurrentRef: activeRepo.currentRef,
           historyRef: nextRef,
         });
         showStatus('この履歴にはコミットがありません。');
@@ -752,9 +756,13 @@ export function App() {
     setRefs(loadedRefs);
 
     const hasRef = (id?: string) => Boolean(id) && loadedRefs.some(r => r.id === id);
-    const defaultBase = hasRef(previous.baseRef) ? previous.baseRef! : (opened.defaultBase ?? loadedRefs[0]?.id ?? '');
-    const defaultHead = hasRef(previous.headRef)
-      ? previous.headRef!
+    const branchChanged = previous.repoCurrentRef !== undefined && previous.repoCurrentRef !== opened.currentRef;
+    const restoredBase = branchChanged ? undefined : previous.baseRef;
+    const restoredHead = branchChanged ? undefined : previous.headRef;
+    const restoredMode = branchChanged ? undefined : previous.mode;
+    const defaultBase = hasRef(restoredBase) ? restoredBase! : (opened.defaultBase ?? loadedRefs[0]?.id ?? '');
+    const defaultHead = hasRef(restoredHead)
+      ? restoredHead!
       : (opened.currentRef ?? loadedRefs.find(r => r.id !== defaultBase)?.id ?? defaultBase);
     const nextHistoryRef = hasRef(previous.historyRef) ? previous.historyRef! : '';
 
@@ -762,8 +770,8 @@ export function App() {
     setHeadRef(defaultHead);
     setHistoryRef(nextHistoryRef);
 
-    const preferredMode: ReviewMode = previous.mode === 'pr' || previous.mode === 'commit'
-      ? previous.mode
+    const preferredMode: ReviewMode = restoredMode === 'pr' || restoredMode === 'commit'
+      ? restoredMode
       : (defaultBase && defaultHead && defaultBase !== defaultHead ? 'pr' : 'commit');
 
     if (preferredMode === 'pr' && defaultBase && defaultHead) {
@@ -792,9 +800,11 @@ export function App() {
       if (!initialPath) return;
 
       const reusePrevious = previous.path === initialPath;
+      const hasExplicitRefUrl = Boolean(fromUrl.mode || fromUrl.baseRef || fromUrl.headRef);
       const merged: SavedReviewState = {
         ...(reusePrevious ? previous : {}),
         path: initialPath,
+        ...(hasExplicitRefUrl ? { repoCurrentRef: undefined } : {}),
         ...(fromUrl.mode ? { mode: fromUrl.mode } : {}),
         ...(fromUrl.baseRef ? { baseRef: fromUrl.baseRef } : {}),
         ...(fromUrl.headRef ? { headRef: fromUrl.headRef } : {}),

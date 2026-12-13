@@ -599,3 +599,120 @@ test('definition jump automatically prefetches references of the target declarat
     await rm(worktree, { recursive: true, force: true });
   }
 });
+
+test('stacked branch inference selects nearest parent in linear, pre-rebase, and post-merge stacks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-stack-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(file: string, content: string, subject: string) {
+    await writeFile(join(root, file), content);
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString().trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    await commit('base.txt', 'v0\n', 'Init main');
+
+    await run('checkout', '-qb', 'feat/a');
+    await commit('a.txt', 'a1\n', 'Feat A 1');
+    const featATip = await commit('a.txt', 'a2\n', 'Feat A 2');
+
+    await run('checkout', '-qb', 'feat/b');
+    await commit('b.txt', 'b1\n', 'Feat B 1');
+
+    await run('checkout', '-qb', 'feat/c');
+    await commit('c.txt', 'c1\n', 'Feat C 1');
+
+    const app = review(repository, { async find() { return []; } });
+
+    const defaultsC = await app.defaults(root);
+    assert.equal(defaultsC.currentRef, 'refs/heads/feat/c');
+    assert.equal(defaultsC.defaultBase, 'refs/heads/feat/b');
+
+    const cmpMainToC = await app.compare(root, 'refs/heads/main', 'refs/heads/feat/c');
+    assert.equal(cmpMainToC.suggestedBase, 'refs/heads/feat/b');
+
+    await run('checkout', '-q', 'feat/b');
+    const defaultsB = await app.defaults(root);
+    assert.equal(defaultsB.defaultBase, 'refs/heads/feat/a');
+
+    // Same-ref comparison must still report the inferred parent so the UI can jump back to it.
+    const cmpSameA = await app.compare(root, 'refs/heads/feat/a', 'refs/heads/feat/a');
+    assert.equal(cmpSameA.suggestedBase, 'refs/heads/main');
+
+    const cmpToMain = await app.compare(root, 'refs/heads/feat/a', 'refs/heads/main');
+    assert.equal(cmpToMain.suggestedBase, null);
+
+    // Advance parent feat/a without rebasing feat/b (pre-rebase stack): feat/b must still infer feat/a.
+    await run('checkout', '-q', 'feat/a');
+    await commit('a.txt', 'a3\n', 'Feat A review fix');
+    await run('checkout', '-q', 'feat/b');
+    assert.equal((await app.defaults(root)).defaultBase, 'refs/heads/feat/a');
+
+    // Once feat/a is merged into main, feat/b's parent falls back to main instead of stale feat/a.
+    await run('checkout', '-q', 'main');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'merge', '--no-ff', '-qm', 'Merge feat/a', featATip);
+    await run('checkout', '-q', 'feat/b');
+    assert.equal((await app.defaults(root)).defaultBase, 'refs/heads/main');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('stacked branch inference ignores own remote tracking refs, sibling branches, same-commit children, and tags', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-stack-edge-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(file: string, content: string, subject: string) {
+    await writeFile(join(root, file), content);
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString().trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    const baseSha = await commit('base.txt', 'v0\n', 'Init main');
+
+    // Sibling branch branched from old main commit before main advances.
+    await run('checkout', '-qb', 'feat/old');
+    await commit('old.txt', 'old\n', 'Old sibling');
+
+    // Main advances independently.
+    await run('checkout', '-q', 'main');
+    await commit('main.txt', 'main2\n', 'Advance main');
+
+    // New branch from old baseSha: must infer main, not sibling feat/old.
+    await run('checkout', '-qb', 'feat/new', baseSha);
+    const firstNewSha = await commit('new.txt', 'n1\n', 'New 1');
+    // Simulate own remote tracking branch lagging 1 commit behind local feat/new.
+    await run('update-ref', 'refs/remotes/origin/feat/new', firstNewSha);
+    const secondNewSha = await commit('new.txt', 'n2\n', 'New 2');
+    // Simulate a child branch created at the exact same commit as feat/new.
+    await run('branch', 'feat/child-same-sha', secondNewSha);
+    // Simulate both local and remote refs on feat/new for a child stacked on top.
+    await run('update-ref', 'refs/remotes/origin/feat/parent-mirror', secondNewSha);
+    await run('tag', 'v1.0', secondNewSha);
+
+    const app = review(repository, { async find() { return []; } });
+    const defaultsNew = await app.defaults(root);
+    assert.equal(defaultsNew.currentRef, 'refs/heads/feat/new');
+    assert.equal(defaultsNew.defaultBase, 'refs/heads/main');
+
+    // Tag as head should not suggest a parent branch.
+    const tagCmp = await app.compare(root, 'refs/heads/main', 'refs/tags/v1.0');
+    assert.equal(tagCmp.suggestedBase, null);
+
+    // Local parent branch is preferred over remote mirror pointing at the same commit.
+    await run('checkout', '-qb', 'feat/grandchild', secondNewSha);
+    await commit('grandchild.txt', 'g1\n', 'Grandchild');
+    await run('branch', '-D', 'feat/child-same-sha');
+    const defaultsGrandchild = await app.defaults(root);
+    assert.equal(defaultsGrandchild.defaultBase, 'refs/heads/feat/new');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -152,6 +152,11 @@ export function PrHeader({
   const totals = computeTotals(files);
   const viewedCount = files.filter(f => viewedFiles.has(f.after ?? f.before ?? '')).length;
   const showDiffControls = prTab === 'files';
+  const suggestedBaseRef = useMemo(() => {
+    const suggestedId = comparison && comparison.head.ref === headRef ? comparison.suggestedBase : null;
+    if (!suggestedId || suggestedId === baseRef || suggestedId === headRef) return null;
+    return refs.find(r => r.id === suggestedId) ?? null;
+  }, [baseRef, comparison, headRef, refs]);
   const pendingGroups = useMemo(() => collectPendingReviewGroups(threads), [threads]);
   const openThreads = useMemo(() =>
     threads
@@ -211,6 +216,17 @@ export function PrHeader({
             >
               <SwapIcon />
             </button>
+            {suggestedBaseRef && (
+              <button
+                type="button"
+                className="parent-base-btn"
+                title={`推定された親ブランチ ${suggestedBaseRef.name} を base にセット`}
+                onClick={() => onBaseChange(suggestedBaseRef.id)}
+              >
+                <span className="parent-base-label">親に合わせる:</span>
+                <span className="parent-base-name">{suggestedBaseRef.name}</span>
+              </button>
+            )}
             {comparison && (
               <code className="sha-range">
                 {shortSha(comparison.mergeBase)}…{shortSha(comparison.head.revision)}
