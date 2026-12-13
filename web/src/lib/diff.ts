@@ -417,3 +417,11 @@ export function findTargetHighlightRanges(
 
   return mergeRanges(ranges);
 }
+
+export function resolveFileDiffLayout(
+  layout: 'split' | 'unified',
+  diff: { left: unknown; right: unknown },
+): 'split' | 'unified' {
+  if (layout === 'unified' || !diff.left || !diff.right) return 'unified';
+  return 'split';
+}

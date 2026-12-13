@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff } from '../api';
 import { isThreadCodeOutdated } from '../lib/comments';
 import type { CommentSide, QuoteLineKind, ReviewThread } from '../lib/comments';
-import { inlineDiffRanges, shortSha } from '../lib/diff';
+import { inlineDiffRanges, resolveFileDiffLayout, shortSha } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
 import { Diffstat } from './Diffstat';
@@ -709,7 +709,7 @@ export const FileCard = memo(function FileCard({
               <div className="file-card-state">バイナリファイルのため差分を表示できません。</div>
             ) : !diffEntry.data.hunks.length ? (
               <div className="file-card-state">本文の差分はありません（リネームまたは権限のみの変更）。</div>
-            ) : layout === 'split' ? (
+            ) : resolveFileDiffLayout(layout, diffEntry.data) === 'split' ? (
               <SplitDiff
                 data={diffEntry.data}
                 filePath={filePath}

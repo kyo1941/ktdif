@@ -11,6 +11,7 @@ import {
   firstPreferredReferenceIndex,
   groupReferences,
   inlineDiffRanges,
+  resolveFileDiffLayout,
   tokenizeKotlinLine,
 } from '../web/src/lib/diff.ts';
 
@@ -138,4 +139,12 @@ test('findTargetHighlightRanges highlights exact symbols, multiple usages, decla
     findTargetHighlightRanges(tpl, [18], 'userName', true),
     [[18, 26]],
   );
+});
+
+test('resolveFileDiffLayout uses unified view for one-sided files even in split mode', () => {
+  const rev = { revision: 'a'.repeat(40), path: 'src/App.kt' };
+  assert.equal(resolveFileDiffLayout('split', { left: rev, right: rev }), 'split');
+  assert.equal(resolveFileDiffLayout('split', { left: null, right: rev }), 'unified');
+  assert.equal(resolveFileDiffLayout('split', { left: rev, right: null }), 'unified');
+  assert.equal(resolveFileDiffLayout('unified', { left: rev, right: rev }), 'unified');
 });
