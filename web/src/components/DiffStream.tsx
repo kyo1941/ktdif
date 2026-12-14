@@ -126,6 +126,7 @@ export function DiffStream({
             file={file}
             index={index}
             layout={layout}
+            mainPaneRef={mainPaneRef}
             collapsed={collapsedFiles.has(index)}
             viewed={viewedFiles.has(filePath)}
             diffEntry={diffCache[index]}

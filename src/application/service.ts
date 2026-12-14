@@ -12,7 +12,8 @@ import type {
   DiagramKind,
   DiagramSide,
 } from './diagrams.ts';
-import { decodeText, oneSided, parseHunks, textLines } from './diff.ts';
+import { decodeText, extractTypeScopes, oneSided, parseHunks, textLines } from './diff.ts';
+import type { ScopeSpan } from './diff.ts';
 import { requirePath, requirePosition, requireRevision, ReviewError } from './review.ts';
 import type { Position, Revision, Target } from './review.ts';
 
@@ -571,6 +572,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       validatedNew ? file(root, validatedNew) : null,
     ]);
     let hunks = [];
+    let scopes: { left: ScopeSpan[]; right: ScopeSpan[] } | undefined;
     const binary = left?.text === null || right?.text === null;
     if (!binary) {
       if (left && right) {
@@ -580,8 +582,13 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       } else if (right) {
         hunks = oneSided(right.text!, 'right');
       }
+      const leftScopes = left?.text ? extractTypeScopes(left.text) : [];
+      const rightScopes = right?.text ? extractTypeScopes(right.text) : [];
+      if (leftScopes.length || rightScopes.length) {
+        scopes = { left: leftScopes, right: rightScopes };
+      }
     }
-    return { left: validatedOld, right: validatedNew, binary, hunks };
+    return { left: validatedOld, right: validatedNew, binary, hunks, ...(scopes ? { scopes } : {}) };
   }
 
   function normalizeRevisions(revisions: string[]): string[] {
