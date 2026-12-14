@@ -817,3 +817,57 @@ test('hoverType resolves nested types via typeDefinition, declaration tokens, an
     await rm(worktree, { recursive: true, force: true });
   }
 });
+
+test('stacked branch inference prefers matching remote refs when comparing remote branches', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ktdif-stack-remote-'));
+  const run = (...args: string[]) => git(root, args);
+  async function commit(file: string, content: string, subject: string) {
+    await writeFile(join(root, file), content);
+    await run('add', '--all');
+    await run('-c', 'user.name=ktdif fixture', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', subject);
+    return (await run('rev-parse', 'HEAD')).toString().trim();
+  }
+
+  try {
+    await run('init', '-q', '-b', 'main');
+    const mainSha = await commit('base.txt', 'v0\n', 'Init main');
+    await run('update-ref', 'refs/remotes/origin/main', mainSha);
+
+    await run('checkout', '-qb', 'feat/a');
+    const featASha = await commit('a.txt', 'a1\n', 'Feat A');
+    await run('update-ref', 'refs/remotes/origin/feat/a', featASha);
+
+    await run('checkout', '-qb', 'feat/b');
+    const featBSha = await commit('b.txt', 'b1\n', 'Feat B');
+    await run('update-ref', 'refs/remotes/origin/feat/b', featBSha);
+
+    const app = review(repository, { async find() { return []; } });
+
+    // Local compare prefers local parent & local trunk.
+    assert.equal(
+      (await app.compare(root, 'refs/heads/main', 'refs/heads/feat/b')).suggestedBase,
+      'refs/heads/feat/a',
+    );
+    assert.equal(
+      (await app.compare(root, 'refs/heads/feat/b', 'refs/heads/feat/a')).suggestedBase,
+      'refs/heads/main',
+    );
+
+    // Remote compare (origin/...) prefers same-remote parent & same-remote trunk.
+    assert.equal(
+      (await app.compare(root, 'refs/remotes/origin/main', 'refs/remotes/origin/feat/b')).suggestedBase,
+      'refs/remotes/origin/feat/a',
+    );
+    assert.equal(
+      (await app.compare(root, 'refs/remotes/origin/feat/b', 'refs/remotes/origin/feat/a')).suggestedBase,
+      'refs/remotes/origin/main',
+    );
+    assert.equal(
+      (await app.compare(root, 'refs/remotes/origin/feat/a', 'refs/remotes/origin/main')).suggestedBase,
+      null,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

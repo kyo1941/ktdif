@@ -130,9 +130,23 @@ const MAX_ANCESTRY_SCAN = 500;
 const MAX_MINIMAL_COMMITS = 5;
 const MAX_PARENT_CANDIDATES = 30;
 
-function resolveTrunkBranch(refs: ReadonlyArray<GitRef>, originHead: string | null): string | null {
+function resolveTrunkBranch(
+  refs: ReadonlyArray<GitRef>,
+  originHead: string | null,
+  preferredRemote: string | null = null,
+): string | null {
   const ids = new Set(refs.map(ref => ref.id));
   const candidates: string[] = [];
+  if (preferredRemote) {
+    if (originHead?.startsWith(`refs/remotes/${preferredRemote}/`)) {
+      candidates.push(originHead);
+    }
+    candidates.push(
+      `refs/remotes/${preferredRemote}/main`,
+      `refs/remotes/${preferredRemote}/master`,
+      `refs/remotes/${preferredRemote}/develop`,
+    );
+  }
   if (originHead?.startsWith('refs/remotes/origin/')) {
     const shortName = originHead.slice('refs/remotes/origin/'.length);
     candidates.push('refs/heads/' + shortName, originHead);
@@ -150,6 +164,29 @@ function resolveTrunkBranch(refs: ReadonlyArray<GitRef>, originHead: string | nu
     refs[0]?.id ??
     null
   );
+}
+
+function remoteNameOfRef(ref: Pick<GitRef, 'kind' | 'name'>): string | null {
+  if (ref.kind !== 'remote') return null;
+  const slash = ref.name.indexOf('/');
+  return slash > 0 ? ref.name.slice(0, slash) : null;
+}
+
+function remoteNameOfCandidateId(id: string): string | null {
+  if (!id.startsWith('refs/remotes/')) return null;
+  const rest = id.slice('refs/remotes/'.length);
+  const slash = rest.indexOf('/');
+  return slash > 0 ? rest.slice(0, slash) : null;
+}
+
+function candidateLocalityRank(candidate: BranchCandidate, preferredRemote: string | null): number {
+  if (!preferredRemote) {
+    return candidate.kind === 'local' ? 0 : 1;
+  }
+  if (candidate.kind === 'remote') {
+    return remoteNameOfCandidateId(candidate.id) === preferredRemote ? 0 : 1;
+  }
+  return 2;
 }
 
 function remoteBranchShortName(remoteName: string): string | null {
@@ -233,7 +270,8 @@ export async function inferParentBranch(
   const headEntry = findBranchRef(refs, headRef);
   if (!headEntry) return null;
 
-  const trunkBase = resolveTrunkBranch(refs, originHead);
+  const preferredRemote = remoteNameOfRef(headEntry);
+  const trunkBase = resolveTrunkBranch(refs, originHead, preferredRemote);
   if (!trunkBase || trunkBase === headEntry.id) return null;
 
   const excluded = await collectCounterpartRefs(root, headEntry, refs);
@@ -314,7 +352,7 @@ export async function inferParentBranch(
       const aDirect = a.sha !== headSha && commitSet.has(a.sha) ? 0 : 1;
       const bDirect = b.sha !== headSha && commitSet.has(b.sha) ? 0 : 1;
       return aDirect - bDirect
-        || (a.kind === b.kind ? 0 : a.kind === 'local' ? -1 : 1)
+        || candidateLocalityRank(a, preferredRemote) - candidateLocalityRank(b, preferredRemote)
         || a.id.localeCompare(b.id);
     })
     .slice(0, MAX_PARENT_CANDIDATES);
@@ -338,7 +376,7 @@ export async function inferParentBranch(
   evaluated.sort((a, b) =>
     a.headDist - b.headDist
     || a.candDist - b.candDist
-    || (a.kind === b.kind ? 0 : a.kind === 'local' ? -1 : 1)
+    || candidateLocalityRank(a, preferredRemote) - candidateLocalityRank(b, preferredRemote)
     || a.id.localeCompare(b.id),
   );
   return evaluated[0].id;
