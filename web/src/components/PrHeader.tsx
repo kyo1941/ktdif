@@ -634,6 +634,7 @@ export function PrHeader({
                 type="button"
                 className={`segmented-btn${layout === 'split' ? ' active' : ''}`}
                 aria-pressed={layout === 'split'}
+                title="Split 表示に切替 (S)"
                 onClick={() => onLayoutChange('split')}
               >
                 Split
@@ -642,6 +643,7 @@ export function PrHeader({
                 type="button"
                 className={`segmented-btn${layout === 'unified' ? ' active' : ''}`}
                 aria-pressed={layout === 'unified'}
+                title="Unified 表示に切替 (S)"
                 onClick={() => onLayoutChange('unified')}
               >
                 Unified

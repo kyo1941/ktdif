@@ -511,3 +511,20 @@ export function resolveHunkRowScopes(
   if (formatScopePath(currentScopes) === formatScopePath(prevScopes)) return [];
   return currentScopes;
 }
+
+export interface KeyEventLike {
+  key: string;
+  code: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+}
+
+export function isDiffLayoutToggleShortcut(event: KeyEventLike): boolean {
+  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+    return false;
+  }
+  return event.code === 'KeyS' || event.key.toLowerCase() === 's';
+}

@@ -52,7 +52,8 @@ import {
 } from './lib/comments';
 import type { DiffViewContext, ReviewDecision, ReviewThread, ReviewThreadOrigin } from './lib/comments';
 import type { CommentActions } from './components/InlineCommentThread';
-import { computeNewRevisions, firstPreferredReferenceIndex, kotlinPath, shortSha } from './lib/diff';
+import { isEditableTarget } from './lib/diagramShortcuts';
+import { computeNewRevisions, firstPreferredReferenceIndex, isDiffLayoutToggleShortcut, kotlinPath, shortSha } from './lib/diff';
 import {
   buildRouteUrl,
   extractRoutePayload,
@@ -1279,6 +1280,14 @@ export function App() {
     setLayoutState(next);
   }, []);
 
+  const handleToggleLayout = useCallback(() => {
+    setLayoutState(prev => {
+      const next: DiffLayout = prev === 'split' ? 'unified' : 'split';
+      saveDiffLayout(next);
+      return next;
+    });
+  }, []);
+
   const handleModeChange = useCallback(async (nextMode: ReviewMode) => {
     if (!repo || mode === nextMode) return;
     if (mode === 'pr' && prTab === 'commits') {
@@ -1818,6 +1827,11 @@ export function App() {
         handleToggleSidebar();
         return;
       }
+      if (repo && prTab === 'files' && !isEditableTarget(event.target) && isDiffLayoutToggleShortcut(event)) {
+        event.preventDefault();
+        handleToggleLayout();
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (inspectorStateRef.current.open) {
         handleCloseInspector();
@@ -1827,7 +1841,7 @@ export function App() {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [handleCloseInspector, handleToggleInspector, handleToggleSidebar, repo, showStatus]);
+  }, [handleCloseInspector, handleToggleInspector, handleToggleLayout, handleToggleSidebar, prTab, repo, showStatus]);
 
   const resolvedRoute = useMemo<AppRouteState | null>(() => {
     if (!repo || inspectorLoading) return null;

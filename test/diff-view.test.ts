@@ -16,6 +16,7 @@ import {
   formatScopePath,
   groupReferences,
   inlineDiffRanges,
+  isDiffLayoutToggleShortcut,
   resolveFileDiffLayout,
   resolveHunkRowScopes,
   tokenizeKotlinLine,
@@ -221,4 +222,15 @@ test('hunk helpers strip git regex context and surface scope only when a later h
   assert.deepEqual(resolveHunkRowScopes(hunks, scopes, 1), []);
   assert.equal(formatScopePath(resolveHunkRowScopes(hunks, scopes, 2)), 'class ClassB');
   assert.equal(formatScopePath(enclosingScopesAt(scopes, 'before', 5)), 'class OldOnly');
+});
+
+test('isDiffLayoutToggleShortcut matches plain S only and ignores modifiers or IME composition', () => {
+  const base = { key: 's', code: 'KeyS', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false };
+  assert.equal(isDiffLayoutToggleShortcut(base), true);
+  assert.equal(isDiffLayoutToggleShortcut({ ...base, metaKey: true }), false);
+  assert.equal(isDiffLayoutToggleShortcut({ ...base, ctrlKey: true }), false);
+  assert.equal(isDiffLayoutToggleShortcut({ ...base, altKey: true }), false);
+  assert.equal(isDiffLayoutToggleShortcut({ ...base, shiftKey: true }), false);
+  assert.equal(isDiffLayoutToggleShortcut({ ...base, isComposing: true }), false);
+  assert.equal(isDiffLayoutToggleShortcut({ ...base, key: 'a', code: 'KeyA' }), false);
 });
