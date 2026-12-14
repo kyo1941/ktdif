@@ -124,11 +124,22 @@ export interface DiffHunk {
   rows: DiffRow[];
 }
 
+export interface ScopeSpan {
+  kind: string;
+  name: string;
+  startLine: number;
+  endLine: number;
+}
+
 export interface FileDiff {
   left: SourceRevision | null;
   right: SourceRevision | null;
   binary: boolean;
   hunks: DiffHunk[];
+  scopes?: {
+    left: ScopeSpan[];
+    right: ScopeSpan[];
+  };
 }
 
 export interface FileContent {

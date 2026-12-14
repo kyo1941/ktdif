@@ -425,3 +425,89 @@ export function resolveFileDiffLayout(
   if (layout === 'unified' || !diff.left || !diff.right) return 'unified';
   return 'split';
 }
+
+export interface ScopeSpanLike {
+  kind: string;
+  name: string;
+  startLine: number;
+  endLine: number;
+}
+
+export interface DiffScopesLike {
+  left?: ReadonlyArray<ScopeSpanLike>;
+  right?: ReadonlyArray<ScopeSpanLike>;
+}
+
+export interface DiffRowLike {
+  left: { number: number } | null;
+  right: { number: number } | null;
+}
+
+export interface DiffHunkLike {
+  header: string;
+  rows: ReadonlyArray<DiffRowLike>;
+}
+
+export interface DiffLineAnchor {
+  side: 'before' | 'after';
+  line: number;
+}
+
+export function enclosingScopesAt(
+  scopes: DiffScopesLike | undefined,
+  side: 'before' | 'after',
+  lineNumber: number,
+): ScopeSpanLike[] {
+  const list = side === 'before' ? scopes?.left : scopes?.right;
+  if (!list?.length || lineNumber <= 0) return [];
+  return list.filter(span => span.startLine < lineNumber && lineNumber <= span.endLine);
+}
+
+export function formatScopeLabel(span: Pick<ScopeSpanLike, 'kind' | 'name'>): string {
+  return span.name ? `${span.kind} ${span.name}` : span.kind;
+}
+
+export function formatScopePath(spans: ReadonlyArray<Pick<ScopeSpanLike, 'kind' | 'name'>>): string {
+  return spans.map(formatScopeLabel).join(' › ');
+}
+
+export function formatHunkRange(header: string): string {
+  const match = /^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/.exec(header);
+  return match ? match[1] : header;
+}
+
+function rowAnchor(row: DiffRowLike | undefined): DiffLineAnchor | null {
+  if (!row) return null;
+  if (row.right) return { side: 'after', line: row.right.number };
+  if (row.left) return { side: 'before', line: row.left.number };
+  return null;
+}
+
+export function firstDiffLineAnchor(hunks: ReadonlyArray<DiffHunkLike>): DiffLineAnchor | null {
+  for (const hunk of hunks) {
+    for (const row of hunk.rows) {
+      const anchor = rowAnchor(row);
+      if (anchor) return anchor;
+    }
+  }
+  return null;
+}
+
+export function resolveHunkRowScopes(
+  hunks: ReadonlyArray<DiffHunkLike>,
+  scopes: DiffScopesLike | undefined,
+  hunkIndex: number,
+): ScopeSpanLike[] {
+  if (hunkIndex <= 0 || !scopes) return [];
+  const current = hunks[hunkIndex];
+  const prev = hunks[hunkIndex - 1];
+  const currentAnchor = current ? rowAnchor(current.rows[0]) : null;
+  if (!currentAnchor) return [];
+  const currentScopes = enclosingScopesAt(scopes, currentAnchor.side, currentAnchor.line);
+  if (!currentScopes.length) return [];
+
+  const prevAnchor = prev ? rowAnchor(prev.rows[prev.rows.length - 1]) : null;
+  const prevScopes = prevAnchor ? enclosingScopesAt(scopes, prevAnchor.side, prevAnchor.line) : [];
+  if (formatScopePath(currentScopes) === formatScopePath(prevScopes)) return [];
+  return currentScopes;
+}

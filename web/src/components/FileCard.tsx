@@ -1,8 +1,19 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff } from '../api';
+import type { RefObject } from 'react';
+import type { Change, DiffHunk, DiffLayout, DiffLine, FileDiff, ScopeSpan } from '../api';
 import { isThreadCodeOutdated } from '../lib/comments';
 import type { CommentSide, QuoteLineKind, ReviewThread } from '../lib/comments';
-import { inlineDiffRanges, resolveFileDiffLayout, shortSha } from '../lib/diff';
+import {
+  enclosingScopesAt,
+  firstDiffLineAnchor,
+  formatHunkRange,
+  formatScopePath,
+  inlineDiffRanges,
+  resolveFileDiffLayout,
+  resolveHunkRowScopes,
+  shortSha,
+} from '../lib/diff';
+import type { DiffLineAnchor } from '../lib/diff';
 import { CodeSource } from './CodeSource';
 import type { SymbolSelectHandler } from './CodeSource';
 import { Diffstat } from './Diffstat';
@@ -50,6 +61,7 @@ interface FileCardProps {
   file: Change;
   index: number;
   layout: DiffLayout;
+  mainPaneRef: RefObject<HTMLElement | null>;
   collapsed: boolean;
   viewed: boolean;
   diffEntry: DiffCacheEntry | undefined;
@@ -60,6 +72,33 @@ interface FileCardProps {
   onToggleViewed: (index: number, filePath: string, checked: boolean) => void;
   onRetryDiff: (index: number) => void;
   onSymbolClick: SymbolSelectHandler;
+}
+
+function ScopeBreadcrumbs({ scopes }: { scopes: ReadonlyArray<ScopeSpan> }) {
+  return (
+    <>
+      {scopes.map((scope, idx) => (
+        <span key={`${scope.startLine}:${scope.kind}:${scope.name}`} className="scope-crumb">
+          {idx > 0 && <span className="scope-crumb-sep" aria-hidden="true">›</span>}
+          <span className="scope-crumb-kind">{scope.kind}</span>
+          {scope.name && <span className="scope-crumb-name">{scope.name}</span>}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function HunkRow({ header, scopes }: { header: string; scopes: ReadonlyArray<ScopeSpan> }) {
+  return (
+    <div className="hunk-row">
+      <span className="hunk-range">{formatHunkRange(header)}</span>
+      {scopes.length > 0 && (
+        <span className="hunk-scope" title={formatScopePath(scopes)}>
+          <ScopeBreadcrumbs scopes={scopes} />
+        </span>
+      )}
+    </div>
+  );
 }
 
 function PathLabel({ file }: { file: Change }) {
@@ -292,109 +331,118 @@ function SplitDiff({
         </div>
       </div>
       <div className="diff-grid">
-        {hunks.map((hunk: DiffHunk, hunkIndex: number) => (
-          <div key={hunkIndex} style={{ display: 'contents' }}>
-            {hunk.header && <div className="hunk-row">{hunk.header}</div>}
-            {hunk.rows.map((row, rowIndex) => {
-              const inline = row.left?.kind === 'deletion' && row.right?.kind === 'addition'
-                ? inlineDiffRanges(row.left.text, row.right.text)
-                : null;
-              const leftThreads = row.left ? (threadsByAnchor.get(`before:${row.left.number}`) ?? []) : [];
-              const rightThreads = row.right ? (threadsByAnchor.get(`after:${row.right.number}`) ?? []) : [];
-              const leftComposer = composer && composer.side === 'before' && row.left?.number === composer.endLine
-                ? composer
-                : null;
-              const rightComposer = composer && composer.side === 'after' && row.right?.number === composer.endLine
-                ? composer
-                : null;
-              const leftSelected = row.left ? isLineInRange('before', row.left.number, activeRange) : false;
-              const rightSelected = row.right ? isLineInRange('after', row.right.number, activeRange) : false;
+        {hunks.map((hunk: DiffHunk, hunkIndex: number) => {
+          const hunkScopes = resolveHunkRowScopes(hunks, data.scopes, hunkIndex);
+          return (
+            <div key={hunkIndex} style={{ display: 'contents' }}>
+              {hunk.header && <HunkRow header={hunk.header} scopes={hunkScopes} />}
+              {hunk.rows.map((row, rowIndex) => {
+                const inline = row.left?.kind === 'deletion' && row.right?.kind === 'addition'
+                  ? inlineDiffRanges(row.left.text, row.right.text)
+                  : null;
+                const leftThreads = row.left ? (threadsByAnchor.get(`before:${row.left.number}`) ?? []) : [];
+                const rightThreads = row.right ? (threadsByAnchor.get(`after:${row.right.number}`) ?? []) : [];
+                const leftComposer = composer && composer.side === 'before' && row.left?.number === composer.endLine
+                  ? composer
+                  : null;
+                const rightComposer = composer && composer.side === 'after' && row.right?.number === composer.endLine
+                  ? composer
+                  : null;
+                const leftSelected = row.left ? isLineInRange('before', row.left.number, activeRange) : false;
+                const rightSelected = row.right ? isLineInRange('after', row.right.number, activeRange) : false;
+                const scopeLine = row.right
+                  ? `after:${row.right.number}`
+                  : row.left
+                    ? `before:${row.left.number}`
+                    : undefined;
 
-              return (
-                <div key={rowIndex} style={{ display: 'contents' }}>
-                  <div
-                    className={`code-line ${row.left?.kind ?? 'blank'}${leftSelected ? ' range-selected' : ''}`}
-                    data-diff-line={row.left ? `before:${row.left.number}` : undefined}
-                    onMouseEnter={() => {
-                      if (row.left) onHoverLineDrag('before', row.left.number);
-                    }}
-                  >
-                    {row.left && (
-                      <>
-                        <span
-                          className="line-num commentable"
-                          title={`クリックまたはドラッグで行範囲にコメント (変更前 L${row.left.number})`}
-                          onMouseDown={event => {
-                            if (event.button !== 0) return;
-                            event.preventDefault();
-                            onStartLineDrag('before', row.left!.number);
-                          }}
-                        >
-                          <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
-                          <span className="line-num-text">{row.left.number}</span>
-                        </span>
-                        <span className="line-sign">{row.left.kind === 'deletion' ? '−' : ''}</span>
-                        <CodeSource
-                          text={row.left.text}
-                          source={left}
-                          lineNumber={row.left.number}
-                          range={inline?.left ?? null}
-                          markClass={row.left.kind === 'deletion' ? 'word-del' : ''}
-                          side="before"
-                          onSymbolClick={onSymbolClick}
-                        />
-                      </>
-                    )}
+                return (
+                  <div key={rowIndex} style={{ display: 'contents' }}>
+                    <div
+                      className={`code-line ${row.left?.kind ?? 'blank'}${leftSelected ? ' range-selected' : ''}`}
+                      data-diff-line={row.left ? `before:${row.left.number}` : undefined}
+                      onMouseEnter={() => {
+                        if (row.left) onHoverLineDrag('before', row.left.number);
+                      }}
+                    >
+                      {row.left && (
+                        <>
+                          <span
+                            className="line-num commentable"
+                            title={`クリックまたはドラッグで行範囲にコメント (変更前 L${row.left.number})`}
+                            onMouseDown={event => {
+                              if (event.button !== 0) return;
+                              event.preventDefault();
+                              onStartLineDrag('before', row.left!.number);
+                            }}
+                          >
+                            <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                            <span className="line-num-text">{row.left.number}</span>
+                          </span>
+                          <span className="line-sign">{row.left.kind === 'deletion' ? '−' : ''}</span>
+                          <CodeSource
+                            text={row.left.text}
+                            source={left}
+                            lineNumber={row.left.number}
+                            range={inline?.left ?? null}
+                            markClass={row.left.kind === 'deletion' ? 'word-del' : ''}
+                            side="before"
+                            onSymbolClick={onSymbolClick}
+                          />
+                        </>
+                      )}
+                    </div>
+                    <div
+                      className={`code-line right-side ${row.right?.kind ?? 'blank'}${rightSelected ? ' range-selected' : ''}`}
+                      data-diff-line={row.right ? `after:${row.right.number}` : undefined}
+                      data-scope-line={scopeLine}
+                      onMouseEnter={() => {
+                        if (row.right) onHoverLineDrag('after', row.right.number);
+                      }}
+                    >
+                      {row.right && (
+                        <>
+                          <span
+                            className="line-num commentable"
+                            title={`クリックまたはドラッグで行範囲にコメント (変更後 L${row.right.number})`}
+                            onMouseDown={event => {
+                              if (event.button !== 0) return;
+                              event.preventDefault();
+                              onStartLineDrag('after', row.right!.number);
+                            }}
+                          >
+                            <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                            <span className="line-num-text">{row.right.number}</span>
+                          </span>
+                          <span className="line-sign">{row.right.kind === 'addition' ? '+' : ''}</span>
+                          <CodeSource
+                            text={row.right.text}
+                            source={right}
+                            lineNumber={row.right.number}
+                            range={inline?.right ?? null}
+                            markClass={row.right.kind === 'addition' ? 'word-add' : ''}
+                            side="after"
+                            onSymbolClick={onSymbolClick}
+                          />
+                        </>
+                      )}
+                    </div>
+                    <SplitThreadRow
+                      leftThreads={leftThreads}
+                      rightThreads={rightThreads}
+                      leftComposer={leftComposer}
+                      rightComposer={rightComposer}
+                      filePath={filePath}
+                      lineLookup={lineLookup}
+                      commentActions={commentActions}
+                      onCloseComposer={onCloseComposer}
+                    />
                   </div>
-                  <div
-                    className={`code-line right-side ${row.right?.kind ?? 'blank'}${rightSelected ? ' range-selected' : ''}`}
-                    data-diff-line={row.right ? `after:${row.right.number}` : undefined}
-                    onMouseEnter={() => {
-                      if (row.right) onHoverLineDrag('after', row.right.number);
-                    }}
-                  >
-                    {row.right && (
-                      <>
-                        <span
-                          className="line-num commentable"
-                          title={`クリックまたはドラッグで行範囲にコメント (変更後 L${row.right.number})`}
-                          onMouseDown={event => {
-                            if (event.button !== 0) return;
-                            event.preventDefault();
-                            onStartLineDrag('after', row.right!.number);
-                          }}
-                        >
-                          <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
-                          <span className="line-num-text">{row.right.number}</span>
-                        </span>
-                        <span className="line-sign">{row.right.kind === 'addition' ? '+' : ''}</span>
-                        <CodeSource
-                          text={row.right.text}
-                          source={right}
-                          lineNumber={row.right.number}
-                          range={inline?.right ?? null}
-                          markClass={row.right.kind === 'addition' ? 'word-add' : ''}
-                          side="after"
-                          onSymbolClick={onSymbolClick}
-                        />
-                      </>
-                    )}
-                  </div>
-                  <SplitThreadRow
-                    leftThreads={leftThreads}
-                    rightThreads={rightThreads}
-                    leftComposer={leftComposer}
-                    rightComposer={rightComposer}
-                    filePath={filePath}
-                    lineLookup={lineLookup}
-                    commentActions={commentActions}
-                    onCloseComposer={onCloseComposer}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        ))}
+                );
+              })}
+            </div>
+          );
+        })}
       </div>
     </>
   );
@@ -465,76 +513,80 @@ function UnifiedDiff({
   const { left, right, hunks } = data;
   return (
     <div className="diff-unified">
-      {hunks.map((hunk, hunkIndex) => (
-        <div key={hunkIndex}>
-          {hunk.header && <div className="hunk-row">{hunk.header}</div>}
-          {buildUnifiedRows(hunk).map((item, idx) => {
-            const leftThreads = item.leftNum !== null ? (threadsByAnchor.get(`before:${item.leftNum}`) ?? []) : [];
-            const rightThreads = item.rightNum !== null ? (threadsByAnchor.get(`after:${item.rightNum}`) ?? []) : [];
-            const rowThreads = [...leftThreads, ...rightThreads];
-            const rowComposer = composer && (
-              (composer.side === 'before' && item.leftNum === composer.endLine && item.side === 'before') ||
-              (composer.side === 'after' && item.rightNum === composer.endLine && item.side === 'after')
-            ) ? composer : null;
-            const selected = isLineInRange(item.side, item.line.number, activeRange);
+      {hunks.map((hunk, hunkIndex) => {
+        const hunkScopes = resolveHunkRowScopes(hunks, data.scopes, hunkIndex);
+        return (
+          <div key={hunkIndex}>
+            {hunk.header && <HunkRow header={hunk.header} scopes={hunkScopes} />}
+            {buildUnifiedRows(hunk).map((item, idx) => {
+              const leftThreads = item.leftNum !== null ? (threadsByAnchor.get(`before:${item.leftNum}`) ?? []) : [];
+              const rightThreads = item.rightNum !== null ? (threadsByAnchor.get(`after:${item.rightNum}`) ?? []) : [];
+              const rowThreads = [...leftThreads, ...rightThreads];
+              const rowComposer = composer && (
+                (composer.side === 'before' && item.leftNum === composer.endLine && item.side === 'before') ||
+                (composer.side === 'after' && item.rightNum === composer.endLine && item.side === 'after')
+              ) ? composer : null;
+              const selected = isLineInRange(item.side, item.line.number, activeRange);
 
-            return (
-              <div key={idx}>
-                <div
-                  className={`code-line ${item.line.kind}${selected ? ' range-selected' : ''}`}
-                  data-diff-line={`${item.side}:${item.line.number}`}
-                  data-diff-before={item.leftNum ?? undefined}
-                  onMouseEnter={() => onHoverLineDrag(item.side, item.line.number)}
-                >
-                  <span
-                    className="line-num commentable"
-                    title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
-                    onMouseDown={event => {
-                      if (event.button !== 0) return;
-                      event.preventDefault();
-                      onStartLineDrag(item.side, item.line.number);
-                    }}
+              return (
+                <div key={idx}>
+                  <div
+                    className={`code-line ${item.line.kind}${selected ? ' range-selected' : ''}`}
+                    data-diff-line={`${item.side}:${item.line.number}`}
+                    data-scope-line={`${item.side}:${item.line.number}`}
+                    data-diff-before={item.leftNum ?? undefined}
+                    onMouseEnter={() => onHoverLineDrag(item.side, item.line.number)}
                   >
-                    <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
-                    <span className="line-num-text">{item.leftNum ?? ''}</span>
-                  </span>
-                  <span
-                    className="line-num commentable"
-                    title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
-                    onMouseDown={event => {
-                      if (event.button !== 0) return;
-                      event.preventDefault();
-                      onStartLineDrag(item.side, item.line.number);
-                    }}
-                  >
-                    {item.rightNum ?? ''}
-                  </span>
-                  <span className="line-sign">
-                    {item.line.kind === 'addition' ? '+' : item.line.kind === 'deletion' ? '−' : ''}
-                  </span>
-                  <CodeSource
-                    text={item.line.text}
-                    source={item.side === 'before' ? left : right}
-                    lineNumber={item.line.number}
-                    range={item.range}
-                    markClass={item.line.kind === 'addition' ? 'word-add' : item.line.kind === 'deletion' ? 'word-del' : ''}
-                    side={item.side}
-                    onSymbolClick={onSymbolClick}
+                    <span
+                      className="line-num commentable"
+                      title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
+                      onMouseDown={event => {
+                        if (event.button !== 0) return;
+                        event.preventDefault();
+                        onStartLineDrag(item.side, item.line.number);
+                      }}
+                    >
+                      <span className="line-plus-badge" aria-hidden="true"><PlusIcon /></span>
+                      <span className="line-num-text">{item.leftNum ?? ''}</span>
+                    </span>
+                    <span
+                      className="line-num commentable"
+                      title={`クリックまたはドラッグで行範囲にコメント (L${item.line.number})`}
+                      onMouseDown={event => {
+                        if (event.button !== 0) return;
+                        event.preventDefault();
+                        onStartLineDrag(item.side, item.line.number);
+                      }}
+                    >
+                      {item.rightNum ?? ''}
+                    </span>
+                    <span className="line-sign">
+                      {item.line.kind === 'addition' ? '+' : item.line.kind === 'deletion' ? '−' : ''}
+                    </span>
+                    <CodeSource
+                      text={item.line.text}
+                      source={item.side === 'before' ? left : right}
+                      lineNumber={item.line.number}
+                      range={item.range}
+                      markClass={item.line.kind === 'addition' ? 'word-add' : item.line.kind === 'deletion' ? 'word-del' : ''}
+                      side={item.side}
+                      onSymbolClick={onSymbolClick}
+                    />
+                  </div>
+                  <ThreadSlot
+                    threads={rowThreads}
+                    composer={rowComposer}
+                    filePath={filePath}
+                    lineLookup={lineLookup}
+                    commentActions={commentActions}
+                    onCloseComposer={onCloseComposer}
                   />
                 </div>
-                <ThreadSlot
-                  threads={rowThreads}
-                  composer={rowComposer}
-                  filePath={filePath}
-                  lineLookup={lineLookup}
-                  commentActions={commentActions}
-                  onCloseComposer={onCloseComposer}
-                />
-              </div>
-            );
-          })}
-        </div>
-      ))}
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -543,6 +595,7 @@ export const FileCard = memo(function FileCard({
   file,
   index,
   layout,
+  mainPaneRef,
   collapsed,
   viewed,
   diffEntry,
@@ -557,11 +610,100 @@ export const FileCard = memo(function FileCard({
   const [copied, setCopied] = useState(false);
   const [composer, setComposer] = useState<ComposerRange | null>(null);
   const [drag, setDrag] = useState<DragSelection | null>(null);
+  const [scrollAnchor, setScrollAnchor] = useState<DiffLineAnchor | null>(null);
   const dragRef = useRef<DragSelection | null>(null);
   dragRef.current = drag;
+  const cardNodeRef = useRef<HTMLElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const scopeBarRef = useRef<HTMLDivElement | null>(null);
 
   const filePath = file.after ?? file.before ?? '';
   const openCount = threads.filter(t => t.status === 'open').length;
+  const diffData = diffEntry?.status === 'loaded' ? diffEntry.data : undefined;
+  const hasScopes = Boolean(diffData?.scopes && (diffData.scopes.left.length > 0 || diffData.scopes.right.length > 0));
+  const initialAnchor = useMemo(
+    () => (diffData ? firstDiffLineAnchor(diffData.hunks) : null),
+    [diffData],
+  );
+
+  useEffect(() => {
+    setScrollAnchor(null);
+  }, [diffData, layout, collapsed]);
+
+  useEffect(() => {
+    if (collapsed || !hasScopes || !diffData) return;
+    const pane = mainPaneRef.current;
+    if (!pane) return;
+
+    let rafId = 0;
+    const updateAnchor = () => {
+      rafId = 0;
+      const card = cardNodeRef.current;
+      const header = headerRef.current;
+      if (!card || !header) return;
+
+      const paneRect = pane.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      if (cardRect.bottom <= paneRect.top || cardRect.top >= paneRect.bottom) return;
+
+      if (cardRect.top >= paneRect.top) {
+        setScrollAnchor(prev => (prev === null ? prev : null));
+        return;
+      }
+
+      const headerBottom = header.getBoundingClientRect().bottom;
+      const scopeBarHeight = scopeBarRef.current?.getBoundingClientRect().height ?? 0;
+      // 非表示から表示へ切り替わる瞬間に宣言行が押し戻されて再表示・再非表示を繰り返さないよう、
+      // バー未表示時はバー高さ分だけ宣言行が上に抜けてから切り替える。
+      const thresholdY = scopeBarHeight > 0 ? headerBottom + scopeBarHeight + 1 : headerBottom - 26;
+
+      const lineNodes = card.querySelectorAll<HTMLElement>('[data-scope-line]');
+      if (!lineNodes.length) return;
+
+      let lo = 0;
+      let hi = lineNodes.length - 1;
+      let matchIdx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (lineNodes[mid].getBoundingClientRect().bottom > thresholdY) {
+          matchIdx = mid;
+          hi = mid - 1;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      if (matchIdx < 0) return;
+
+      const raw = lineNodes[matchIdx].dataset.scopeLine;
+      if (!raw) return;
+      const sep = raw.indexOf(':');
+      const side = raw.slice(0, sep);
+      const line = Number(raw.slice(sep + 1));
+      if ((side !== 'before' && side !== 'after') || !Number.isSafeInteger(line)) return;
+
+      setScrollAnchor(prev => (prev && prev.side === side && prev.line === line ? prev : { side, line }));
+    };
+
+    const schedule = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(updateAnchor);
+    };
+
+    schedule();
+    pane.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      pane.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [collapsed, diffData, hasScopes, layout, mainPaneRef]);
+
+  const activeAnchor = scrollAnchor ?? initialAnchor;
+  const stickyScopes = useMemo(() => {
+    if (collapsed || !diffData?.scopes || !activeAnchor) return [];
+    return enclosingScopesAt(diffData.scopes, activeAnchor.side, activeAnchor.line);
+  }, [activeAnchor, collapsed, diffData?.scopes]);
 
   const lineLookup = useMemo(() => {
     const map = new Map<string, LineLookupEntry>();
@@ -649,48 +791,63 @@ export const FileCard = memo(function FileCard({
 
   return (
     <article
-      ref={node => registerCard(index, node)}
+      ref={node => {
+        cardNodeRef.current = node;
+        registerCard(index, node);
+      }}
       data-file-index={index}
       className={`file-card${collapsed ? ' collapsed' : ''}${viewed ? ' viewed' : ''}`}
     >
-      <header className="file-card-header">
-        <div className="file-card-left">
-          <button
-            type="button"
-            className="icon-btn collapse-btn"
-            title="折りたたむ / 展開"
-            aria-label={`${filePath} を折りたたむ / 展開`}
-            onClick={() => onToggleCollapse(index)}
-          >
-            <ChevronIcon />
-          </button>
-          <span className={`status-badge ${file.status}`}>{file.status}</span>
-          <PathLabel file={file} />
-          <button type="button" className="icon-btn copy-path-btn" title="ファイルパスをコピー" onClick={copyPath}>
-            {copied ? '済' : 'コピー'}
-          </button>
-        </div>
+      <div className="file-card-sticky">
+        <header ref={headerRef} className="file-card-header">
+          <div className="file-card-left">
+            <button
+              type="button"
+              className="icon-btn collapse-btn"
+              title="折りたたむ / 展開"
+              aria-label={`${filePath} を折りたたむ / 展開`}
+              onClick={() => onToggleCollapse(index)}
+            >
+              <ChevronIcon />
+            </button>
+            <span className={`status-badge ${file.status}`}>{file.status}</span>
+            <PathLabel file={file} />
+            <button type="button" className="icon-btn copy-path-btn" title="ファイルパスをコピー" onClick={copyPath}>
+              {copied ? '済' : 'コピー'}
+            </button>
+          </div>
 
-        <div className="file-card-right">
-          {openCount > 0 && (
-            <span className="file-comment-badge" title={`Open コメント ${openCount} 件`}>
-              <CommentIcon />
-              {openCount}
+          <div className="file-card-right">
+            {openCount > 0 && (
+              <span className="file-comment-badge" title={`Open コメント ${openCount} 件`}>
+                <CommentIcon />
+                {openCount}
+              </span>
+            )}
+            <span className="file-card-stat">
+              <Diffstat additions={file.additions} deletions={file.deletions} />
             </span>
-          )}
-          <span className="file-card-stat">
-            <Diffstat additions={file.additions} deletions={file.deletions} />
-          </span>
-          <label className={`viewed-toggle${viewed ? ' checked' : ''}`}>
-            <input
-              type="checkbox"
-              checked={viewed}
-              onChange={e => onToggleViewed(index, filePath, e.target.checked)}
-            />
-            <span>確認済み</span>
-          </label>
-        </div>
-      </header>
+            <label className={`viewed-toggle${viewed ? ' checked' : ''}`}>
+              <input
+                type="checkbox"
+                checked={viewed}
+                onChange={e => onToggleViewed(index, filePath, e.target.checked)}
+              />
+              <span>確認済み</span>
+            </label>
+          </div>
+        </header>
+
+        {!collapsed && stickyScopes.length > 0 && (
+          <div
+            ref={scopeBarRef}
+            className="file-scope-bar"
+            title={formatScopePath(stickyScopes)}
+          >
+            <ScopeBreadcrumbs scopes={stickyScopes} />
+          </div>
+        )}
+      </div>
 
       {!collapsed && (
         <div className="file-card-body">

@@ -1389,14 +1389,17 @@ input[type="search"]:hover {
   scroll-margin-top: 12px;
 }
 
-.file-card.viewed > .file-card-header {
+.file-card-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+
+.file-card.viewed .file-card-header {
   background: var(--bg-subtle);
 }
 
 .file-card-header {
-  position: sticky;
-  top: 0;
-  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1409,6 +1412,41 @@ input[type="search"]:hover {
 
 .file-card.collapsed .file-card-header {
   border-bottom-color: transparent;
+}
+
+.file-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 3px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font: 11.5px/1.5 var(--mono);
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.scope-crumb {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.scope-crumb-sep {
+  margin: 0 6px;
+  color: var(--text-muted);
+}
+
+.scope-crumb-kind {
+  color: var(--text-muted);
+}
+
+.scope-crumb-name {
+  color: var(--text);
+  font-weight: 500;
 }
 
 .file-card-left {
@@ -1567,11 +1605,32 @@ input[type="search"]:hover {
 
 .hunk-row {
   grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 4px 12px;
   background: var(--hunk-bg);
   color: var(--hunk-text);
   border-block: 1px solid var(--border);
   font: 11.5px/1.65 var(--mono);
+  min-width: 0;
+}
+
+.hunk-range {
+  flex: none;
+}
+
+.hunk-scope {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hunk-scope .scope-crumb-name {
+  color: var(--hunk-text);
 }
 
 .hunk-row:first-child {
