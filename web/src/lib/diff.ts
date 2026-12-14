@@ -528,3 +528,50 @@ export function isDiffLayoutToggleShortcut(event: KeyEventLike): boolean {
   }
   return event.code === 'KeyS' || event.key.toLowerCase() === 's';
 }
+
+export interface HoverSignatureToken extends CodeToken {
+  hoverType?: {
+    typeName: string;
+    qualifier: string;
+  };
+}
+
+const DECL_TYPE_KEYWORDS = new Set(['class', 'interface', 'object', 'typealias']);
+
+export function tokenizeHoverSignatureLine(line: string): HoverSignatureToken[] {
+  const tokens = tokenizeKotlinLine(line, true);
+  return tokens.map((token, index): HoverSignatureToken => {
+    if (token.kind !== 'type') return token;
+    if (token.text.length <= 1 || /^[A-Z0-9]+_[A-Z0-9_]+$/.test(token.text)) return token;
+
+    // Skip the declared type name itself (e.g. `data class Foo`) so hovering a card's own title doesn't loop.
+    let prev = index - 1;
+    while (prev >= 0 && tokens[prev].kind === 'plain' && /^\s+$/.test(tokens[prev].text)) {
+      prev--;
+    }
+    if (prev >= 0 && tokens[prev].kind === 'keyword' && DECL_TYPE_KEYWORDS.has(tokens[prev].text)) {
+      return token;
+    }
+
+    const parts = [token.text];
+    let cursor = index;
+    while (cursor >= 2) {
+      const dot = tokens[cursor - 1];
+      const seg = tokens[cursor - 2];
+      if (dot.kind === 'plain' && dot.text === '.' && (seg.kind === 'type' || seg.kind === 'symbol')) {
+        parts.unshift(seg.text);
+        cursor -= 2;
+      } else {
+        break;
+      }
+    }
+
+    return {
+      ...token,
+      hoverType: {
+        typeName: token.text,
+        qualifier: parts.join('.'),
+      },
+    };
+  });
+}

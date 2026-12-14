@@ -19,6 +19,7 @@ import {
   isDiffLayoutToggleShortcut,
   resolveFileDiffLayout,
   resolveHunkRowScopes,
+  tokenizeHoverSignatureLine,
   tokenizeKotlinLine,
 } from '../web/src/lib/diff.ts';
 
@@ -233,4 +234,25 @@ test('isDiffLayoutToggleShortcut matches plain S only and ignores modifiers or I
   assert.equal(isDiffLayoutToggleShortcut({ ...base, shiftKey: true }), false);
   assert.equal(isDiffLayoutToggleShortcut({ ...base, isComposing: true }), false);
   assert.equal(isDiffLayoutToggleShortcut({ ...base, key: 'a', code: 'KeyA' }), false);
+});
+
+test('tokenizeHoverSignatureLine attaches qualified hoverType info while skipping self declarations and generics', () => {
+  const propTokens = tokenizeHoverSignatureLine('val cartPage: AddRecipesInBulkPage.Cart');
+  assert.deepEqual(
+    propTokens.filter(t => t.hoverType).map(t => t.hoverType),
+    [
+      { typeName: 'AddRecipesInBulkPage', qualifier: 'AddRecipesInBulkPage' },
+      { typeName: 'Cart', qualifier: 'AddRecipesInBulkPage.Cart' },
+    ],
+  );
+
+  const declTokens = tokenizeHoverSignatureLine('data class BulkState<T>(val page: Page, val limit: Int = MAX_SIZE) : BaseState');
+  assert.deepEqual(
+    declTokens.filter(t => t.hoverType).map(t => t.hoverType),
+    [
+      { typeName: 'Page', qualifier: 'Page' },
+      { typeName: 'Int', qualifier: 'Int' },
+      { typeName: 'BaseState', qualifier: 'BaseState' },
+    ],
+  );
 });

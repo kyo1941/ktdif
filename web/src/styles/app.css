@@ -1822,6 +1822,23 @@ input[type="search"]:hover {
   pointer-events: auto;
 }
 
+.symbol-hover-card.is-nested {
+  border-left: 2px solid var(--accent);
+}
+
+.hover-type-link {
+  border-radius: 3px;
+  text-decoration: underline dotted color-mix(in srgb, var(--tok-type) 45%, transparent);
+  text-underline-offset: 2px;
+  transition: background 90ms ease;
+}
+
+.hover-type-link:hover,
+.hover-type-link.active {
+  background: var(--symbol-hover-bg);
+  text-decoration: underline solid var(--accent);
+}
+
 .symbol-hover-code {
   margin: 0;
   padding: 8px 11px;

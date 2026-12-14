@@ -108,6 +108,11 @@ export interface HoverInfo {
   docs?: string;
 }
 
+export interface HoverTypeResult {
+  hover: HoverInfo | null;
+  target?: DefinitionTarget;
+}
+
 export interface DiffLine {
   number: number;
   text: string;
@@ -317,6 +322,18 @@ export const api = {
   },
   hover(repoId: string, source: SourceRevision, position: SourcePosition, signal?: AbortSignal) {
     return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position }, signal);
+  },
+  hoverType(
+    repoId: string,
+    params: {
+      revision: string;
+      typeName: string;
+      qualifier?: string;
+      origin?: { path: string; line: number; character: number } | null;
+    },
+    signal?: AbortSignal,
+  ) {
+    return request<HoverTypeResult>('hover/type', repoId, {}, params, signal);
   },
   diagram(
     repoId: string,
