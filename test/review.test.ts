@@ -716,3 +716,104 @@ test('stacked branch inference ignores own remote tracking refs, sibling branche
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('hoverType resolves nested types via typeDefinition, declaration tokens, and workspace symbols', async () => {
+  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-hover-type-'));
+  const rev = '4'.repeat(40);
+  try {
+    await mkdir(join(worktree, 'src'));
+    await writeFile(
+      join(worktree, 'src/Usage.kt'),
+      'package demo\n\nfun demo(s: State) {\n  val p = s.page\n  start(p)\n}\n',
+    );
+    await writeFile(
+      join(worktree, 'src/Types.kt'),
+      [
+        'package demo',
+        '',
+        'data class State(val page: Page.Cart)',
+        'sealed interface Page {',
+        '  data class Cart(val count: Int) : Page',
+        '}',
+        'fun start(editor: Editor): State = TODO()',
+        'interface Editor',
+      ].join('\n') + '\n',
+    );
+
+    const fakeRepo = {
+      ...repository,
+      async blob() {
+        throw new Error('worktree should serve files');
+      },
+    };
+    const app = review(fakeRepo, {
+      worktreeRoot: (_root, revision) => (revision === rev ? worktree : null),
+      status: (_root, revisions) => revisions.map(revision => ({ revision, status: 'ready' })),
+      async find(_root, source, position) {
+        if (source.path === 'src/Usage.kt' && position.line === 4) {
+          return [{ revision: rev, path: 'src/Types.kt', line: 6, character: 4 }];
+        }
+        if (source.path === 'src/Types.kt' && position.line === 6 && position.character >= 18 && position.character <= 24) {
+          return [{ revision: rev, path: 'src/Types.kt', line: 7, character: 10 }];
+        }
+        return [];
+      },
+      async typeDefinition(_root, source, position) {
+        if (source.path === 'src/Usage.kt' && position.line === 3) {
+          return [{ revision: rev, path: 'src/Types.kt', line: 4, character: 13 }];
+        }
+        return [];
+      },
+      async workspaceSymbols(_root, revision, query) {
+        if (query === 'Page') {
+          return [{ revision, path: 'src/Types.kt', line: 3, character: 17, name: 'Page', kind: 11 }];
+        }
+        return [];
+      },
+      async hover(_root, source, position) {
+        if (source.path === 'src/Types.kt' && position.line === 4) {
+          return { signature: 'data class Cart(val count: Int) : Page' };
+        }
+        if (source.path === 'src/Types.kt' && position.line === 6 && position.character >= 18) {
+          return { signature: 'interface Editor' };
+        }
+        if (source.path === 'src/Types.kt' && position.line === 3) {
+          return { signature: 'sealed interface Page' };
+        }
+        return null;
+      },
+    });
+
+    // 1. Inferred variable `val p = s.page` -> typeDefinition resolves Cart directly.
+    const cart = await app.hoverType('/repo', {
+      revision: rev,
+      typeName: 'Cart',
+      qualifier: 'Page.Cart',
+      origin: { path: 'src/Usage.kt', line: 3, character: 6 },
+    });
+    assert.deepEqual(cart.hover, { signature: 'data class Cart(val count: Int) : Page' });
+    assert.deepEqual(cart.target, { revision: rev, path: 'src/Types.kt', line: 4, character: 13 });
+
+    // 2. Call site `start(p)` -> definition finds `fun start(editor: Editor)` -> hovers `Editor` token.
+    const editor = await app.hoverType('/repo', {
+      revision: rev,
+      typeName: 'Editor',
+      qualifier: 'Editor',
+      origin: { path: 'src/Usage.kt', line: 4, character: 2 },
+    });
+    assert.deepEqual(editor.hover, { signature: 'interface Editor' });
+    assert.deepEqual(editor.target, { revision: rev, path: 'src/Types.kt', line: 7, character: 10 });
+
+    // 3. Outer qualifier `Page` (not direct typeDefinition of `p`) -> workspace/symbol resolves Page.
+    const page = await app.hoverType('/repo', {
+      revision: rev,
+      typeName: 'Page',
+      qualifier: 'Page',
+      origin: { path: 'src/Usage.kt', line: 3, character: 6 },
+    });
+    assert.deepEqual(page.hover, { signature: 'sealed interface Page' });
+    assert.deepEqual(page.target, { revision: rev, path: 'src/Types.kt', line: 3, character: 17 });
+  } finally {
+    await rm(worktree, { recursive: true, force: true });
+  }
+});

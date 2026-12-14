@@ -9,6 +9,7 @@ import type {
   HoverInfo,
   LspDocumentSymbol,
   LspTypeNode,
+  WorkspaceSymbolTarget,
 } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
@@ -954,6 +955,50 @@ export class KotlinDefinitions implements DefinitionPort {
       return null;
     } finally {
       if (entry.activeHover === hoverController) entry.activeHover = undefined;
+      entry.users--;
+    }
+  }
+
+  async workspaceSymbols(
+    repo: string,
+    revision: string,
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceSymbolTarget[]> {
+    if (this.shutdown.signal.aborted || signal?.aborted) return [];
+    const key = this.key(repo, revision);
+    const entry = this.entries.get(key);
+    if (!entry || entry.status !== 'ready') return [];
+    this.touch();
+
+    const effectiveSignal = signal
+      ? AbortSignal.any([entry.controller.signal, signal])
+      : entry.controller.signal;
+
+    entry.users++;
+    try {
+      const session = await entry.session;
+      if (effectiveSignal.aborted) return [];
+      const raw = await session.client.request('workspace/symbol', { query }, 5_000, effectiveSignal).catch(() => null);
+      if (!Array.isArray(raw)) return [];
+      const results: WorkspaceSymbolTarget[] = [];
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const sym = item as { name?: string; containerName?: string; kind?: number; location?: Location };
+        if (typeof sym.name !== 'string' || typeof sym.kind !== 'number' || !sym.location) continue;
+        const target = targetFromLocation(session.root, revision, sym.location);
+        if (!target) continue;
+        results.push({
+          ...target,
+          name: sym.name,
+          ...(typeof sym.containerName === 'string' && sym.containerName ? { containerName: sym.containerName } : {}),
+          kind: sym.kind,
+        });
+      }
+      return results;
+    } catch {
+      return [];
+    } finally {
       entry.users--;
     }
   }

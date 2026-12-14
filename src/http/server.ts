@@ -288,6 +288,40 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         } finally {
           response.off('close', onClose);
         }
+      } else if (request.method === 'POST' && url.pathname === '/api/hover/type') {
+        const input = await body(request);
+        const rawOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? input.origin as Record<string, unknown>
+          : null;
+        const origin = rawOrigin
+          ? {
+            path: string(rawOrigin.path, 'origin path'),
+            line: typeof rawOrigin.line === 'number' ? rawOrigin.line : -1,
+            character: typeof rawOrigin.character === 'number' ? rawOrigin.character : -1,
+          }
+          : null;
+        const qualifier = typeof input.qualifier === 'string' && input.qualifier && !input.qualifier.includes('\0')
+          ? input.qualifier
+          : undefined;
+        const abortController = new AbortController();
+        const onClose = () => {
+          if (!response.writableEnded) abortController.abort();
+        };
+        response.on('close', onClose);
+        try {
+          result = await service.hoverType(
+            root,
+            {
+              revision: string(input.revision, 'commit'),
+              typeName: string(input.typeName, 'type name'),
+              qualifier,
+              origin,
+            },
+            abortController.signal,
+          );
+        } finally {
+          response.off('close', onClose);
+        }
       } else if (request.method === 'POST' && url.pathname === '/api/diagram') {
         const input = await body(request, 65_536);
         const kind = validateDiagramKind(input.kind);

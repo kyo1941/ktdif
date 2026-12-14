@@ -111,6 +111,17 @@ export type HoverInfo = {
   docs?: string;
 };
 
+export type HoverTypeResult = {
+  hover: HoverInfo | null;
+  target?: Target;
+};
+
+export type WorkspaceSymbolTarget = Target & {
+  name: string;
+  containerName?: string;
+  kind: number;
+};
+
 export type LspDocumentSymbol = {
   name: string;
   detail?: string;
@@ -137,6 +148,7 @@ export interface DefinitionPort {
   supertypes?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   typeDefinition?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   hover?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null>;
+  workspaceSymbols?(root: string, revision: string, query: string, signal?: AbortSignal): Promise<WorkspaceSymbolTarget[]>;
   documentSymbols?(root: string, source: Revision, text: string, signal?: AbortSignal): Promise<LspDocumentSymbol[]>;
   typeHierarchyGraph?(
     root: string,
@@ -1010,6 +1022,244 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     }
   }
 
+  function escapeRegex(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function identifierAt(lineText: string, character: number): string | null {
+    const start = Math.max(0, Math.min(character, lineText.length));
+    const tail = /^(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u.exec(lineText.slice(start));
+    if (tail) return tail[1].replace(/^`|`$/g, '');
+    const decl = /\b(?:class|interface|object|typealias)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u.exec(lineText);
+    return decl ? decl[1].replace(/^`|`$/g, '') : null;
+  }
+
+  function findTypeTokenInDeclaration(
+    lines: ReadonlyArray<string>,
+    startLine: number,
+    typeName: string,
+    qualifier?: string,
+  ): Position | null {
+    const endLine = Math.min(lines.length, startLine + 35);
+    const qualifiedPattern = qualifier && qualifier.includes('.')
+      ? new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(qualifier)}(?![\\p{L}\\p{N}_])`, 'u')
+      : null;
+    const barePattern = new RegExp(`(?<![\\p{L}\\p{N}_])(${escapeRegex(typeName)})(?![\\p{L}\\p{N}_])`, 'gu');
+
+    const scan = (pattern: RegExp, offsetInMatch: number): Position | null => {
+      for (let line = startLine; line < endLine; line++) {
+        const raw = lines[line] ?? '';
+        const commentIdx = raw.indexOf('//');
+        const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
+        pattern.lastIndex = 0;
+        const match = pattern.exec(code);
+        if (match) {
+          return { line, character: match.index + offsetInMatch };
+        }
+      }
+      return null;
+    };
+
+    if (qualifiedPattern) {
+      const hit = scan(qualifiedPattern, qualifier!.length - typeName.length);
+      if (hit) return hit;
+    }
+    return scan(barePattern, 0);
+  }
+
+  function findTypeDeclarationInLines(lines: ReadonlyArray<string>, typeName: string): Position | null {
+    const pattern = new RegExp(
+      `\\b(?:class|interface|object|typealias)\\s+(${escapeRegex(typeName)})(?![\\p{L}\\p{N}_])`,
+      'u',
+    );
+    for (let line = 0; line < lines.length; line++) {
+      const raw = lines[line] ?? '';
+      const trimmed = raw.trimStart();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+      const commentIdx = raw.indexOf('//');
+      const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
+      const match = pattern.exec(code);
+      if (match) {
+        return { line, character: match.index + match[0].length - match[1].length };
+      }
+    }
+    return null;
+  }
+
+  async function hoverType(
+    root: string,
+    params: {
+      revision: string;
+      typeName: string;
+      qualifier?: string;
+      origin?: { path: string; line: number; character: number } | null;
+    },
+    signal?: AbortSignal,
+  ): Promise<HoverTypeResult> {
+    if (!definitions.hover) return { hover: null };
+    const validRev = requireRevision(params.revision);
+    const typeName = params.typeName.trim();
+    if (!typeName || typeName.length > 120 || !/^(?:`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)$/u.test(typeName)) {
+      throw new ReviewError('Expected a valid Kotlin type name.');
+    }
+    const qualifier = params.qualifier?.trim();
+    if (qualifier && (qualifier.length > 240 || !/^[\p{L}\p{N}_.`]+$/u.test(qualifier))) {
+      throw new ReviewError('Expected a valid Kotlin type qualifier.');
+    }
+    if (!isRevisionReady(root, validRev)) return { hover: null };
+
+    const originTarget = params.origin
+      ? {
+        revision: validRev,
+        path: requirePath(params.origin.path),
+        ...requirePosition({ line: params.origin.line, character: params.origin.character }),
+      }
+      : null;
+
+    const hoverAtTarget = async (target: Target): Promise<HoverTypeResult | null> => {
+      if (signal?.aborted) return null;
+      const { text } = await readRevisionFile(root, target.revision, target.path).catch(() => ({ text: null, lines: null }));
+      if (text === null || signal?.aborted) return null;
+      const info = await definitions.hover!(
+        root,
+        { revision: target.revision, path: target.path },
+        { line: target.line, character: target.character },
+        text,
+        signal,
+      );
+      return info ? { hover: info, target } : null;
+    };
+
+    const targetMatchesType = async (target: Target): Promise<boolean> => {
+      const { lines } = await readRevisionFile(root, target.revision, target.path).catch(() => ({ text: null, lines: null }));
+      const lineText = lines?.[target.line];
+      if (lineText === undefined) return false;
+      return identifierAt(lineText, target.character) === typeName;
+    };
+
+    let originFile: { text: string | null; lines: string[] | null } | null = null;
+    if (originTarget && (originTarget.path.endsWith('.kt') || originTarget.path.endsWith('.kts'))) {
+      originFile = await readRevisionFile(root, validRev, originTarget.path).catch(() => null);
+    }
+
+    if (originTarget && originFile?.text) {
+      if (definitions.typeDefinition) {
+        const typeDefs = await definitions.typeDefinition(
+          root,
+          { revision: validRev, path: originTarget.path },
+          { line: originTarget.line, character: originTarget.character },
+          originFile.text,
+          signal,
+        ).catch(() => [] as Target[]);
+        for (const candidate of typeDefs) {
+          if (candidate.revision !== validRev) continue;
+          if (await targetMatchesType(candidate)) {
+            const resolved = await hoverAtTarget(candidate);
+            if (resolved) return resolved;
+          }
+        }
+      }
+
+      const defs = await definitions.find(
+        root,
+        { revision: validRev, path: originTarget.path },
+        { line: originTarget.line, character: originTarget.character },
+        originFile.text,
+        signal,
+      ).catch(() => [] as Target[]);
+
+      const declCandidates: Target[] = [];
+      const seenDecl = new Set<string>();
+      for (const item of [...defs, originTarget]) {
+        if (item.revision !== validRev) continue;
+        const key = `${item.path}:${item.line}`;
+        if (seenDecl.has(key)) continue;
+        seenDecl.add(key);
+        declCandidates.push(item);
+      }
+
+      for (const decl of declCandidates) {
+        if (signal?.aborted) return { hover: null };
+        const fileData = decl.path === originTarget.path
+          ? originFile
+          : await readRevisionFile(root, validRev, decl.path).catch(() => null);
+        if (!fileData?.text || !fileData.lines) continue;
+        const tokenPos = findTypeTokenInDeclaration(fileData.lines, decl.line, typeName, qualifier);
+        if (!tokenPos) continue;
+
+        // Resolve project target before hovering because definition lookup aborts any active hover.
+        const resolvedTargets = await definitions.find(
+          root,
+          { revision: validRev, path: decl.path },
+          tokenPos,
+          fileData.text,
+          signal,
+        ).catch(() => [] as Target[]);
+        const info = await definitions.hover(
+          root,
+          { revision: validRev, path: decl.path },
+          tokenPos,
+          fileData.text,
+          signal,
+        );
+        if (info) {
+          const matchedTarget = resolvedTargets.find(t => t.revision === validRev);
+          return matchedTarget ? { hover: info, target: matchedTarget } : { hover: info };
+        }
+      }
+    }
+
+    if (definitions.workspaceSymbols && !signal?.aborted) {
+      const TYPE_SYMBOL_KINDS = new Set([5, 10, 11, 19, 23]);
+      const symbols = await definitions.workspaceSymbols(root, validRev, typeName, signal).catch(() => []);
+      const qualifierParts = qualifier?.split('.').filter(Boolean) ?? [];
+      const qualifierParent = qualifierParts.length > 1 ? qualifierParts.slice(0, -1).join('.') : '';
+      const originDir = originTarget ? originTarget.path.slice(0, Math.max(0, originTarget.path.lastIndexOf('/'))) : '';
+
+      const matching = symbols
+        .filter(sym =>
+          sym.revision === validRev &&
+          TYPE_SYMBOL_KINDS.has(sym.kind) &&
+          (sym.name === typeName || sym.name.endsWith('.' + typeName)))
+        .map(sym => {
+          let score = 0;
+          if (qualifier && sym.name === qualifier) score += 50;
+          if (qualifierParent && sym.containerName &&
+            (sym.containerName === qualifierParent || sym.containerName.endsWith('.' + qualifierParent))) {
+            score += 40;
+          }
+          if (originTarget && sym.path === originTarget.path) score += 20;
+          if (originDir && sym.path.startsWith(originDir + '/')) score += 10;
+          return { sym, score };
+        })
+        .sort((a, b) => b.score - a.score || a.sym.path.localeCompare(b.sym.path));
+
+      for (const { sym } of matching.slice(0, 3)) {
+        const resolved = await hoverAtTarget({
+          revision: sym.revision,
+          path: sym.path,
+          line: sym.line,
+          character: sym.character,
+        });
+        if (resolved) return resolved;
+      }
+    }
+
+    if (originTarget && originFile?.lines && !signal?.aborted) {
+      const sameFileDecl = findTypeDeclarationInLines(originFile.lines, typeName);
+      if (sameFileDecl) {
+        const resolved = await hoverAtTarget({
+          revision: validRev,
+          path: originTarget.path,
+          ...sameFileDecl,
+        });
+        if (resolved) return resolved;
+      }
+    }
+
+    return { hover: null };
+  }
+
   async function diagram(
     root: string,
     params: {
@@ -1114,6 +1364,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     references,
     navigate,
     hover,
+    hoverType,
     diagram,
   };
 }
