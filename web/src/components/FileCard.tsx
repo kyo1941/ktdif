@@ -591,6 +591,8 @@ function UnifiedDiff({
   );
 }
 
+const SCOPE_BAR_HEIGHT = 25;
+
 export const FileCard = memo(function FileCard({
   file,
   index,
@@ -615,7 +617,6 @@ export const FileCard = memo(function FileCard({
   dragRef.current = drag;
   const cardNodeRef = useRef<HTMLElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
-  const scopeBarRef = useRef<HTMLDivElement | null>(null);
 
   const filePath = file.after ?? file.before ?? '';
   const openCount = threads.filter(t => t.status === 'open').length;
@@ -625,6 +626,10 @@ export const FileCard = memo(function FileCard({
     () => (diffData ? firstDiffLineAnchor(diffData.hunks) : null),
     [diffData],
   );
+  const initialScopes = useMemo(() => {
+    if (!diffData?.scopes || !initialAnchor) return [];
+    return enclosingScopesAt(diffData.scopes, initialAnchor.side, initialAnchor.line);
+  }, [diffData?.scopes, initialAnchor]);
 
   useEffect(() => {
     setScrollAnchor(null);
@@ -651,12 +656,7 @@ export const FileCard = memo(function FileCard({
         return;
       }
 
-      const headerBottom = header.getBoundingClientRect().bottom;
-      const scopeBarHeight = scopeBarRef.current?.getBoundingClientRect().height ?? 0;
-      // 非表示から表示へ切り替わる瞬間に宣言行が押し戻されて再表示・再非表示を繰り返さないよう、
-      // バー未表示時はバー高さ分だけ宣言行が上に抜けてから切り替える。
-      const thresholdY = scopeBarHeight > 0 ? headerBottom + scopeBarHeight + 1 : headerBottom - 26;
-
+      const thresholdY = header.getBoundingClientRect().bottom + SCOPE_BAR_HEIGHT;
       const lineNodes = card.querySelectorAll<HTMLElement>('[data-scope-line]');
       if (!lineNodes.length) return;
 
@@ -840,7 +840,6 @@ export const FileCard = memo(function FileCard({
 
         {!collapsed && stickyScopes.length > 0 && (
           <div
-            ref={scopeBarRef}
             className="file-scope-bar"
             title={formatScopePath(stickyScopes)}
           >
@@ -850,7 +849,7 @@ export const FileCard = memo(function FileCard({
       </div>
 
       {!collapsed && (
-        <div className="file-card-body">
+        <div className={`file-card-body${initialScopes.length > 0 ? ' has-initial-scope' : ''}`}>
           {!diffEntry && <div className="file-card-state">スクロールで差分を読み込みます…</div>}
           {diffEntry?.status === 'loading' && <div className="file-card-state">差分を読み込み中…</div>}
           {diffEntry?.status === 'error' && (

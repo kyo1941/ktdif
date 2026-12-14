@@ -1415,12 +1415,18 @@ input[type="search"]:hover {
 }
 
 .file-scope-bar {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 25px;
   display: flex;
   align-items: center;
   gap: 0;
-  padding: 3px 12px;
+  padding: 0 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
   font: 11.5px/1.5 var(--mono);
   color: var(--text-secondary);
   overflow: hidden;
@@ -1544,6 +1550,10 @@ input[type="search"]:hover {
 
 .file-card-body {
   background: var(--bg);
+}
+
+.file-card-body.has-initial-scope {
+  padding-top: 25px;
 }
 
 .file-card.collapsed .file-card-body {
