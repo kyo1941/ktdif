@@ -8,7 +8,7 @@ import {
   matchesRefTokens,
   parseRefSearchTokens,
 } from '../lib/refSearch';
-import { CaretDownIcon, CheckIcon, CloseIcon, SearchIcon } from './Icons';
+import { CaretDownIcon, CheckIcon, CloseIcon, CopyIcon, SearchIcon } from './Icons';
 
 interface RefPickerProps {
   id?: string;
@@ -67,6 +67,7 @@ export function RefPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
   const [fallbackStyle, setFallbackStyle] = useState<CSSProperties | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -74,6 +75,7 @@ export function RefPicker({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const optionNodesRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const restoreFocusOnCloseRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const selectedRef = useMemo(() => refs.find(ref => ref.id === value) ?? null, [refs, value]);
   const maxDisplayChars = useMemo(
@@ -120,7 +122,7 @@ export function RefPicker({
     const rect = trigger.getBoundingClientRect();
     const maxViewportWidth = Math.max(240, window.innerWidth - 24);
     const maxAllowedWidth = Math.min(720, maxViewportWidth);
-    const desiredWidth = Math.ceil(maxDisplayChars * 7.5 + 76);
+    const desiredWidth = Math.ceil(maxDisplayChars * 7.5 + 104);
     const popoverWidth = Math.min(maxAllowedWidth, Math.max(280, Math.round(rect.width), desiredWidth));
     const estimatedHeight = 340;
     const margin = 8;
@@ -157,12 +159,44 @@ export function RefPicker({
     el.showPopover();
   }, [disabled]);
 
+  const clearCopyFeedback = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedRefId(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  const handleCopyRefName = useCallback(async (refId: string, refName: string) => {
+    try {
+      await navigator.clipboard.writeText(refName);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      setCopiedRefId(refId);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedRefId(prev => (prev === refId ? null : prev));
+      }, 1_500);
+    } catch {
+      // Clipboard may be unavailable.
+    }
+  }, []);
+
   const handleToggle = useCallback((event: ToggleEvent<HTMLDivElement>) => {
     const isOpen = event.newState === 'open';
     setOpen(isOpen);
     if (isOpen) {
       setQuery('');
       setHighlightedId(value);
+      clearCopyFeedback();
       updateFallbackPosition();
       requestAnimationFrame(() => {
         inputRef.current?.focus();
@@ -172,6 +206,7 @@ export function RefPicker({
     } else {
       setQuery('');
       setHighlightedId(null);
+      clearCopyFeedback();
       setFallbackStyle(null);
       const shouldRestore =
         restoreFocusOnCloseRef.current ||
@@ -181,7 +216,7 @@ export function RefPicker({
         triggerRef.current?.focus();
       }
     }
-  }, [updateFallbackPosition, value]);
+  }, [clearCopyFeedback, updateFallbackPosition, value]);
 
   useEffect(() => {
     if (!open || supportsAnchorPositionArea()) return;
@@ -366,32 +401,49 @@ export function RefPicker({
                 {group.items.map(ref => {
                   const isSelected = ref.id === value;
                   const isActive = activeOptionId === ref.id;
+                  const isCopied = copiedRefId === ref.id;
                   return (
-                    <button
+                    <div
                       key={ref.id}
-                      ref={node => {
-                        if (node) optionNodesRef.current.set(ref.id, node);
-                        else optionNodesRef.current.delete(ref.id);
-                      }}
-                      id={optionDomId(ref.id)}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      tabIndex={-1}
-                      title={ref.name}
-                      className={`ref-picker-option${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
+                      role="presentation"
+                      className={`ref-picker-option-row${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
                       onMouseEnter={() => setHighlightedId(ref.id)}
-                      onMouseDown={e => e.preventDefault()}
-                      onClick={() => selectOption(ref.id)}
                     >
-                      <span className="ref-picker-check" aria-hidden="true">
-                        {isSelected && <CheckIcon />}
-                      </span>
-                      <span className="ref-picker-option-name">
-                        <HighlightedText text={ref.name} query={query} />
-                      </span>
-                      {ref.current && <span className="ref-picker-current-badge">現在</span>}
-                    </button>
+                      <button
+                        ref={node => {
+                          if (node) optionNodesRef.current.set(ref.id, node);
+                          else optionNodesRef.current.delete(ref.id);
+                        }}
+                        id={optionDomId(ref.id)}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        tabIndex={-1}
+                        title={ref.name}
+                        className="ref-picker-option"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => selectOption(ref.id)}
+                      >
+                        <span className="ref-picker-check" aria-hidden="true">
+                          {isSelected && <CheckIcon />}
+                        </span>
+                        <span className="ref-picker-option-name">
+                          <HighlightedText text={ref.name} query={query} />
+                        </span>
+                        {ref.current && <span className="ref-picker-current-badge">現在</span>}
+                      </button>
+                      <button
+                        type="button"
+                        className={`ref-picker-copy${isCopied ? ' is-copied' : ''}`}
+                        aria-label={`${ref.name} をコピー`}
+                        title={isCopied ? 'コピーしました' : `${ref.name} をコピー`}
+                        tabIndex={-1}
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => void handleCopyRefName(ref.id, ref.name)}
+                      >
+                        {isCopied ? <CheckIcon /> : <CopyIcon />}
+                      </button>
+                    </div>
                   );
                 })}
               </div>

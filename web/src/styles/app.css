@@ -784,7 +784,7 @@ input[type="search"]:hover {
   color: var(--text);
   font-family: var(--mono);
   font-size: 12px;
-  width: clamp(280px, calc(var(--ref-picker-max-chars, 24) * 1ch + 76px), min(720px, calc(100vw - 24px)));
+  width: clamp(280px, calc(var(--ref-picker-max-chars, 24) * 1ch + 104px), min(720px, calc(100vw - 24px)));
   max-height: min(380px, calc(100dvh - 24px));
   overflow: hidden;
 }
@@ -908,10 +908,27 @@ input[type="search"]:hover {
   user-select: none;
 }
 
+.ref-picker-option-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+}
+
+.ref-picker-option-row.is-active,
+.ref-picker-option-row:hover {
+  background: var(--surface-hover);
+}
+
+.ref-picker-option-row.is-selected.is-active {
+  background: var(--surface-active);
+}
+
 .ref-picker-option {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   min-block-size: 28px;
   padding: 4px 8px;
@@ -926,17 +943,66 @@ input[type="search"]:hover {
   cursor: pointer;
 }
 
+.ref-picker-option-row .ref-picker-option {
+  padding-right: 4px;
+}
+
 .ref-picker-option.is-active,
 .ref-picker-option:hover {
   background: var(--surface-hover);
 }
 
-.ref-picker-option.is-selected {
+.ref-picker-option-row .ref-picker-option:hover {
+  background: transparent;
+}
+
+.ref-picker-option.is-selected,
+.ref-picker-option-row.is-selected .ref-picker-option {
   color: var(--accent);
 }
 
 .ref-picker-option.is-selected.is-active {
   background: var(--surface-active);
+}
+
+.ref-picker-copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  margin-right: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.4;
+  cursor: pointer;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.ref-picker-option-row:hover .ref-picker-copy,
+.ref-picker-option-row.is-active .ref-picker-copy,
+.ref-picker-copy:focus-visible {
+  opacity: 1;
+}
+
+.ref-picker-copy:hover {
+  background: var(--surface-active);
+  color: var(--text);
+  opacity: 1;
+}
+
+.ref-picker-copy.is-copied {
+  color: var(--add-text);
+  opacity: 1;
+}
+
+.ref-picker-copy .icon {
+  width: 13px;
+  height: 13px;
 }
 
 .ref-picker-check {
