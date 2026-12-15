@@ -122,3 +122,23 @@ export function buildHighlightSegments(text: string, query: string): HighlightSe
   }
   return segments;
 }
+
+function displayCharUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += ch.charCodeAt(0) <= 0x7f ? 1 : 2;
+  }
+  return units;
+}
+
+export function estimateRefDisplayWidthChars(
+  refs: readonly GitRefLike[],
+  allOptionLabel?: string,
+): number {
+  let maxUnits = allOptionLabel ? displayCharUnits(allOptionLabel) : 0;
+  for (const ref of refs) {
+    const units = displayCharUnits(ref.name) + (ref.current ? 6 : 0);
+    if (units > maxUnits) maxUnits = units;
+  }
+  return maxUnits;
+}

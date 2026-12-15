@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildHighlightSegments,
+  estimateRefDisplayWidthChars,
   filterRefGroups,
   matchesRefTokens,
   parseRefSearchTokens,
@@ -66,4 +67,13 @@ test('buildHighlightSegments merges overlapping and adjacent token matches safel
   assert.deepEqual(buildHighlightSegments('main', ''), [
     { text: 'main', matched: false },
   ]);
+});
+
+test('estimateRefDisplayWidthChars measures longest ref with badge and full-width labels', () => {
+  assert.equal(estimateRefDisplayWidthChars(sampleRefs), 'origin/feature/login-api'.length);
+  assert.equal(
+    estimateRefDisplayWidthChars([{ id: 'refs/heads/main', name: 'main', kind: 'local', current: true }]),
+    10,
+  );
+  assert.equal(estimateRefDisplayWidthChars([], 'すべての履歴'), 12);
 });

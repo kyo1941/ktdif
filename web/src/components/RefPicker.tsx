@@ -3,6 +3,7 @@ import type { CSSProperties, KeyboardEvent, ToggleEvent } from 'react';
 import type { GitRef } from '../api';
 import {
   buildHighlightSegments,
+  estimateRefDisplayWidthChars,
   filterRefGroups,
   matchesRefTokens,
   parseRefSearchTokens,
@@ -75,6 +76,10 @@ export function RefPicker({
   const restoreFocusOnCloseRef = useRef(false);
 
   const selectedRef = useMemo(() => refs.find(ref => ref.id === value) ?? null, [refs, value]);
+  const maxDisplayChars = useMemo(
+    () => estimateRefDisplayWidthChars(refs, allOptionLabel),
+    [allOptionLabel, refs],
+  );
   const tokens = useMemo(() => parseRefSearchTokens(query), [query]);
   const showAllOption = Boolean(allOptionLabel) && matchesRefTokens(allOptionLabel!, tokens);
   const filteredGroups = useMemo(() => filterRefGroups(refs, query), [refs, query]);
@@ -113,7 +118,10 @@ export function RefPicker({
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    const popoverWidth = Math.max(280, Math.min(360, Math.round(rect.width)));
+    const maxViewportWidth = Math.max(240, window.innerWidth - 24);
+    const maxAllowedWidth = Math.min(720, maxViewportWidth);
+    const desiredWidth = Math.ceil(maxDisplayChars * 7.5 + 76);
+    const popoverWidth = Math.min(maxAllowedWidth, Math.max(280, Math.round(rect.width), desiredWidth));
     const estimatedHeight = 340;
     const margin = 8;
     const spaceBelow = window.innerHeight - rect.bottom;
@@ -128,9 +136,9 @@ export function RefPicker({
       margin: 0,
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
-      minWidth: `${Math.round(Math.max(260, rect.width))}px`,
+      width: `${popoverWidth}px`,
     });
-  }, []);
+  }, [maxDisplayChars]);
 
   const hidePopover = useCallback((restoreFocus = false) => {
     restoreFocusOnCloseRef.current = restoreFocus;
@@ -246,6 +254,7 @@ export function RefPicker({
   const triggerStyle = { anchorName } as CSSProperties;
   const popoverStyle = {
     positionAnchor: anchorName,
+    '--ref-picker-max-chars': maxDisplayChars,
     ...(fallbackStyle ?? {}),
   } as CSSProperties;
 
