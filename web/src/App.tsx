@@ -1813,7 +1813,7 @@ export function App() {
   useEffect(() => {
     const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open], [popover]:popover-open')) return;
       const modPressed = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       const isKeyB = event.code === 'KeyB' || event.key.toLowerCase() === 'b';
       if (modPressed && !event.shiftKey && isKeyB) {

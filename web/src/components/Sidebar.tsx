@@ -15,6 +15,7 @@ import { findNewCommitBoundary, shortSha } from '../lib/diff';
 import type { DiagramInspectTarget } from './DiagramView';
 import { FileTree } from './FileTree';
 import { GitGraphView } from './GitGraphView';
+import { RefPicker } from './RefPicker';
 
 interface SidebarProps {
   sidebarRef: RefObject<HTMLElement | null>;
@@ -131,12 +132,6 @@ export function Sidebar({
 
   const newBoundary = findNewCommitBoundary(entries, newHistoryRevisions);
 
-  const refGroups: Array<['local' | 'remote' | 'tag', string]> = [
-    ['local', 'ローカルブランチ'],
-    ['remote', 'リモートブランチ'],
-    ['tag', 'タグ'],
-  ];
-
   return (
     <aside
       ref={sidebarRef}
@@ -180,28 +175,16 @@ export function Sidebar({
               </span>
             </div>
             <div className="ref-filter">
-              <label className="sr-only" htmlFor="ref-filter">ブランチ・タグで絞り込む</label>
-              <select
+              <RefPicker
                 id="ref-filter"
+                ariaLabel="ブランチ・タグで絞り込む"
+                refs={refs}
                 value={historyRef}
                 disabled={!refs.length}
-                onChange={e => onHistoryRefChange(e.target.value)}
-              >
-                <option value="">すべての履歴</option>
-                {refGroups.map(([kind, label]) => {
-                  const group = refs.filter(r => r.kind === kind);
-                  if (!group.length) return null;
-                  return (
-                    <optgroup key={kind} label={label}>
-                      {group.map(ref => (
-                        <option key={ref.id} value={ref.id}>
-                          {ref.name}{ref.current ? ' (現在)' : ''}
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
-              </select>
+                allOptionLabel="すべての履歴"
+                variant="full"
+                onChange={onHistoryRefChange}
+              />
             </div>
             <div className="history-range-hint">
               {selectedCommitRange

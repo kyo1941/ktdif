@@ -5,6 +5,7 @@ import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
 import { CaretDownIcon, CommentIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import { RefPicker } from './RefPicker';
 
 interface PrHeaderProps {
   mode: ReviewMode;
@@ -47,31 +48,6 @@ interface PrHeaderProps {
   onCloseAllComments: () => void;
   onDeleteAllComments: () => void;
   onJumpToThread: (thread: ReviewThread) => void;
-}
-
-function RefOptions({ refs }: { refs: GitRef[] }) {
-  const groups: Array<['local' | 'remote' | 'tag', string]> = [
-    ['local', 'ローカルブランチ'],
-    ['remote', 'リモートブランチ'],
-    ['tag', 'タグ'],
-  ];
-  return (
-    <>
-      {groups.map(([kind, label]) => {
-        const entries = refs.filter(r => r.kind === kind);
-        if (!entries.length) return null;
-        return (
-          <optgroup key={kind} label={label}>
-            {entries.map(ref => (
-              <option key={ref.id} value={ref.id}>
-                {ref.name}{ref.current ? ' (現在)' : ''}
-              </option>
-            ))}
-          </optgroup>
-        );
-      })}
-    </>
-  );
 }
 
 export function PrHeader({
@@ -183,29 +159,23 @@ export function PrHeader({
       {mode === 'pr' ? (
         <div className="pr-top-row">
           <div className="compare-picker">
-            <label className="ref-select-group">
-              <span className="ref-label">base</span>
-              <select
-                aria-label="比較元ブランチ"
-                value={baseRef}
-                disabled={!refs.length}
-                onChange={e => onBaseChange(e.target.value)}
-              >
-                <RefOptions refs={refs} />
-              </select>
-            </label>
+            <RefPicker
+              ariaLabel="比較元ブランチ"
+              prefixLabel="base"
+              refs={refs}
+              value={baseRef}
+              disabled={!refs.length}
+              onChange={onBaseChange}
+            />
             <span className="compare-arrow" aria-hidden="true">←</span>
-            <label className="ref-select-group">
-              <span className="ref-label">compare</span>
-              <select
-                aria-label="比較先ブランチ"
-                value={headRef}
-                disabled={!refs.length}
-                onChange={e => onHeadChange(e.target.value)}
-              >
-                <RefOptions refs={refs} />
-              </select>
-            </label>
+            <RefPicker
+              ariaLabel="比較先ブランチ"
+              prefixLabel="compare"
+              refs={refs}
+              value={headRef}
+              disabled={!refs.length}
+              onChange={onHeadChange}
+            />
             <button
               type="button"
               className="icon-btn"
