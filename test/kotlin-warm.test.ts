@@ -4,12 +4,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { KotlinDefinitions, parseHoverContents, parseIdleTimeoutMs, parseWarmMode } from '../src/infrastructure/kotlin.ts';
+import {
+  KotlinDefinitions,
+  parseHoverContents,
+  parseIdleTimeoutMs,
+  parseMaxSessions,
+  parseStandbyIdleTimeoutMs,
+  parseWarmMode,
+} from '../src/infrastructure/kotlin.ts';
 import type { Session, SessionFactory } from '../src/infrastructure/kotlin.ts';
 
 const revA = 'a'.repeat(40);
 const revB = 'b'.repeat(40);
 const revC = 'c'.repeat(40);
+const revD = 'd'.repeat(40);
+const revE = 'e'.repeat(40);
+const revF = 'f'.repeat(40);
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -562,5 +572,156 @@ test('warm keeps shared in-flight revision on adjacent commit switch and does no
     assert.equal(defs.status('/repo', [revC])[0].status, 'ready');
   } finally {
     await defs.close();
+  }
+});
+
+test('parseMaxSessions defaults to 3, clamps to 2..8, and ignores invalid values', () => {
+  assert.equal(parseMaxSessions({}), 3);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '' }), 3);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '2' }), 2);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '4' }), 4);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '1' }), 2);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '20' }), 8);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '0' }), 3);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: '-1' }), 3);
+  assert.equal(parseMaxSessions({ KTDIF_LSP_MAX_SESSIONS: 'abc' }), 3);
+});
+
+test('parseStandbyIdleTimeoutMs defaults to 10 minutes, honors custom minutes and 0 disables', () => {
+  assert.equal(parseStandbyIdleTimeoutMs({}), 10 * 60_000);
+  assert.equal(parseStandbyIdleTimeoutMs({ KTDIF_LSP_STANDBY_MINUTES: '' }), 10 * 60_000);
+  assert.equal(parseStandbyIdleTimeoutMs({ KTDIF_LSP_STANDBY_MINUTES: '5' }), 5 * 60_000);
+  assert.equal(parseStandbyIdleTimeoutMs({ KTDIF_LSP_STANDBY_MINUTES: '0' }), 0);
+  assert.equal(parseStandbyIdleTimeoutMs({ KTDIF_LSP_STANDBY_MINUTES: 'abc' }), 10 * 60_000);
+  assert.equal(parseStandbyIdleTimeoutMs({ KTDIF_LSP_STANDBY_MINUTES: '-2' }), 10 * 60_000);
+});
+
+test('default 3-session buffer keeps previous primary revision across full switches and keeps both on adjacent switch', async () => {
+  const started: string[] = [];
+  const disposed: string[] = [];
+  const factory: SessionFactory = async (_repo, commit, signal) => {
+    started.push(commit);
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal, () => {
+      disposed.push(commit);
+    });
+  };
+  const flush = () => new Promise(resolve => setTimeout(resolve, 20));
+
+  const defs = new KotlinDefinitions(factory, { warmMode: 'parallel' });
+  try {
+    // View 1: PR comparison [after=revA, before=revB]
+    defs.warm('/repo', [revA, revB]);
+    await flush();
+    assert.deepEqual(defs.status('/repo', [revA, revB]).map(s => s.status), ['ready', 'ready']);
+
+    // Switch to disjoint commit [after=revC, before=revD]:
+    // revB (secondary) is evicted while revA (primary) stays warm in the 3rd slot.
+    defs.warm('/repo', [revC, revD]);
+    await flush();
+    assert.deepEqual(disposed, [revB]);
+    assert.deepEqual(defs.status('/repo', [revA, revB, revC, revD]).map(s => s.status), ['ready', 'idle', 'ready', 'ready']);
+
+    // Return to PR comparison [revA, revB]:
+    // revA is reused without restarting; revD (secondary) is evicted while revC (primary) stays warm.
+    defs.warm('/repo', [revA, revB]);
+    await flush();
+    assert.equal(started.filter(rev => rev === revA).length, 1);
+    assert.deepEqual(disposed, [revB, revD]);
+    assert.deepEqual(defs.status('/repo', [revA, revB, revC, revD]).map(s => s.status), ['ready', 'ready', 'ready', 'idle']);
+
+    // Switch to another disjoint commit [revE, revF]:
+    // revB (secondary) is evicted first, then the older standby primary revC is evicted, keeping revA.
+    defs.warm('/repo', [revE, revF]);
+    await flush();
+    assert.deepEqual(defs.status('/repo', [revA, revB, revC, revE, revF]).map(s => s.status), ['ready', 'idle', 'idle', 'ready', 'ready']);
+  } finally {
+    await defs.close();
+  }
+
+  // Adjacent switch sharing 1 revision fits all 3 revisions with zero evictions.
+  const adjacentDisposed: string[] = [];
+  const defsAdjacent = new KotlinDefinitions(
+    async (_repo, commit, signal) =>
+      fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal, () => { adjacentDisposed.push(commit); }),
+    { warmMode: 'parallel' },
+  );
+  try {
+    defsAdjacent.warm('/repo', [revA, revB]);
+    await flush();
+    defsAdjacent.warm('/repo', [revC, revA]);
+    await flush();
+    assert.deepEqual(adjacentDisposed, []);
+    assert.deepEqual(defsAdjacent.status('/repo', [revA, revB, revC]).map(s => s.status), ['ready', 'ready', 'ready']);
+  } finally {
+    await defsAdjacent.close();
+  }
+});
+
+test('standby sessions expire on standbyIdleTimeoutMs while active sessions stay alive, and returning promotes standby back to active', async () => {
+  const disposed: string[] = [];
+  const factory: SessionFactory = async (_repo, commit, signal) =>
+    fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal, () => {
+      disposed.push(commit);
+    });
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+  const defs = new KotlinDefinitions(factory, {
+    idleTimeoutMs: 60_000,
+    standbyIdleTimeoutMs: 100,
+    warmMode: 'parallel',
+  });
+  try {
+    defs.warm('/repo', [revA, revB]);
+    await wait(20);
+    defs.warm('/repo', [revC, revD]);
+    await wait(20);
+    assert.deepEqual(defs.status('/repo', [revA, revC, revD]).map(s => s.status), ['ready', 'ready', 'ready']);
+
+    // Touching the active view keeps active sessions alive, but does NOT reset revA's standby timer.
+    await wait(45);
+    defs.touch();
+    await wait(90);
+
+    assert.equal(defs.status('/repo', [revA])[0].status, 'idle');
+    assert.deepEqual(defs.status('/repo', [revC, revD]).map(s => s.status), ['ready', 'ready']);
+    assert.ok(disposed.includes(revA));
+  } finally {
+    await defs.close();
+  }
+
+  // Returning to a standby session before timeout promotes it back to active and prevents expiration.
+  const defsReturn = new KotlinDefinitions(factory, {
+    idleTimeoutMs: 60_000,
+    standbyIdleTimeoutMs: 120,
+    warmMode: 'parallel',
+  });
+  try {
+    defsReturn.warm('/repo', [revA, revB]);
+    await wait(20);
+    defsReturn.warm('/repo', [revC, revD]);
+    await wait(50);
+    defsReturn.warm('/repo', [revA, revB]);
+    await wait(160);
+
+    // revA and revB are now active (kept), while revC became standby and expired.
+    assert.deepEqual(defsReturn.status('/repo', [revA, revB, revC]).map(s => s.status), ['ready', 'ready', 'idle']);
+  } finally {
+    await defsReturn.close();
+  }
+
+  // standbyIdleTimeoutMs: 0 disables standby expiration.
+  const defsNoStandbyExpire = new KotlinDefinitions(factory, {
+    idleTimeoutMs: 60_000,
+    standbyIdleTimeoutMs: 0,
+    warmMode: 'parallel',
+  });
+  try {
+    defsNoStandbyExpire.warm('/repo', [revA, revB]);
+    await wait(20);
+    defsNoStandbyExpire.warm('/repo', [revC, revD]);
+    await wait(120);
+    assert.deepEqual(defsNoStandbyExpire.status('/repo', [revA, revC, revD]).map(s => s.status), ['ready', 'ready', 'ready']);
+  } finally {
+    await defsNoStandbyExpire.close();
   }
 });

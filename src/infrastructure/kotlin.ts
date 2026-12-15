@@ -40,6 +40,10 @@ export type SessionFactory = (
 ) => Promise<Session>;
 
 type EntryStatus = 'queued' | 'preparing' | 'ready' | 'error';
+type SessionRole = 'primary' | 'secondary';
+type SessionRetention =
+  | { kind: 'active' }
+  | { kind: 'standby'; since: number };
 
 type Entry = {
   repo: string;
@@ -51,6 +55,8 @@ type Entry = {
   activeHover?: AbortController;
   users: number;
   warm: boolean;
+  role: SessionRole;
+  retention: SessionRetention;
   controller: AbortController;
   status: EntryStatus;
   detail: string;
@@ -381,6 +387,10 @@ export function parseHoverContents(contents: unknown): HoverInfo | null {
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
+const DEFAULT_STANDBY_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_SESSIONS = 3;
+const MIN_MAX_SESSIONS = 2;
+const MAX_MAX_SESSIONS = 8;
 
 function findPrimePosition(text: string): Position {
   const lines = text.split(/\r?\n/);
@@ -403,6 +413,26 @@ export function parseIdleTimeoutMs(env: Record<string, string | undefined> = pro
   return Math.round(minutes * 60 * 1000);
 }
 
+export function parseStandbyIdleTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.KTDIF_LSP_STANDBY_MINUTES;
+  if (raw === undefined || raw === '') return DEFAULT_STANDBY_IDLE_TIMEOUT_MS;
+  const minutes = Number(raw);
+  if (!Number.isFinite(minutes) || minutes < 0) return DEFAULT_STANDBY_IDLE_TIMEOUT_MS;
+  return Math.round(minutes * 60 * 1000);
+}
+
+function clampMaxSessions(count: number): number {
+  return Math.max(MIN_MAX_SESSIONS, Math.min(MAX_MAX_SESSIONS, Math.floor(count)));
+}
+
+export function parseMaxSessions(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.KTDIF_LSP_MAX_SESSIONS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_MAX_SESSIONS;
+  const count = Number(raw);
+  if (!Number.isSafeInteger(count) || count < 1) return DEFAULT_MAX_SESSIONS;
+  return clampMaxSessions(count);
+}
+
 export type WarmMode = 'pipeline' | 'serial' | 'parallel';
 
 export function parseWarmMode(env: Record<string, string | undefined> = process.env): WarmMode {
@@ -420,16 +450,27 @@ export class KotlinDefinitions implements DefinitionPort {
   private importGate = Promise.resolve();
   private startSession: SessionFactory;
   private idleTimeoutMs: number;
+  private standbyIdleTimeoutMs: number;
+  private maxSessions: number;
   private warmMode: WarmMode;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivityAt = Date.now();
 
   constructor(
     startSession: SessionFactory = createSession,
-    options: { idleTimeoutMs?: number; warmMode?: WarmMode } = {},
+    options: {
+      idleTimeoutMs?: number;
+      standbyIdleTimeoutMs?: number;
+      maxSessions?: number;
+      warmMode?: WarmMode;
+    } = {},
   ) {
     this.startSession = startSession;
     this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs();
+    this.standbyIdleTimeoutMs = options.standbyIdleTimeoutMs ?? parseStandbyIdleTimeoutMs();
+    this.maxSessions = options.maxSessions !== undefined
+      ? clampMaxSessions(options.maxSessions)
+      : parseMaxSessions();
     this.warmMode = options.warmMode ?? parseWarmMode();
   }
 
@@ -445,11 +486,30 @@ export class KotlinDefinitions implements DefinitionPort {
     }
   }
 
+  private nextIdleDeadline(): number | null {
+    if (this.shutdown.signal.aborted || this.entries.size === 0) return null;
+    let earliest: number | null = null;
+    if (this.idleTimeoutMs > 0) {
+      earliest = this.lastActivityAt + this.idleTimeoutMs;
+    }
+    if (this.standbyIdleTimeoutMs > 0) {
+      for (const entry of this.entries.values()) {
+        if (entry.users > 0 || entry.retention.kind !== 'standby') continue;
+        if (entry.status !== 'ready' && entry.status !== 'error') continue;
+        const due = entry.retention.since + this.standbyIdleTimeoutMs;
+        if (earliest === null || due < earliest) {
+          earliest = due;
+        }
+      }
+    }
+    return earliest;
+  }
+
   private scheduleIdleCheck() {
     this.clearIdleTimer();
-    if (this.shutdown.signal.aborted || this.idleTimeoutMs <= 0 || this.entries.size === 0) return;
-    const elapsed = Date.now() - this.lastActivityAt;
-    const waitMs = Math.max(10, this.idleTimeoutMs - elapsed);
+    const deadline = this.nextIdleDeadline();
+    if (deadline === null) return;
+    const waitMs = Math.max(10, deadline - Date.now());
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       this.releaseIdleSessions();
@@ -458,31 +518,49 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   private releaseIdleSessions() {
-    if (this.shutdown.signal.aborted || this.idleTimeoutMs <= 0 || this.entries.size === 0) return;
-    const elapsed = Date.now() - this.lastActivityAt;
-    if (elapsed < this.idleTimeoutMs) {
-      this.scheduleIdleCheck();
+    if (this.shutdown.signal.aborted || this.entries.size === 0) return;
+    const now = Date.now();
+    if (this.idleTimeoutMs > 0 && now - this.lastActivityAt >= this.idleTimeoutMs) {
+      let released = 0;
+      let remaining = 0;
+      for (const [key, entry] of [...this.entries]) {
+        if (entry.users > 0) {
+          remaining++;
+          continue;
+        }
+        this.entries.delete(key);
+        entry.controller.abort();
+        this.retire(entry);
+        released++;
+      }
+      if (released > 0 && this.idleTimeoutMs >= 60_000) {
+        const mins = Math.round(this.idleTimeoutMs / 60_000);
+        console.log(`ktdif · ${mins}分間操作がなかったため Kotlin LSP (${released}セッション) を自動解放しました`);
+      }
+      if (remaining > 0) {
+        this.scheduleIdleCheck();
+      }
       return;
     }
-    let released = 0;
-    let remaining = 0;
-    for (const [key, entry] of [...this.entries]) {
-      if (entry.users > 0) {
-        remaining++;
-        continue;
+
+    if (this.standbyIdleTimeoutMs > 0) {
+      let released = 0;
+      for (const [key, entry] of [...this.entries]) {
+        if (entry.users > 0 || entry.retention.kind !== 'standby') continue;
+        if (entry.status !== 'ready' && entry.status !== 'error') continue;
+        if (now - entry.retention.since < this.standbyIdleTimeoutMs) continue;
+        this.entries.delete(key);
+        entry.controller.abort();
+        this.retire(entry);
+        released++;
       }
-      this.entries.delete(key);
-      entry.controller.abort();
-      this.retire(entry);
-      released++;
+      if (released > 0 && this.standbyIdleTimeoutMs >= 60_000) {
+        const mins = Math.round(this.standbyIdleTimeoutMs / 60_000);
+        console.log(`ktdif · 表示外の予備 Kotlin LSP (${released}セッション) を ${mins}分経過により自動解放しました`);
+      }
     }
-    if (released > 0 && this.idleTimeoutMs >= 60_000) {
-      const mins = Math.round(this.idleTimeoutMs / 60_000);
-      console.log(`ktdif · ${mins}分間操作がなかったため Kotlin LSP (${released}セッション) を自動解放しました`);
-    }
-    if (remaining > 0) {
-      this.scheduleIdleCheck();
-    }
+
+    this.scheduleIdleCheck();
   }
 
   private key(repo: string, revision: string) {
@@ -545,6 +623,7 @@ export class KotlinDefinitions implements DefinitionPort {
           entry.step = entry.totalSteps;
           entry.stage = '';
           entry.detail = '';
+          this.scheduleIdleCheck();
           void this.preloadEntryFiles(entry);
           return session;
         } catch (error) {
@@ -561,6 +640,7 @@ export class KotlinDefinitions implements DefinitionPort {
       } else {
         entry.status = 'error';
         entry.detail = error instanceof Error ? error.message : String(error);
+        this.scheduleIdleCheck();
       }
       throw error;
     });
@@ -574,8 +654,22 @@ export class KotlinDefinitions implements DefinitionPort {
 
   private evictOne(keepKeys?: Set<string>): boolean {
     const idle = [...this.entries].filter(([key, value]) => value.users === 0 && !keepKeys?.has(key));
-    const candidate = idle.find(([, value]) => value.status === 'error') ?? idle[0];
-    if (!candidate) return false;
+    if (!idle.length) return false;
+    const score = (entry: Entry) => {
+      if (entry.status === 'error') return 0;
+      const retentionRank = entry.retention.kind === 'standby' ? 0 : 2;
+      const roleRank = entry.role === 'secondary' ? 0 : 1;
+      return 1 + retentionRank + roleRank;
+    };
+    let candidate = idle[0];
+    let bestScore = score(candidate[1]);
+    for (let i = 1; i < idle.length; i++) {
+      const currentScore = score(idle[i][1]);
+      if (currentScore < bestScore) {
+        candidate = idle[i];
+        bestScore = currentScore;
+      }
+    }
     const [key, entry] = candidate;
     this.entries.delete(key);
     entry.controller.abort();
@@ -583,7 +677,7 @@ export class KotlinDefinitions implements DefinitionPort {
     return true;
   }
 
-  private createEntry(repo: string, revision: string, warm: boolean): Entry {
+  private createEntry(repo: string, revision: string, warm: boolean, role: SessionRole): Entry {
     const entry: Entry = {
       repo,
       revision,
@@ -592,6 +686,8 @@ export class KotlinDefinitions implements DefinitionPort {
       primed: false,
       users: 0,
       warm,
+      role,
+      retention: { kind: 'active' },
       controller: new AbortController(),
       status: 'queued',
       detail: '解析の順番を待機中…',
@@ -668,6 +764,7 @@ export class KotlinDefinitions implements DefinitionPort {
       // Preloading is best-effort and must never surface errors.
     } finally {
       entry.users--;
+      if (entry.users === 0) this.scheduleIdleCheck();
     }
   }
 
@@ -680,6 +777,7 @@ export class KotlinDefinitions implements DefinitionPort {
     if (this.shutdown.signal.aborted || !revisions.length) return;
     const targets = revisions.slice(0, 2);
     const wantedKeys = new Set(targets.map(rev => this.key(repo, rev)));
+    const now = Date.now();
 
     // Abort stale background-only preparations so rapid PR/commit switches stay responsive.
     // Skip aborting when every requested revision is already ready (preload-only refresh).
@@ -694,13 +792,23 @@ export class KotlinDefinitions implements DefinitionPort {
       }
     }
 
-    for (const revision of targets) {
+    for (const [key, entry] of this.entries) {
+      if (!wantedKeys.has(key) && entry.retention.kind === 'active') {
+        entry.retention = { kind: 'standby', since: now };
+      }
+    }
+
+    for (let index = 0; index < targets.length; index++) {
+      const revision = targets[index];
+      const role: SessionRole = index === 0 ? 'primary' : 'secondary';
       const key = this.key(repo, revision);
       const existing = this.entries.get(key);
       if (existing) {
         if (existing.status === 'error' && existing.users === 0) {
           this.entries.delete(key);
         } else {
+          existing.role = role;
+          existing.retention = { kind: 'active' };
           this.entries.delete(key);
           this.entries.set(key, existing);
           this.addPreloadPaths(existing, filesByRevision?.[revision]);
@@ -708,8 +816,8 @@ export class KotlinDefinitions implements DefinitionPort {
           continue;
         }
       }
-      if (this.entries.size >= 2 && !this.evictOne(wantedKeys)) break;
-      const entry = this.createEntry(repo, revision, true);
+      if (this.entries.size >= this.maxSessions && !this.evictOne(wantedKeys)) break;
+      const entry = this.createEntry(repo, revision, true, role);
       this.addPreloadPaths(entry, filesByRevision?.[revision]);
       this.entries.set(key, entry);
     }
@@ -764,12 +872,13 @@ export class KotlinDefinitions implements DefinitionPort {
       entry = undefined;
     }
     if (!entry) {
-      if (this.entries.size >= 2 && !this.evictOne()) {
-        throw new ReviewError('Two revisions are already being analyzed. Try again shortly.', 503);
+      if (this.entries.size >= this.maxSessions && !this.evictOne()) {
+        throw new ReviewError(`${this.maxSessions} revisions are already being analyzed. Try again shortly.`, 503);
       }
-      entry = this.createEntry(repo, source.revision, false);
+      entry = this.createEntry(repo, source.revision, false, 'primary');
     } else {
       entry.warm = false;
+      entry.retention = { kind: 'active' };
     }
     // Cancel any in-flight background priming or hover so user navigation takes priority immediately.
     entry.activeHover?.abort();
@@ -802,6 +911,7 @@ export class KotlinDefinitions implements DefinitionPort {
       throw error;
     } finally {
       entry.users--;
+      if (entry.users === 0) this.scheduleIdleCheck();
     }
   }
 
@@ -926,6 +1036,9 @@ export class KotlinDefinitions implements DefinitionPort {
     const entry = this.entries.get(key);
     // Only answer hover when the revision's LSP session is already warm & ready.
     if (!entry || entry.status !== 'ready') return null;
+    entry.retention = { kind: 'active' };
+    this.entries.delete(key);
+    this.entries.set(key, entry);
     this.touch();
 
     entry.activeHover?.abort();
@@ -956,6 +1069,7 @@ export class KotlinDefinitions implements DefinitionPort {
     } finally {
       if (entry.activeHover === hoverController) entry.activeHover = undefined;
       entry.users--;
+      if (entry.users === 0) this.scheduleIdleCheck();
     }
   }
 
@@ -969,6 +1083,9 @@ export class KotlinDefinitions implements DefinitionPort {
     const key = this.key(repo, revision);
     const entry = this.entries.get(key);
     if (!entry || entry.status !== 'ready') return [];
+    entry.retention = { kind: 'active' };
+    this.entries.delete(key);
+    this.entries.set(key, entry);
     this.touch();
 
     const effectiveSignal = signal
@@ -1000,6 +1117,7 @@ export class KotlinDefinitions implements DefinitionPort {
       return [];
     } finally {
       entry.users--;
+      if (entry.users === 0) this.scheduleIdleCheck();
     }
   }
 
