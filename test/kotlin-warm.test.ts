@@ -31,7 +31,9 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-function fakeSession(root: string, readyGate: Promise<void>, signal: AbortSignal, onDispose?: () => void): Session {
+async function fakeSession(root: string, readyGate: Promise<void>, signal: AbortSignal, onDispose?: () => void): Promise<Session> {
+  await readyGate;
+  signal.throwIfAborted();
   let disposed = false;
   return {
     root,
@@ -43,10 +45,6 @@ function fakeSession(root: string, readyGate: Promise<void>, signal: AbortSignal
       },
     },
     opened: new Set(),
-    async ready() {
-      await readyGate;
-      signal.throwIfAborted();
-    },
     async dispose() {
       disposed = true;
       onDispose?.();
@@ -231,7 +229,6 @@ test('references queries textDocument/references with includeDeclaration false',
       },
     },
     opened: new Set(),
-    async ready() {},
     async dispose() {},
   });
 
@@ -270,7 +267,6 @@ test('implementations falls back to typeHierarchy/subtypes and supertypes querie
       },
     },
     opened: new Set(),
-    async ready() {},
     async dispose() {},
   });
 
@@ -344,7 +340,6 @@ test('hover returns null when revision is not ready and queries textDocument/hov
         },
       },
       opened: new Set(),
-      async ready() {},
       async dispose() {},
     };
   };
@@ -442,7 +437,6 @@ test('warm preloads diff Kotlin files via didOpen and exposes worktreeRoot once 
         },
       },
       opened: new Set(),
-      async ready() {},
       async dispose() {},
     });
 
@@ -488,7 +482,6 @@ test('navigation cancels in-flight hover and propagates caller AbortSignal to LS
       },
     },
     opened: new Set(),
-    async ready() {},
     async dispose() {},
   });
 
@@ -655,6 +648,45 @@ test('default 3-session buffer keeps previous primary revision across full switc
   } finally {
     await defsAdjacent.close();
   }
+});
+
+test('returning to an evicted revision waits for its worktree to be saved', async () => {
+  const saved = deferred();
+  const started: string[] = [];
+  const disposed: { revision: string; retain: boolean | undefined }[] = [];
+  const defs = new KotlinDefinitions(async (_repo, revision, signal) => {
+    started.push(revision);
+    const session = await fakeSession('/tmp/fake-' + revision.slice(0, 4), Promise.resolve(), signal);
+    return {
+      ...session,
+      async dispose(retain) {
+        disposed.push({ revision, retain });
+        if (revision === revB) await saved.promise;
+        await session.dispose();
+      },
+    };
+  }, { warmMode: 'parallel' });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+
+  try {
+    defs.warm('/repo', [revA, revB]);
+    await flush();
+    defs.warm('/repo', [revC, revD]);
+    await flush();
+    assert.deepEqual(disposed[0], { revision: revB, retain: true });
+
+    defs.warm('/repo', [revA, revB]);
+    await flush();
+    assert.equal(started.filter(revision => revision === revB).length, 1);
+
+    saved.resolve();
+    await flush();
+    assert.equal(started.filter(revision => revision === revB).length, 2);
+  } finally {
+    saved.resolve();
+    await defs.close();
+  }
+  assert.deepEqual(disposed.filter(entry => entry.revision === revB).map(entry => entry.retain), [true, false]);
 });
 
 test('standby sessions expire on standbyIdleTimeoutMs while active sessions stay alive, and returning promotes standby back to active', async () => {
