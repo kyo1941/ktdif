@@ -1,4 +1,4 @@
-import { access, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, readFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +13,8 @@ import type {
 } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
-import { analysisKey, AnalysisWorktrees, canReuseAnalysis } from './analysis-worktrees.ts';
+import { analysisKey, AnalysisWorktrees, canReuseAnalysis, composeResourceDirectories } from './analysis-worktrees.ts';
+import type { AnalysisSeed } from './analysis-worktrees.ts';
 import { git } from './git.ts';
 import { KotlinWorkspaceServer } from './kotlin-workspace-server.ts';
 import type { KotlinWorkspace } from './kotlin-workspace-server.ts';
@@ -70,6 +71,7 @@ type Entry = {
 type ImportPhase = 'IN_PROGRESS' | 'FINISHED' | 'FAILED' | 'CANCELLED';
 type WorkspaceImportState = { phase?: ImportPhase; folders?: { status?: string; message?: string }[] };
 type LiveLaunch = { kind: 'source' } | { kind: 'fork'; source: KotlinWorkspace };
+type AnalysisLaunch = LiveLaunch | { kind: 'fresh' } | { kind: 'retained' } | { kind: 'seed'; seed: AnalysisSeed };
 type LiveComparison = { compatible: Promise<boolean>; after?: Promise<Session> };
 
 const TOTAL_PREPARE_STEPS = 4;
@@ -100,7 +102,7 @@ async function createSession(
   const cached = await worktrees.take(repo, commit);
   if (cached) {
     try {
-      return await openSession(worktrees, cached, true, repo, commit, signal, onProgress, onImportFinished);
+      return await openSession(worktrees, cached, { kind: 'retained' }, repo, commit, signal, onProgress, onImportFinished);
     } catch (error) {
       signal.throwIfAborted();
       if (process.env.KTDIF_LSP_TRACE) console.error('Cached Kotlin analysis could not be reopened:', error);
@@ -108,33 +110,33 @@ async function createSession(
   }
   signal.throwIfAborted();
   const directory = await worktrees.create();
-  let seed: string | undefined;
+  let seed: AnalysisSeed | undefined;
   try {
     seed = await worktrees.copyAdjacentIndex(repo, commit, directory, signal);
   } catch (error) {
     await rm(join(directory, 'index'), { recursive: true, force: true, maxRetries: 3 });
     if (!signal.aborted && process.env.KTDIF_LSP_TRACE) console.error('Adjacent Kotlin index could not be copied:', error);
   }
+  const launch: AnalysisLaunch = seed ? { kind: 'seed', seed } : liveLaunch ?? { kind: 'fresh' };
   try {
-    if (seed && process.env.KTDIF_LSP_TRACE) console.log('ktdif · Kotlin index seed', seed, '→', commit);
-    return await openSession(worktrees, directory, false, repo, commit, signal, onProgress, onImportFinished, seed ? undefined : liveLaunch);
+    if (seed && process.env.KTDIF_LSP_TRACE) console.log('ktdif · Kotlin index seed', seed.revision, '→', commit);
+    return await openSession(worktrees, directory, launch, repo, commit, signal, onProgress, onImportFinished);
   } catch (error) {
-    if ((!seed && !liveLaunch) || signal.aborted) throw error;
+    if (launch.kind === 'fresh' || signal.aborted) throw error;
     if (process.env.KTDIF_LSP_TRACE) console.error('Kotlin analysis reuse could not be started:', error);
-    return openSession(worktrees, await worktrees.create(), false, repo, commit, signal, onProgress, onImportFinished);
+    return openSession(worktrees, await worktrees.create(), { kind: 'fresh' }, repo, commit, signal, onProgress, onImportFinished);
   }
 }
 
 async function openSession(
   worktrees: AnalysisWorktrees,
   directory: string,
-  reused: boolean,
+  launch: AnalysisLaunch,
   repo: string,
   commit: string,
   signal: AbortSignal,
   onProgress: (info: SessionProgress) => void,
   onImportFinished?: () => void,
-  liveLaunch?: LiveLaunch,
 ): Promise<Session> {
   let currentStep = 1;
   let currentStage = 'worktree準備';
@@ -161,7 +163,7 @@ async function openSession(
     const root = join(directory, 'worktree');
     const system = join(directory, 'system');
     const index = join(directory, 'index');
-    if (reused) {
+    if (launch.kind === 'retained') {
       emitStep(1, 'worktree準備', '解析済みの worktree を再利用中…');
       await git(root, ['diff-index', '--quiet', commit, '--'], signal);
       await rm(system, { recursive: true, force: true, maxRetries: 3 });
@@ -171,6 +173,15 @@ async function openSession(
       await git(directory, ['clone', '--quiet', '--shared', '--no-checkout', '--', repo, clone], signal);
       emitStep(1, 'worktree準備', '一時 worktree をチェックアウト中…');
       await git(clone, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', root, commit], signal);
+    }
+    // The restored Gradle model needs the generated source roots to exist when the LSP loads it.
+    if (launch.kind === 'seed' || launch.kind === 'fork') {
+      const generatedDirectories = launch.kind === 'seed'
+        ? launch.seed.generatedDirectories
+        : await composeResourceDirectories(fileURLToPath(launch.source.uri), signal);
+      for (const path of generatedDirectories) {
+        await mkdir(join(root, path), { recursive: true });
+      }
     }
     const uri = pathToFileURL(root).href;
     const env = { ...process.env };
@@ -257,8 +268,8 @@ async function openSession(
       },
       initializationOptions: options,
     }, 120_000, signal);
-    if (liveLaunch) {
-      const source = liveLaunch.kind === 'fork' ? liveLaunch.source : undefined;
+    if (launch.kind === 'source' || launch.kind === 'fork') {
+      const source = launch.kind === 'fork' ? launch.source : undefined;
       const server = source?.server ?? await KotlinWorkspaceServer.start(command, await worktrees.create(), env);
       workspace = await server.open(uri, source, signal, receive, initialize);
       client = workspace.client;

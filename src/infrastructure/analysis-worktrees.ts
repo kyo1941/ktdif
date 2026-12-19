@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
-import { cp, lstat, mkdtemp, opendir, realpath, rm } from 'node:fs/promises';
+import { cp, lstat, mkdtemp, opendir, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { git } from './git.ts';
 
 const MAX_RETAINED_BYTES = 2_000_000_000;
@@ -19,6 +19,7 @@ async function workspaceBytes(path: string, limit: number): Promise<number> {
 }
 
 type RetainedWorktree = { repo: string; revision: string; directory: string; bytes: number };
+export type AnalysisSeed = { revision: string; generatedDirectories: string[] };
 
 export function analysisKey(repo: string, revision: string): string {
   return JSON.stringify([repo, revision]);
@@ -27,8 +28,31 @@ export function analysisKey(repo: string, revision: string): string {
 export async function canReuseAnalysis(repo: string, source: string, target: string, signal: AbortSignal): Promise<boolean> {
   const changes = await git(repo, ['diff', '--name-only', '-z', '--no-renames', source, target, '--'], signal);
   return changes.toString('utf8').split('\0').filter(Boolean).every(path =>
-    /^(?!.*(?:^|\/)(?:buildSrc|build-logic)\/)(?:.*\/)?src\/[^/]+\/kotlin\/.*\.kt$/.test(path) ||
+    /^(?!.*(?:^|\/)(?:buildSrc|build-logic)\/)(?:.*\/)?src\/[^/]+\/(?:kotlin\/.*\.kt|composeResources\/values(?:-[^/]+)?\/strings\.xml)$/.test(path) ||
     /^(?:docs\/.*|README)\.md$/.test(path));
+}
+
+export async function composeResourceDirectories(worktree: string, signal: AbortSignal): Promise<string[]> {
+  const files = await git(worktree, ['ls-files', '-z', '--', ':(glob)**/src/*/composeResources/**'], signal);
+  const directories = new Set<string>();
+  for (const path of files.toString('utf8').split('\0')) {
+    const module = /^(?:(.*)\/)?src\/[^/]+\/composeResources\//.exec(path);
+    if (module) directories.add(join(module[1] ?? '', 'build/generated/compose/resourceGenerator/kotlin'));
+  }
+
+  const generated = await Promise.all([...directories].map(async directory => {
+    const root = join(worktree, directory);
+    const canonical = await realpath(root).catch(error => {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    });
+    if (canonical !== root) return [];
+    const entries = await readdir(root, { recursive: true, withFileTypes: true });
+    return [directory, ...entries.filter(entry => entry.isDirectory()).map(entry =>
+      relative(worktree, join(entry.parentPath, entry.name)))];
+  }));
+  signal.throwIfAborted();
+  return generated.flat();
 }
 
 export class AnalysisWorktrees {
@@ -61,7 +85,7 @@ export class AnalysisWorktrees {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 
-  async copyAdjacentIndex(repo: string, revision: string, directory: string, signal: AbortSignal): Promise<string | undefined> {
+  async copyAdjacentIndex(repo: string, revision: string, directory: string, signal: AbortSignal): Promise<AnalysisSeed | undefined> {
     const candidates = [...this.retained.values()].filter(worktree => worktree.repo === repo);
     if (!candidates.length) return;
     const revisions = candidates.map(worktree => worktree.revision);
@@ -77,11 +101,11 @@ export class AnalysisWorktrees {
 
     return this.change(async () => {
       if (this.retained.get(analysisKey(repo, source.revision)) !== source) return;
-      signal.throwIfAborted();
+      const generatedDirectories = await composeResourceDirectories(join(source.directory, 'worktree'), signal);
       await cp(join(source.directory, 'index'), join(directory, 'index'), {
         recursive: true, force: false, errorOnExist: true, mode: constants.COPYFILE_FICLONE,
       });
-      return source.revision;
+      return { revision: source.revision, generatedDirectories };
     });
   }
 

@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { AnalysisWorktrees } from '../src/infrastructure/analysis-worktrees.ts';
+import { AnalysisWorktrees, canReuseAnalysis } from '../src/infrastructure/analysis-worktrees.ts';
 import { git } from '../src/infrastructure/git.ts';
 
 test('the disk limit evicts older worktrees and skips oversized worktrees', async () => {
@@ -42,28 +42,48 @@ test('only an adjacent compatible commit in the same repo can seed a fresh index
   try {
     await git(repo, ['init', '--quiet']);
     await mkdir(join(repo, 'src/main/kotlin'), { recursive: true });
+    await mkdir(join(repo, 'src/commonMain/composeResources/values'), { recursive: true });
+    await mkdir(join(repo, 'src/main/res/values'), { recursive: true });
     async function commit(path: string, text: string) {
       await writeFile(join(repo, path), text);
       await git(repo, ['add', '--', path]);
       await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', text]);
       return (await git(repo, ['rev-parse', 'HEAD'])).toString().trim();
     }
+    const strings = 'src/commonMain/composeResources/values/strings.xml';
+    await commit(strings, '<resources/>');
     const first = await commit('src/main/kotlin/Main.kt', 'fun answer() = 41');
     const second = await commit('src/main/kotlin/Main.kt', 'fun answer() = 42');
-    const third = await commit('build.gradle.kts', 'plugins {}');
+    const third = await commit(strings, '<resources><string name="title">Title</string></resources>');
+    const androidResources = await commit('src/main/res/values/strings.xml', '<resources/>');
+    const buildSettings = await commit('build.gradle.kts', 'plugins {}');
     const source = await cache.create();
     await mkdir(join(source, 'index'));
+    await git(repo, ['worktree', 'add', '--quiet', '--detach', join(source, 'worktree'), first]);
     await writeFile(join(source, 'index', 'file'), 'ready index');
     await cache.retain(repo, first, source);
 
     const destination = await cache.create();
     assert.equal(await cache.copyAdjacentIndex(repo + '-other', second, destination, signal), undefined);
     assert.equal(await cache.copyAdjacentIndex(repo, third, destination, signal), undefined);
-    assert.equal(await cache.copyAdjacentIndex(repo, second, destination, signal), first);
+    assert.deepEqual(await cache.copyAdjacentIndex(repo, second, destination, signal), {
+      revision: first, generatedDirectories: [],
+    });
     assert.equal(await readFile(join(destination, 'index', 'file'), 'utf8'), 'ready index');
     assert.equal(await cache.take(repo, first), source);
+    await git(repo, ['worktree', 'add', '--quiet', '--detach', join(destination, 'worktree'), second]);
+    const generatedRoot = 'build/generated/compose/resourceGenerator/kotlin';
+    const accessors = join(generatedRoot, 'commonMainResourceAccessors');
+    await mkdir(join(destination, 'worktree', accessors), { recursive: true });
+    await writeFile(join(destination, 'worktree', accessors, 'Strings.kt'), 'val title = "Title"');
     await cache.retain(repo, second, destination);
-    assert.equal(await cache.copyAdjacentIndex(repo, third, await cache.create(), signal), undefined);
+    const resourceDestination = await cache.create();
+    assert.deepEqual(await cache.copyAdjacentIndex(repo, third, resourceDestination, signal), {
+      revision: second, generatedDirectories: [generatedRoot, accessors],
+    });
+    assert.equal(await readFile(join(resourceDestination, 'index', 'file'), 'utf8'), 'ready index');
+    assert.equal(await canReuseAnalysis(repo, third, androidResources, signal), false);
+    assert.equal(await canReuseAnalysis(repo, androidResources, buildSettings, signal), false);
   } finally {
     await cache.close();
     await rm(repo, { recursive: true, force: true });
