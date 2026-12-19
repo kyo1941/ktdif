@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { Socket } from 'node:net';
+import type { Writable } from 'node:stream';
 import { ReviewError } from '../application/review.ts';
 
 type Message = { id?: number | string; method?: string; params?: any; result?: any; error?: { message: string } };
@@ -8,44 +10,56 @@ type Pending = {
   timer: NodeJS.Timeout;
   cleanup?: () => void;
 };
+type Endpoint = { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv } | { socket: Socket };
 
 export class RpcClient {
-  private child;
+  private input: Writable;
+  private terminate: (signal: NodeJS.Signals) => void;
   private buffer = Buffer.alloc(0);
   private pending = new Map<number, Pending>();
   private nextId = 1;
   private failure: Error | undefined;
   private stderr = '';
   private exited: Promise<unknown>;
-  private closing = false;
+  private closing?: Promise<boolean>;
   private receive: (method: string, params: any) => unknown;
 
-  constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv,
-    receive: (method: string, params: any) => unknown) {
+  constructor(endpoint: Endpoint, receive: (method: string, params: any) => unknown) {
     this.receive = receive;
-    this.child = spawn(command, args, { cwd, env, stdio: 'pipe' });
-    this.exited = new Promise(resolve => this.child.once('close', resolve));
-    this.child.stdout.on('data', (data: Buffer) => {
+    const connection = 'socket' in endpoint ? endpoint.socket
+      : spawn(endpoint.command, endpoint.args, { cwd: endpoint.cwd, env: endpoint.env, stdio: 'pipe' });
+    const socket = connection instanceof Socket;
+    this.input = socket ? connection : connection.stdin;
+    this.terminate = signal => {
+      if (socket) connection.destroy();
+      else connection.kill(signal);
+    };
+    this.exited = new Promise(resolve => connection.once('close', resolve));
+    const output = socket ? connection : connection.stdout;
+    output.on('data', (data: Buffer) => {
       try {
         this.read(data);
       } catch (error) {
         this.fail(error as Error);
-        this.child.kill();
+        this.terminate('SIGTERM');
       }
     });
-    this.child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString();
-      this.stderr = (this.stderr + text).slice(-4_000);
-      if (process.env.KTDIF_LSP_TRACE) process.stderr.write(text);
-    });
-    this.child.stdin.on('error', error => this.fail(this.exitError(error.message)));
-    this.child.on('error', error => {
+    if (!socket) {
+      connection.stderr.on('data', (chunk: Buffer) => {
+        const text = chunk.toString();
+        this.stderr = (this.stderr + text).slice(-4_000);
+        if (process.env.KTDIF_LSP_TRACE) process.stderr.write(text);
+      });
+      this.input.on('error', error => this.fail(this.exitError(error.message)));
+    }
+    connection.on('error', (error: Error) => {
       const message = (error as NodeJS.ErrnoException).code === 'ENOENT'
         ? 'Kotlin LSP not found. Set KTDIF_KOTLIN_LSP to its executable.'
         : error.message;
       this.fail(this.exitError(message));
     });
-    this.child.on('close', code => this.fail(this.exitError('Kotlin LSP exited (' + code + ').')));
+    if (socket) connection.on('close', () => this.fail(this.exitError('Kotlin LSP connection closed.')));
+    else connection.on('close', code => this.fail(this.exitError('Kotlin LSP exited (' + code + ').')));
   }
 
   get alive() {
@@ -69,7 +83,7 @@ export class RpcClient {
   private write(message: Message) {
     if (this.failure) throw this.failure;
     const content = JSON.stringify({ jsonrpc: '2.0', ...message });
-    this.child.stdin.write('Content-Length: ' + Buffer.byteLength(content) + '\r\n\r\n' + content);
+    this.input.write('Content-Length: ' + Buffer.byteLength(content) + '\r\n\r\n' + content);
   }
 
   request(method: string, params?: unknown, timeout = 30_000, signal?: AbortSignal): Promise<any> {
@@ -151,25 +165,34 @@ export class RpcClient {
     else pending.resolve(message.result);
   }
 
-  async close() {
-    if (this.closing) {
-      await this.exited;
-      return;
-    }
-    this.closing = true;
+  close(): Promise<boolean> {
+    return this.closing ??= this.stop();
+  }
+
+  private async stop(): Promise<boolean> {
+    let acknowledged = false;
+    let forced = false;
     if (!this.failure) {
       try {
         await this.request('shutdown', undefined, 1_000);
         this.notify('exit');
+        acknowledged = true;
       } catch {
         // The process is terminated below if it does not shut down.
       }
     }
-    this.child.stdin.end();
-    const terminate = setTimeout(() => this.child.kill('SIGTERM'), 1_000);
-    const kill = setTimeout(() => this.child.kill('SIGKILL'), 3_000);
+    this.input.end();
+    const terminate = setTimeout(() => {
+      forced = true;
+      this.terminate('SIGTERM');
+    }, 1_000);
+    const kill = setTimeout(() => {
+      forced = true;
+      this.terminate('SIGKILL');
+    }, 3_000);
     await this.exited;
     clearTimeout(terminate);
     clearTimeout(kill);
+    return acknowledged && !forced;
   }
 }

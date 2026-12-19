@@ -13,14 +13,17 @@ import type {
 } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
-import { analysisKey, AnalysisWorktrees } from './analysis-worktrees.ts';
+import { analysisKey, AnalysisWorktrees, canReuseAnalysis } from './analysis-worktrees.ts';
 import { git } from './git.ts';
+import { KotlinWorkspaceServer } from './kotlin-workspace-server.ts';
+import type { KotlinWorkspace } from './kotlin-workspace-server.ts';
 import { RpcClient } from './rpc.ts';
 
 export type Session = {
   root: string;
   client: Pick<RpcClient, 'alive' | 'notify' | 'request'>;
   opened: Set<string>;
+  workspace?: KotlinWorkspace;
   dispose(retainWorktree?: boolean): Promise<void>;
 };
 
@@ -66,6 +69,8 @@ type Entry = {
 };
 type ImportPhase = 'IN_PROGRESS' | 'FINISHED' | 'FAILED' | 'CANCELLED';
 type WorkspaceImportState = { phase?: ImportPhase; folders?: { status?: string; message?: string }[] };
+type LiveLaunch = { kind: 'source' } | { kind: 'fork'; source: KotlinWorkspace };
+type LiveComparison = { compatible: Promise<boolean>; after?: Promise<Session> };
 
 const TOTAL_PREPARE_STEPS = 4;
 
@@ -89,6 +94,7 @@ async function createSession(
   signal: AbortSignal,
   onProgress: (info: SessionProgress) => void,
   onImportFinished?: () => void,
+  liveLaunch?: LiveLaunch,
 ): Promise<Session> {
   signal.throwIfAborted();
   const cached = await worktrees.take(repo, commit);
@@ -111,9 +117,9 @@ async function createSession(
   }
   try {
     if (seed && process.env.KTDIF_LSP_TRACE) console.log('ktdif · Kotlin index seed', seed, '→', commit);
-    return await openSession(worktrees, directory, false, repo, commit, signal, onProgress, onImportFinished);
+    return await openSession(worktrees, directory, false, repo, commit, signal, onProgress, onImportFinished, seed ? undefined : liveLaunch);
   } catch (error) {
-    if (!seed || signal.aborted) throw error;
+    if ((!seed && !liveLaunch) || signal.aborted) throw error;
     if (process.env.KTDIF_LSP_TRACE) console.error('Kotlin analysis reuse could not be started:', error);
     return openSession(worktrees, await worktrees.create(), false, repo, commit, signal, onProgress, onImportFinished);
   }
@@ -128,6 +134,7 @@ async function openSession(
   signal: AbortSignal,
   onProgress: (info: SessionProgress) => void,
   onImportFinished?: () => void,
+  liveLaunch?: LiveLaunch,
 ): Promise<Session> {
   let currentStep = 1;
   let currentStage = 'worktree準備';
@@ -146,7 +153,8 @@ async function openSession(
   };
 
   let client: RpcClient | undefined;
-  const closeClient = () => { void client?.close(); };
+  let workspace: KotlinWorkspace | undefined;
+  const closeClient = () => { if (!workspace) void client?.close(); };
   signal.addEventListener('abort', closeClient, { once: true });
   try {
     signal.throwIfAborted();
@@ -186,51 +194,49 @@ async function openSession(
     const command = await executable();
     signal.throwIfAborted();
     emitStep(2, 'LSP起動', lastDetail);
-    const connection = new RpcClient(command,
-      ['--stdio', '--system-path=' + system, '--data-sharing=none'], root, env, (method, params) => {
-        if (method === 'intellij/workspaceImportState') {
-          updateImportState(params);
-          if (phase === 'IN_PROGRESS') {
-            lastDetail = 'Gradle プロジェクトを取り込み中…';
-            emitStep(3, 'Gradle取込', lastDetail);
-          } else if (phase === 'FINISHED') {
-            lastDetail = 'インデックスを構築中…';
+    const receive = (method: string, params: any) => {
+      if (method === 'intellij/workspaceImportState') {
+        updateImportState(params);
+        if (phase === 'IN_PROGRESS') {
+          lastDetail = 'Gradle プロジェクトを取り込み中…';
+          emitStep(3, 'Gradle取込', lastDetail);
+        } else if (phase === 'FINISHED') {
+          lastDetail = 'インデックスを構築中…';
+          emitStep(4, 'インデックス', lastDetail);
+          signalImportFinished();
+        }
+      }
+      if (method === 'intellij/importLog') {
+        lastActivity = Date.now();
+        if (params?.failed) failure = params.message || 'Gradle project import failed.';
+        if (params?.succeeded) {
+          failure = '';
+        }
+      }
+      if (method === '$/progress') {
+        lastActivity = Date.now();
+        const value = params?.value;
+        if (value?.kind === 'begin') progress.add(String(params.token));
+        if (value?.kind === 'end') progress.delete(String(params.token));
+        if (value?.kind === 'begin' || value?.kind === 'report') {
+          const label = [value.title, value.message].filter(Boolean).join(': ');
+          if (label) lastDetail = label;
+          if (phase === 'FINISHED') {
             emitStep(4, 'インデックス', lastDetail);
-            signalImportFinished();
+          } else {
+            emitStep(3, 'Gradle取込', lastDetail);
           }
         }
-        if (method === 'intellij/importLog') {
-          lastActivity = Date.now();
-          if (params?.failed) failure = params.message || 'Gradle project import failed.';
-          if (params?.succeeded) {
-            failure = '';
-          }
-        }
-        if (method === '$/progress') {
-          lastActivity = Date.now();
-          const value = params?.value;
-          if (value?.kind === 'begin') progress.add(String(params.token));
-          if (value?.kind === 'end') progress.delete(String(params.token));
-          if (value?.kind === 'begin' || value?.kind === 'report') {
-            const label = [value.title, value.message].filter(Boolean).join(': ');
-            if (label) lastDetail = label;
-            if (phase === 'FINISHED') {
-              emitStep(4, 'インデックス', lastDetail);
-            } else {
-              emitStep(3, 'Gradle取込', lastDetail);
-            }
-          }
-        }
-        if (process.env.KTDIF_LSP_TRACE && /import|progress|logMessage/i.test(method)) {
-          process.stderr.write(method + ' ' + JSON.stringify(params) + '\n');
-        }
-        if (method === 'workspace/configuration') return params?.items?.map(() => null) ?? [];
-        if (method === 'workspace/workspaceFolders') return [{ uri, name: 'ktdif' }];
-        if (method === 'workspace/applyEdit') return { applied: false };
-        return null;
-      });
-    client = connection;
-    await connection.request('initialize', {
+      }
+      if (process.env.KTDIF_LSP_TRACE && /import|progress|logMessage/i.test(method)) {
+        process.stderr.write(method + ' ' + JSON.stringify(params) + '\n');
+      }
+      if (method === 'workspace/configuration') return params?.items?.map(() => null) ?? [];
+      if (method === 'workspace/workspaceFolders') return [{ uri, name: 'ktdif' }];
+      if (method === 'workspace/applyEdit') return { applied: false };
+      return null;
+    };
+    const initialize = (connection: RpcClient, options: Record<string, unknown>) => connection.request('initialize', {
       processId: process.pid,
       clientInfo: { name: 'ktdif' },
       rootUri: uri,
@@ -249,8 +255,18 @@ async function openSession(
           hover: { contentFormat: ['markdown', 'plaintext'] },
         },
       },
-      initializationOptions: { indexDir: index },
-    }, 120_000);
+      initializationOptions: options,
+    }, 120_000, signal);
+    if (liveLaunch) {
+      const source = liveLaunch.kind === 'fork' ? liveLaunch.source : undefined;
+      const server = source?.server ?? await KotlinWorkspaceServer.start(command, await worktrees.create(), env);
+      workspace = await server.open(uri, source, signal, receive, initialize);
+      client = workspace.client;
+    } else {
+      client = new RpcClient({ command, args: ['--stdio', '--system-path=' + system, '--data-sharing=none'], cwd: root, env }, receive);
+      await initialize(client, { indexDir: index });
+    }
+    const connection = client;
     connection.notify('initialized', {});
     emitStep(3, 'Gradle取込', 'Gradle プロジェクトを取り込み中…');
     let stateRequestSupported = true;
@@ -299,10 +315,18 @@ async function openSession(
       root,
       client: connection,
       opened: new Set(),
+      workspace,
       async dispose(retainWorktree) {
         signal.removeEventListener('abort', closeClient);
-        await connection.close();
-        if (retainWorktree && imported && await access(index).then(() => true, () => false)) {
+        const retain = retainWorktree && imported;
+        try {
+          if (workspace) await workspace.server.release(workspace, retain ? index : undefined);
+          else await connection.close();
+        } catch (error) {
+          await worktrees.discard(directory);
+          throw error;
+        }
+        if (retain && await access(index).then(() => true, () => false)) {
           await worktrees.retain(repo, commit, directory);
         } else {
           await worktrees.discard(directory);
@@ -311,8 +335,12 @@ async function openSession(
     };
   } catch (error) {
     signal.removeEventListener('abort', closeClient);
-    await client?.close();
-    await worktrees.discard(directory);
+    try {
+      if (workspace) await workspace.server.release(workspace);
+      else await client?.close();
+    } finally {
+      await worktrees.discard(directory);
+    }
     throw error;
   }
 }
@@ -516,7 +544,7 @@ export class KotlinDefinitions implements DefinitionPort {
   private closing?: Promise<void>;
   private preparation = Promise.resolve();
   private importGate = Promise.resolve();
-  private startSession: SessionFactory;
+  private sessionFactory?: SessionFactory;
   private idleTimeoutMs: number;
   private standbyIdleTimeoutMs: number;
   private maxSessions: number;
@@ -533,8 +561,7 @@ export class KotlinDefinitions implements DefinitionPort {
       warmMode?: WarmMode;
     } = {},
   ) {
-    this.startSession = startSession ?? ((repo, commit, signal, onProgress, onImportFinished) =>
-      createSession(this.worktrees, repo, commit, signal, onProgress, onImportFinished));
+    this.sessionFactory = startSession;
     this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs();
     this.standbyIdleTimeoutMs = options.standbyIdleTimeoutMs ?? parseStandbyIdleTimeoutMs();
     this.maxSessions = options.maxSessions !== undefined
@@ -634,7 +661,22 @@ export class KotlinDefinitions implements DefinitionPort {
     return analysisKey(repo, revision);
   }
 
-  private prepare(entry: Entry): Promise<Session> {
+  private async comparisonLaunch(comparison: LiveComparison | undefined, signal: AbortSignal): Promise<LiveLaunch | undefined> {
+    if (!comparison || !await comparison.compatible || signal.aborted) return;
+    if (!comparison.after) return { kind: 'source' };
+
+    let cancel: () => void = () => {};
+    const cancelled = new Promise<undefined>(resolve => { cancel = () => resolve(undefined); });
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const after = await Promise.race([comparison.after.catch(() => undefined), cancelled]);
+      if (after?.workspace && after.client.alive) return { kind: 'fork', source: after.workspace };
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  private prepare(entry: Entry, comparison?: LiveComparison): Promise<Session> {
     const retirement = this.retired.get(this.key(entry.repo, entry.revision));
     const combinedSignal = AbortSignal.any([this.shutdown.signal, entry.controller.signal]);
     const gate = this.warmMode === 'parallel'
@@ -668,22 +710,20 @@ export class KotlinDefinitions implements DefinitionPort {
         entry.totalSteps = TOTAL_PREPARE_STEPS;
         entry.stage = 'worktree準備';
         entry.detail = '一時 worktree を準備中…';
-        const session = await this.startSession(
-          entry.repo,
-          entry.revision,
-          combinedSignal,
-          info => {
-            if (entry.status === 'preparing') {
-              if (info.step >= entry.step) {
-                entry.step = Math.min(info.totalSteps || TOTAL_PREPARE_STEPS, info.step);
-                entry.totalSteps = info.totalSteps || TOTAL_PREPARE_STEPS;
-                entry.stage = info.stage;
-              }
-              entry.detail = info.detail;
+        const onProgress = (info: SessionProgress) => {
+          if (entry.status === 'preparing') {
+            if (info.step >= entry.step) {
+              entry.step = Math.min(info.totalSteps || TOTAL_PREPARE_STEPS, info.step);
+              entry.totalSteps = info.totalSteps || TOTAL_PREPARE_STEPS;
+              entry.stage = info.stage;
             }
-          },
-          releaseImport,
-        );
+            entry.detail = info.detail;
+          }
+        };
+        const session = this.sessionFactory
+          ? await this.sessionFactory(entry.repo, entry.revision, combinedSignal, onProgress, releaseImport)
+          : await createSession(this.worktrees, entry.repo, entry.revision, combinedSignal, onProgress, releaseImport,
+            comparison ? await this.comparisonLaunch(comparison, combinedSignal) : undefined);
         try {
           if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
           entry.root = session.root;
@@ -744,7 +784,7 @@ export class KotlinDefinitions implements DefinitionPort {
     return true;
   }
 
-  private createEntry(repo: string, revision: string, warm: boolean, role: SessionRole): Entry {
+  private createEntry(repo: string, revision: string, warm: boolean, role: SessionRole, comparison?: LiveComparison): Entry {
     const entry: Entry = {
       repo,
       revision,
@@ -762,7 +802,7 @@ export class KotlinDefinitions implements DefinitionPort {
       totalSteps: TOTAL_PREPARE_STEPS,
       stage: '',
     };
-    entry.session = this.prepare(entry);
+    entry.session = this.prepare(entry, comparison);
     return entry;
   }
 
@@ -846,6 +886,12 @@ export class KotlinDefinitions implements DefinitionPort {
     const wantedKeys = new Set(targets.map(rev => this.key(repo, rev)));
     const now = Date.now();
 
+    const compatible = !this.sessionFactory && this.warmMode === 'pipeline' && process.platform === 'darwin' &&
+      !process.env.KTDIF_KOTLIN_LSP && wantedKeys.size === 2 && [...wantedKeys].every(key => !this.entries.has(key))
+      ? access(bundled).then(() => canReuseAnalysis(repo, targets[0], targets[1], this.shutdown.signal)).catch(() => false)
+      : undefined;
+    let after: Promise<Session> | undefined;
+
     // Abort stale background-only preparations so rapid PR/commit switches stay responsive.
     // Skip aborting when every requested revision is already ready (preload-only refresh).
     const allAlreadyReady = targets.every(rev => this.entries.get(this.key(repo, rev))?.status === 'ready');
@@ -883,7 +929,9 @@ export class KotlinDefinitions implements DefinitionPort {
         }
       }
       if (this.entries.size >= this.maxSessions && !this.evictOne(wantedKeys)) break;
-      const entry = this.createEntry(repo, revision, true, role);
+      const comparison = compatible && (index === 0 || after) ? { compatible, after } : undefined;
+      const entry = this.createEntry(repo, revision, true, role, comparison);
+      if (index === 0) after = entry.session;
       this.addPreloadPaths(entry, filesByRevision?.[revision]);
       this.entries.set(key, entry);
     }
