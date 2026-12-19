@@ -13,7 +13,7 @@ import type {
 } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
-import { AnalysisWorktrees } from './analysis-worktrees.ts';
+import { analysisKey, AnalysisWorktrees } from './analysis-worktrees.ts';
 import { git } from './git.ts';
 import { RpcClient } from './rpc.ts';
 
@@ -84,7 +84,6 @@ async function androidSdk() {
 
 async function createSession(
   worktrees: AnalysisWorktrees,
-  key: string,
   repo: string,
   commit: string,
   signal: AbortSignal,
@@ -92,10 +91,10 @@ async function createSession(
   onImportFinished?: () => void,
 ): Promise<Session> {
   signal.throwIfAborted();
-  const cached = await worktrees.take(key);
+  const cached = await worktrees.take(repo, commit);
   if (cached) {
     try {
-      return await openSession(worktrees, { key, directory: cached, reused: true }, repo, commit, signal, onProgress, onImportFinished);
+      return await openSession(worktrees, cached, true, repo, commit, signal, onProgress, onImportFinished);
     } catch (error) {
       signal.throwIfAborted();
       if (process.env.KTDIF_LSP_TRACE) console.error('Cached Kotlin analysis could not be reopened:', error);
@@ -103,12 +102,27 @@ async function createSession(
   }
   signal.throwIfAborted();
   const directory = await worktrees.create();
-  return openSession(worktrees, { key, directory, reused: false }, repo, commit, signal, onProgress, onImportFinished);
+  let seed: string | undefined;
+  try {
+    seed = await worktrees.copyAdjacentIndex(repo, commit, directory, signal);
+  } catch (error) {
+    await rm(join(directory, 'index'), { recursive: true, force: true, maxRetries: 3 });
+    if (!signal.aborted && process.env.KTDIF_LSP_TRACE) console.error('Adjacent Kotlin index could not be copied:', error);
+  }
+  try {
+    if (seed && process.env.KTDIF_LSP_TRACE) console.log('ktdif · Kotlin index seed', seed, '→', commit);
+    return await openSession(worktrees, directory, false, repo, commit, signal, onProgress, onImportFinished);
+  } catch (error) {
+    if (!seed || signal.aborted) throw error;
+    if (process.env.KTDIF_LSP_TRACE) console.error('Kotlin analysis reuse could not be started:', error);
+    return openSession(worktrees, await worktrees.create(), false, repo, commit, signal, onProgress, onImportFinished);
+  }
 }
 
 async function openSession(
   worktrees: AnalysisWorktrees,
-  { key, directory, reused }: { key: string; directory: string; reused: boolean },
+  directory: string,
+  reused: boolean,
   repo: string,
   commit: string,
   signal: AbortSignal,
@@ -289,7 +303,7 @@ async function openSession(
         signal.removeEventListener('abort', closeClient);
         await connection.close();
         if (retainWorktree && imported && await access(index).then(() => true, () => false)) {
-          await worktrees.retain(key, directory);
+          await worktrees.retain(repo, commit, directory);
         } else {
           await worktrees.discard(directory);
         }
@@ -520,7 +534,7 @@ export class KotlinDefinitions implements DefinitionPort {
     } = {},
   ) {
     this.startSession = startSession ?? ((repo, commit, signal, onProgress, onImportFinished) =>
-      createSession(this.worktrees, this.key(repo, commit), repo, commit, signal, onProgress, onImportFinished));
+      createSession(this.worktrees, repo, commit, signal, onProgress, onImportFinished));
     this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs();
     this.standbyIdleTimeoutMs = options.standbyIdleTimeoutMs ?? parseStandbyIdleTimeoutMs();
     this.maxSessions = options.maxSessions !== undefined
@@ -617,7 +631,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   private key(repo: string, revision: string) {
-    return JSON.stringify([repo, revision]);
+    return analysisKey(repo, revision);
   }
 
   private prepare(entry: Entry): Promise<Session> {

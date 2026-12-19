@@ -1,6 +1,8 @@
-import { lstat, mkdtemp, opendir, realpath, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { cp, lstat, mkdtemp, opendir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { git } from './git.ts';
 
 const MAX_RETAINED_BYTES = 2_000_000_000;
 
@@ -16,7 +18,18 @@ async function workspaceBytes(path: string, limit: number): Promise<number> {
   return bytes;
 }
 
-type RetainedWorktree = { directory: string; bytes: number };
+type RetainedWorktree = { repo: string; revision: string; directory: string; bytes: number };
+
+export function analysisKey(repo: string, revision: string): string {
+  return JSON.stringify([repo, revision]);
+}
+
+export async function canReuseAnalysis(repo: string, source: string, target: string, signal: AbortSignal): Promise<boolean> {
+  const changes = await git(repo, ['diff', '--name-only', '-z', '--no-renames', source, target, '--'], signal);
+  return changes.toString('utf8').split('\0').filter(Boolean).every(path =>
+    /^(?!.*(?:^|\/)(?:buildSrc|build-logic)\/)(?:.*\/)?src\/[^/]+\/kotlin\/.*\.kt$/.test(path) ||
+    /^(?:docs\/.*|README)\.md$/.test(path));
+}
 
 export class AnalysisWorktrees {
   private root?: Promise<string>;
@@ -36,8 +49,9 @@ export class AnalysisWorktrees {
     return mkdtemp(join(await root, 'analysis-'));
   }
 
-  async take(key: string): Promise<string | undefined> {
+  async take(repo: string, revision: string): Promise<string | undefined> {
     await this.changes;
+    const key = analysisKey(repo, revision);
     const worktree = this.retained.get(key);
     this.retained.delete(key);
     return worktree?.directory;
@@ -47,8 +61,32 @@ export class AnalysisWorktrees {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 
-  retain(key: string, directory: string): Promise<void> {
-    const change = this.changes.then(async () => {
+  async copyAdjacentIndex(repo: string, revision: string, directory: string, signal: AbortSignal): Promise<string | undefined> {
+    const candidates = [...this.retained.values()].filter(worktree => worktree.repo === repo);
+    if (!candidates.length) return;
+    const revisions = candidates.map(worktree => worktree.revision);
+    const ancestry = await git(repo, ['rev-list', '--no-walk', '--parents', revision, ...revisions, '--'], signal);
+    const parentsByRevision = new Map(ancestry.toString('utf8').trim().split('\n').map(line => {
+      const [commit, ...parents] = line.split(' ');
+      return [commit, parents];
+    }));
+    const parent = parentsByRevision.get(revision)?.[0];
+    const source = candidates.toReversed().find(worktree => worktree.revision === parent ||
+      parentsByRevision.get(worktree.revision)?.[0] === revision);
+    if (!source || !await canReuseAnalysis(repo, source.revision, revision, signal)) return;
+
+    return this.change(async () => {
+      if (this.retained.get(analysisKey(repo, source.revision)) !== source) return;
+      signal.throwIfAborted();
+      await cp(join(source.directory, 'index'), join(directory, 'index'), {
+        recursive: true, force: false, errorOnExist: true, mode: constants.COPYFILE_FICLONE,
+      });
+      return source.revision;
+    });
+  }
+
+  retain(repo: string, revision: string, directory: string): Promise<void> {
+    return this.change(async () => {
       const bytes = await workspaceBytes(directory, this.maxBytes);
       if (bytes > this.maxBytes) {
         await this.discard(directory);
@@ -63,12 +101,16 @@ export class AnalysisWorktrees {
         this.retained.delete(oldKey);
         totalBytes -= worktree.bytes;
       }
-      this.retained.set(key, { directory, bytes });
+      this.retained.set(analysisKey(repo, revision), { repo, revision, directory, bytes });
     }).catch(async error => {
       await this.discard(directory);
       throw error;
     });
-    this.changes = change.catch(() => {});
+  }
+
+  private change<T>(work: () => Promise<T>): Promise<T> {
+    const change = this.changes.then(work);
+    this.changes = change.then(() => {}, () => {});
     return change;
   }
 
