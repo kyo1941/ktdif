@@ -105,6 +105,7 @@ export interface DiagramContext {
   repository: RepositoryPort;
   definitions: DefinitionPort;
   readFile: ReadFileFn;
+  waitForReader?: () => Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -487,14 +488,23 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
   const files = new Map<string, Promise<KotlinFile | null>>();
   const relations: Relation[] = [];
 
+  let activeLookups = 0;
+  const waitingLookups: (() => void)[] = [];
   const ask = async <T>(lookup: () => Promise<T>, unanswered: T): Promise<T> => {
-    ctx.signal?.throwIfAborted();
+    if (activeLookups < PARALLEL_LOOKUPS) activeLookups++;
+    else await new Promise<void>(resolve => waitingLookups.push(resolve));
     try {
+      await ctx.waitForReader?.();
+      ctx.signal?.throwIfAborted();
       return await lookup();
     } catch {
       ctx.signal?.throwIfAborted();
       unansweredLookups++;
       return unanswered;
+    } finally {
+      const next = waitingLookups.shift();
+      if (next) next();
+      else activeLookups--;
     }
   };
 

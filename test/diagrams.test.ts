@@ -253,6 +253,59 @@ test('large and partly unanswered changes say what is missing instead of hiding 
   assert.equal(lookups, 2);
 });
 
+test('a definition jump goes ahead of the lookups a diagram has not sent yet', async () => {
+  const jump = Promise.withResolvers<void>();
+  const jumping = Promise.withResolvers<void>();
+  let diagramLookups = 0;
+  const app = reviewSources({ 'A.kt': 'class A(val b: Unknown)', 'Jump.kt': 'class Jump(val c: Other)' }, {
+    definitions: {
+      async find(_root, source) {
+        if (source.path === 'A.kt') {
+          diagramLookups++;
+          return [];
+        }
+        jumping.resolve();
+        await jump.promise;
+        return [];
+      },
+    },
+  });
+
+  const definition = app.definition('/repo', { revision, path: 'Jump.kt' }, { line: 0, character: 18 });
+  await jumping.promise;
+  const diagram = app.diagram('/repo', { kind: 'class', side: 'after', revision, files: added('A.kt') });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(diagramLookups, 0);
+
+  jump.resolve();
+  await definition;
+  await diagram;
+  assert.equal(diagramLookups, 1);
+});
+
+test('a large diagram keeps the number of simultaneous lookups small', async () => {
+  const sources = Object.fromEntries(Array.from({ length: 20 }, (_, file) => [
+    `F${file}.kt`,
+    `class F${file}(${Array.from({ length: 20 }, (_, index) => `val p${index}: Unknown${file}x${index}`).join(', ')})`,
+  ]));
+  let active = 0;
+  let most = 0;
+  let total = 0;
+  await diagramOf(sources, added(...Object.keys(sources)), {
+    definitions: {
+      async find() {
+        total++;
+        most = Math.max(most, ++active);
+        await new Promise(resolve => setImmediate(resolve));
+        active--;
+        return [];
+      },
+    },
+  });
+  assert.equal(total, 400);
+  assert.equal(most, 8);
+});
+
 test('diagram requests accept many files and reject unusable paths', () => {
   const files = Array.from({ length: 120 }, (_, i) => ({ before: null, after: `F${i}.kt` }));
   assert.equal(validateDiagramFiles(files).length, 120);

@@ -27,7 +27,7 @@ export class RpcClient {
   constructor(endpoint: Endpoint, receive: (method: string, params: any) => unknown) {
     this.receive = receive;
     const connection = 'socket' in endpoint ? endpoint.socket
-      : spawn(endpoint.command, endpoint.args, { cwd: endpoint.cwd, env: endpoint.env, stdio: 'pipe' });
+      : spawn(endpoint.command, endpoint.args, { cwd: endpoint.cwd, env: endpoint.env, stdio: 'pipe', detached: true });
     const socket = connection instanceof Socket;
     this.input = socket ? connection : connection.stdin;
     this.terminate = signal => {

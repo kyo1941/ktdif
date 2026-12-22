@@ -249,6 +249,23 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     }
   }
 
+  let diagramsInProgress = 0;
+  let readerRequests = 0;
+  let readerServed = Promise.withResolvers<void>();
+
+  async function servingReader<T>(request: () => Promise<T>): Promise<T> {
+    if (readerRequests++ === 0) readerServed = Promise.withResolvers<void>();
+    try {
+      return await request();
+    } finally {
+      if (--readerRequests === 0) readerServed.resolve();
+    }
+  }
+
+  async function waitForReader(): Promise<void> {
+    while (readerRequests > 0) await readerServed.promise;
+  }
+
   let prefetchQueue: PrefetchItem[] = [];
   let inFlightPrefetch: InFlightPrefetch | null = null;
   let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -312,6 +329,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
 
   async function runNextPrefetch() {
     if (inFlightPrefetch || !definitions.references) return;
+    if (diagramsInProgress > 0 && prefetchQueue[0]?.priority === 'batch') return;
     while (prefetchQueue.length) {
       const item = prefetchQueue.shift()!;
       const keys = collectPrefetchKeys(item);
@@ -1288,6 +1306,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
     const trace = Boolean(process.env.KTDIF_LSP_TRACE);
     const t0 = trace ? performance.now() : 0;
 
+    diagramsInProgress++;
     try {
       const result = await buildClassDiagram({
         root,
@@ -1298,6 +1317,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
         repository,
         definitions,
         readFile: readRevisionFile,
+        waitForReader,
         signal,
       });
       if (!signal?.aborted) {
@@ -1312,6 +1332,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       }
       return result;
     } finally {
+      diagramsInProgress--;
       if (prefetchQueue.length) scheduleNextPrefetch(300);
     }
   }
@@ -1360,11 +1381,11 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       const newSource = change.after ? { revision: commit.revision, path: change.after } : null;
       return fileDiff(root, oldSource, newSource);
     },
-    definition,
-    references,
-    navigate,
-    hover,
-    hoverType,
+    definition: (...request: Parameters<typeof definition>) => servingReader(() => definition(...request)),
+    references: (...request: Parameters<typeof references>) => servingReader(() => references(...request)),
+    navigate: (...request: Parameters<typeof navigate>) => servingReader(() => navigate(...request)),
+    hover: (...request: Parameters<typeof hover>) => servingReader(() => hover(...request)),
+    hoverType: (...request: Parameters<typeof hoverType>) => servingReader(() => hoverType(...request)),
     diagram,
   };
 }

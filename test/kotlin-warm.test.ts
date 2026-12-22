@@ -650,17 +650,17 @@ test('default 3-session buffer keeps previous primary revision across full switc
   }
 });
 
-test('returning to an evicted revision waits for its worktree to be saved', async () => {
+test('returning to an evicted revision waits for its index to be saved', async () => {
   const saved = deferred();
   const started: string[] = [];
-  const disposed: { revision: string; retain: boolean | undefined }[] = [];
+  const disposed: { revision: string; keepIndex: boolean | undefined }[] = [];
   const defs = new KotlinDefinitions(async (_repo, revision, signal) => {
     started.push(revision);
     const session = await fakeSession('/tmp/fake-' + revision.slice(0, 4), Promise.resolve(), signal);
     return {
       ...session,
-      async dispose(retain) {
-        disposed.push({ revision, retain });
+      async dispose(keepIndex) {
+        disposed.push({ revision, keepIndex });
         if (revision === revB) await saved.promise;
         await session.dispose();
       },
@@ -673,7 +673,7 @@ test('returning to an evicted revision waits for its worktree to be saved', asyn
     await flush();
     defs.warm('/repo', [revC, revD]);
     await flush();
-    assert.deepEqual(disposed[0], { revision: revB, retain: true });
+    assert.deepEqual(disposed[0], { revision: revB, keepIndex: true });
 
     defs.warm('/repo', [revA, revB]);
     await flush();
@@ -686,7 +686,7 @@ test('returning to an evicted revision waits for its worktree to be saved', asyn
     saved.resolve();
     await defs.close();
   }
-  assert.deepEqual(disposed.filter(entry => entry.revision === revB).map(entry => entry.retain), [true, false]);
+  assert.deepEqual(disposed.filter(entry => entry.revision === revB).map(entry => entry.keepIndex), [true, false]);
 });
 
 test('standby sessions expire on standbyIdleTimeoutMs while active sessions stay alive, and returning promotes standby back to active', async () => {
