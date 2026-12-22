@@ -87,7 +87,7 @@ export function DiagramView({
 
   const viewportScaleRef = useRef(1);
   viewportScaleRef.current = viewport.scale;
-  const canvasDragRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number } | null>(null);
+  const canvasDragRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number; moved: boolean } | null>(null);
   const nodeDragRef = useRef<{
     nodeId: string;
     startX: number;
@@ -318,6 +318,9 @@ export function DiagramView({
       if (nodeDragRef.current && !nodeDragRef.current.moved) {
         nodeDragRef.current = null;
       }
+      if (canvasDragRef.current && !canvasDragRef.current.moved) {
+        canvasDragRef.current = null;
+      }
     };
     const syncMod = (event: KeyboardEvent) => {
       setModPressed(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
@@ -360,14 +363,13 @@ export function DiagramView({
     if (target.closest('.diagram-class-node, button')) {
       return;
     }
-    setDraggingCanvas(true);
     canvasDragRef.current = {
       clientX: event.clientX,
       clientY: event.clientY,
       ox: viewport.x,
       oy: viewport.y,
+      moved: false,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -394,6 +396,12 @@ export function DiagramView({
 
     const start = canvasDragRef.current;
     if (!start) return;
+    if (!start.moved) {
+      if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 4) return;
+      start.moved = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDraggingCanvas(true);
+    }
     setViewport(prev => ({
       ...prev,
       x: start.ox + (event.clientX - start.clientX),
