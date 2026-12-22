@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ClassDiagram, ClassDiagramEdge, ClassDiagramEdgeKind, ClassDiagramNode } from '../web/src/api.ts';
 import {
+  boxesOf,
   connectDirectly,
   foldMembers,
   labelPoint,
@@ -96,20 +97,25 @@ test('folded cards keep changed members in source order and count the rest', () 
   assert.equal(foldMembers(node('Dao', { status: 'context', members }), false).members.length, 4);
 });
 
-test('layout places users and contracts above, avoids overlaps, frames packages, and follows moved cards', async () => {
+test('layout places users and contracts above, avoids overlaps, frames groups, and follows moved cards', async () => {
   const change = diagram(
     [
-      node('Screen', { packageName: 'ui' }), node('ViewModel', { packageName: 'ui' }), node('Repo', { packageName: 'data' }),
-      node('RoomRepo', { packageName: 'data', members: Array.from({ length: 6 }, (_, i) => member(`m${i}`)) }), node('Alone'),
+      node('Screen', { packageName: 'ui', path: 'app/src/Screen.kt' }), node('ViewModel', { packageName: 'ui.model', path: 'app/src/ViewModel.kt' }),
+      node('Repo', { packageName: 'data', path: 'shared/data/src/Repo.kt' }),
+      node('RoomRepo', { packageName: 'data', path: 'shared/data/src/RoomRepo.kt', members: Array.from({ length: 6 }, (_, i) => member(`m${i}`)) }), node('Alone'),
     ],
     [edge('Screen', 'signature', 'ViewModel'), edge('ViewModel', 'holds', 'Repo'), edge('RoomRepo', 'implements', 'Repo')],
   );
   const visible = selectVisibleDiagram(change, { showTests: false, showAllRelations: false });
-  for (const framePackages of [false, true]) {
-    const layout = await layoutClassDiagram(visible, { framePackages, expandedIds: new Set() });
+  for (const [grouping, frames] of [
+    ['none', []],
+    ['module', ['(root)', 'app', 'shared/data']],
+    ['package', ['data', 'demo', 'ui', 'ui.model']],
+  ] as const) {
+    const layout = await layoutClassDiagram(visible, { grouping, expandedIds: new Set(), foldedGroupIds: new Set() });
     const card = (id: string) => layout.cards.find(candidate => candidate.node.id === id)!;
     assert.equal(layout.cards.length, 5);
-    assert.equal(layout.packages.length, framePackages ? 3 : 0);
+    assert.deepEqual(layout.frames.map(frame => frame.label).sort(), frames);
     assert.ok(card('Screen').y < card('ViewModel').y && card('ViewModel').y < card('Repo').y && card('Repo').y < card('RoomRepo').y);
     for (const a of layout.cards) {
       assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.width <= layout.width && a.y + a.height <= layout.height);
@@ -129,11 +135,21 @@ test('layout places users and contracts above, avoids overlaps, frames packages,
     const moved = moveCards(layout, { Repo: { dx: 90, dy: 30 } });
     const repo = moved.cards.find(candidate => candidate.node.id === 'Repo')!;
     assert.deepEqual([repo.x, repo.y], [card('Repo').x + 90, card('Repo').y + 30]);
-    const cards = new Map(moved.cards.map(candidate => [candidate.node.id, candidate]));
     const holds = moved.edges.find(candidate => candidate.edge.kind === 'holds')!;
-    assert.deepEqual(holds, connectDirectly(holds.edge, cards));
+    assert.deepEqual(holds.points, connectDirectly(holds.edge, boxesOf(moved)));
     assert.equal(moved.edges.find(candidate => candidate.edge.kind === 'signature'), layout.edges.find(candidate => candidate.edge.kind === 'signature'));
   }
+});
+
+test('modules are ordered by dependency even when one implements the contract of another', async () => {
+  const change = diagram(
+    [node('AppGraph', { path: 'app/src/AppGraph.kt' }), node('RoomRepo', { path: 'app/src/RoomRepo.kt' }), node('Repo', { path: 'domain/src/Repo.kt' })],
+    [edge('AppGraph', 'holds', 'Repo'), edge('RoomRepo', 'implements', 'Repo')],
+  );
+  const visible = selectVisibleDiagram(change, { showTests: false, showAllRelations: false });
+  const { frames } = await layoutClassDiagram(visible, { grouping: 'module', expandedIds: new Set(), foldedGroupIds: new Set() });
+  const [app, domain] = ['app', 'domain'].map(label => frames.find(frame => frame.label === label)!);
+  assert.ok(app.y + app.height <= domain.y);
 });
 
 test('lines round their corners and label their longest segment', () => {
@@ -147,4 +163,35 @@ test('text is fitted by display width so Japanese names stay inside their card',
   assert.equal(truncateToColumns('load(Item): Unit', 10), 'load(Item…');
   const fitted = truncateToColumns('買い物リストから追加したら元に戻す()', 20);
   assert.ok(fitted.endsWith('…') && textColumns(fitted) <= 20);
+});
+
+test('folded modules show how modules depend on each other without losing relationships', async () => {
+  const change = diagram(
+    [
+      node('Screen', { path: 'ui/src/Screen.kt' }), node('ViewModel', { path: 'ui/src/ViewModel.kt' }),
+      node('Repo', { path: 'domain/src/Repo.kt' }), node('Clock', { path: 'domain/src/Clock.kt', status: 'context' }),
+      node('RoomRepo', { path: 'data/src/RoomRepo.kt' }),
+    ],
+    [
+      edge('Screen', 'holds', 'ViewModel'), edge('ViewModel', 'holds', 'Repo'), edge('ViewModel', 'holds', 'Clock', true),
+      edge('Screen', 'uses', 'Repo'), edge('RoomRepo', 'implements', 'Repo'),
+    ],
+  );
+  const visible = selectVisibleDiagram(change, { showTests: false, showAllRelations: false });
+  const arrange = (...folded: string[]) => layoutClassDiagram(visible, {
+    grouping: 'module', expandedIds: new Set(), foldedGroupIds: new Set(folded.map(name => `group:main:${name}`)),
+  });
+  const dependencies = ({ bundles }: Awaited<ReturnType<typeof arrange>>) =>
+    bundles.map(({ from, to, edges }) => `${from.replace('group:main:', '')} -> ${to.replace('group:main:', '')} ${edges.length}`).sort();
+
+  const all = await arrange('ui', 'domain', 'data');
+  assert.deepEqual([all.cards.length, all.edges.length], [0, 0]);
+  assert.deepEqual(dependencies(all), ['data -> domain 1', 'ui -> domain 3']);
+  const domain = all.frames.find(frame => frame.label === 'domain')!;
+  assert.deepEqual([domain.folded, domain.changedCards, domain.contextCards], [true, 1, 1]);
+
+  const partly = await arrange('domain');
+  assert.deepEqual(ids(partly.cards.map(card => card.node)), ['RoomRepo', 'Screen', 'ViewModel']);
+  assert.deepEqual(ids(partly.edges.map(line => line.edge)), ['Screen->ViewModel:holds']);
+  assert.deepEqual(dependencies(partly), ['RoomRepo -> domain 1', 'Screen -> domain 1', 'ViewModel -> domain 2']);
 });

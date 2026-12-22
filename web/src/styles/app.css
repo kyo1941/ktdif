@@ -4296,6 +4296,14 @@ dialog::backdrop {
   color: var(--accent);
 }
 
+.diagram-grouping {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .diagram-hint {
   font-size: 11px;
   color: var(--text-muted);
@@ -4447,20 +4455,53 @@ dialog::backdrop {
 .diagram-canvas.side-after { --diagram-changed: var(--add-text); }
 .diagram-canvas.side-before { --diagram-changed: var(--del-text); }
 
-.diagram-package-bg {
+.diagram-frame-bg {
   fill: color-mix(in srgb, var(--text-muted) 6%, transparent);
   stroke: var(--border);
 }
 
-.diagram-package.is-test .diagram-package-bg {
+.diagram-frame.is-test .diagram-frame-bg {
   fill: color-mix(in srgb, var(--add-text) 6%, transparent);
   stroke: color-mix(in srgb, var(--add-text) 28%, transparent);
   stroke-dasharray: 5 4;
 }
 
-.diagram-package-label {
+.diagram-frame-label {
   font: 600 11px var(--mono);
   fill: var(--text-secondary);
+}
+
+.diagram-frame.folded .diagram-frame-bg {
+  fill: var(--surface);
+  stroke: var(--border-strong);
+  stroke-width: 1.4;
+}
+
+.diagram-frame.folded .diagram-frame-label {
+  font-size: 13px;
+  fill: var(--text);
+}
+
+.diagram-frame-contents {
+  font: 400 11px var(--sans);
+  fill: var(--text-muted);
+}
+
+.diagram-frame-toggle {
+  cursor: pointer;
+}
+
+.diagram-frame-toggle:hover .diagram-frame-label {
+  fill: var(--accent);
+}
+
+.diagram-bundle-count {
+  font: 600 11px var(--mono);
+  fill: var(--text);
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 6px;
+  stroke-linejoin: round;
 }
 
 .diagram-card-bg {

@@ -9,8 +9,8 @@ import type {
 import { ClassDiagramSvg, RELATION_LABELS } from './ClassDiagramSvg';
 import type { DiagramLocation } from './ClassDiagramSvg';
 import type { RevisionAnalysisState } from '../hooks/useAnalysis';
-import { connectDirectly, layoutClassDiagram, moveCards } from '../lib/diagramLayout';
-import type { CardOffset, ClassDiagramLayout } from '../lib/diagramLayout';
+import { boxesOf, connectDirectly, groupOf, layoutClassDiagram, moveCards } from '../lib/diagramLayout';
+import type { CardGrouping, CardOffset, ClassDiagramLayout } from '../lib/diagramLayout';
 import { selectVisibleDiagram } from '../lib/diagramRelations';
 import type { VisibleDiagram } from '../lib/diagramRelations';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
@@ -44,6 +44,12 @@ const MIN_SCALE = 0.12;
 const MAX_SCALE = 2.5;
 const LEGEND_HEIGHT = 44;
 
+const GROUPINGS: ReadonlyArray<{ value: CardGrouping; label: string }> = [
+  { value: 'module', label: 'モジュール' },
+  { value: 'package', label: 'パッケージ' },
+  { value: 'none', label: 'なし' },
+];
+
 export function DiagramView({
   side,
   revision,
@@ -68,8 +74,9 @@ export function DiagramView({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [showAllRelations, setShowAllRelations] = useState(false);
   const [showTests, setShowTests] = useState(false);
-  const [framePackages, setFramePackages] = useState(false);
+  const [grouping, setGrouping] = useState<CardGrouping>('module');
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
+  const [foldedGroupIds, setFoldedGroupIds] = useState<ReadonlySet<string>>(new Set());
   const [nodeOffsets, setNodeOffsets] = useState<Record<string, CardOffset>>({});
   const [arrangement, setArrangement] = useState<{
     diagram: ClassDiagram;
@@ -108,7 +115,7 @@ export function DiagramView({
     }
     let current = true;
     setLayoutError('');
-    layoutClassDiagram(visible, { framePackages, expandedIds }).then(
+    layoutClassDiagram(visible, { grouping, expandedIds, foldedGroupIds }).then(
       arranged => {
         if (current) setArrangement({ diagram, visible, layout: arranged });
       },
@@ -119,7 +126,7 @@ export function DiagramView({
     return () => {
       current = false;
     };
-  }, [diagram, expandedIds, framePackages, visible]);
+  }, [diagram, expandedIds, foldedGroupIds, grouping, visible]);
 
   const arranged = arrangement?.diagram === diagram ? arrangement : null;
   const layout = useMemo(
@@ -137,10 +144,13 @@ export function DiagramView({
   }, [arranged, hoveredId]);
   const impliedEdges = useMemo(() => {
     if (!hoveredId || !arranged || !layout) return [];
-    const cards = new Map(layout.cards.map(card => [card.node.id, card]));
+    const boxes = boxesOf(layout);
     return arranged.visible.impliedEdges
       .filter(edge => edge.from === hoveredId || edge.to === hoveredId)
-      .flatMap(edge => connectDirectly(edge, cards) ?? []);
+      .flatMap(edge => {
+        const points = connectDirectly(edge, boxes);
+        return points ? [{ edge, points }] : [];
+      });
   }, [arranged, hoveredId, layout]);
   const shownRelationKinds = useMemo(
     () => new Set(arranged?.visible.edges.map(edge => edge.kind)),
@@ -207,18 +217,20 @@ export function DiagramView({
     setHoveredId(null);
     setNodeOffsets({});
     setExpandedIds(new Set());
+    setFoldedGroupIds(new Set());
     setDraggingNodeId(null);
     nodeDragRef.current = null;
   }, [diagram]);
 
   const centeredIdRef = useRef<string | null>(null);
-  const fittedVisibleRef = useRef<VisibleDiagram | null>(null);
-  const fittedFramesRef = useRef(framePackages);
+  const fittedRef = useRef<{ visible: VisibleDiagram; grouping: CardGrouping; allFolded: boolean } | null>(null);
   useEffect(() => {
     if (!arranged) return;
-    if (fittedVisibleRef.current === arranged.visible && fittedFramesRef.current === framePackages) return;
-    fittedVisibleRef.current = arranged.visible;
-    fittedFramesRef.current = framePackages;
+    const { visible: shown, layout: { cards: { length: cardCount } } } = arranged;
+    const next = { visible: shown, grouping, allFolded: cardCount === 0 };
+    const previous = fittedRef.current;
+    if (previous?.visible === next.visible && previous.grouping === next.grouping && previous.allFolded === next.allFolded) return;
+    fittedRef.current = next;
     fitToView();
     const el = viewportRef.current;
     const { cards, edges, width, height } = arranged.layout;
@@ -228,7 +240,7 @@ export function DiagramView({
     const changed = cards.filter(({ node }) => node.status !== 'context');
     const [start] = (changed.length ? changed : cards).toSorted((a, b) => relationCount(b) - relationCount(a));
     if (start) centerOn(start.node.id, READABLE_SCALE);
-  }, [arranged, centerOn, fitToView, framePackages]);
+  }, [arranged, centerOn, fitToView, grouping]);
 
   useEffect(() => {
     if (!focusedNodeId || !arranged) {
@@ -236,13 +248,17 @@ export function DiagramView({
       return;
     }
     if (centeredIdRef.current === focusedNodeId) return;
-    if (arranged.visible.nodes.some(node => node.id === focusedNodeId)) {
+    const focused = arranged.visible.nodes.find(node => node.id === focusedNodeId);
+    if (arranged.layout.cards.some(({ node }) => node.id === focusedNodeId)) {
       centeredIdRef.current = focusedNodeId;
       centerOn(focusedNodeId, READABLE_SCALE);
+    } else if (focused) {
+      const groupId = groupOf(focused, grouping).id;
+      setFoldedGroupIds(previous => new Set([...previous].filter(id => id !== groupId)));
     } else {
       setShowTests(true);
     }
-  }, [arranged, centerOn, focusedNodeId]);
+  }, [arranged, centerOn, focusedNodeId, grouping]);
 
   const hasRenderableDiagram = Boolean(
     hasKotlinFiles &&
@@ -253,7 +269,7 @@ export function DiagramView({
     !error &&
     diagram &&
     layout &&
-    layout.cards.length > 0,
+    layout.cards.length + layout.frames.length > 0,
   );
 
   useEffect(() => {
@@ -423,6 +439,14 @@ export function DiagramView({
     if (!nodeDragRef.current?.moved) setHoveredId(id);
   }, []);
 
+  const toggleGroup = useCallback((id: string) => {
+    setFoldedGroupIds(previous => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
+
   const toggleMembers = useCallback((id: string) => {
     setExpandedIds(previous => {
       const next = new Set(previous);
@@ -551,6 +575,7 @@ export function DiagramView({
   }
 
   const hasTests = diagram.nodes.some(node => node.isTest) && diagram.nodes.some(node => !node.isTest);
+  const allFolded = layout.frames.length > 0 && layout.frames.every(frame => frame.folded);
   const testCount = diagram.nodes.filter(node => node.isTest).length;
   const omissions = [
     diagram.omittedTypes.length
@@ -570,7 +595,7 @@ export function DiagramView({
             {diagram.side === 'before' ? '変更前' : '変更後'}
           </span>
           <span className="diagram-toolbar-meta">
-            {`${layout.cards.length} 型 · ${layout.edges.length} 関係`}
+            {`${arranged.visible.nodes.length} 型 · ${arranged.visible.edges.length} 関係`}
           </span>
           <button
             type="button"
@@ -591,14 +616,36 @@ export function DiagramView({
               {`テスト (${testCount})`}
             </button>
           )}
-          <button
-            type="button"
-            className={`ghost-btn small-btn diagram-filter-chip${framePackages ? ' active' : ''}`}
-            aria-pressed={framePackages}
-            onClick={() => setFramePackages(prev => !prev)}
-          >
-            パッケージ枠
-          </button>
+          <span className="diagram-grouping">
+            枠
+            <span className="segmented small" role="group" aria-label="カードをまとめる単位">
+              {GROUPINGS.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`segmented-btn${grouping === value ? ' active' : ''}`}
+                  aria-pressed={grouping === value}
+                  onClick={() => {
+                    setGrouping(value);
+                    setFoldedGroupIds(new Set());
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
+          </span>
+          {layout.frames.length > 0 && (
+            <button
+              type="button"
+              className={`ghost-btn small-btn diagram-filter-chip${allFolded ? ' active' : ''}`}
+              aria-pressed={allFolded}
+              title="枠を1枚ずつにまとめ、枠どうしの依存だけを表示します。枠をクリックすると個別に開閉できます。"
+              onClick={() => setFoldedGroupIds(allFolded ? new Set() : new Set(layout.frames.map(frame => frame.id)))}
+            >
+              全体構成
+            </button>
+          )}
           {omissions.length > 0 && (
             <span className="diagram-warning-pill" title={omissions.join('\n\n')}>
               {diagram.omittedTypes.length ? `${diagram.omittedTypes.length} 型を省略` : '一部の関係が未確認'}
@@ -678,6 +725,7 @@ export function DiagramView({
             draggingId={draggingNodeId}
             onHover={handleHover}
             onCardPointerDown={handleNodePointerDown}
+            onToggleGroup={toggleGroup}
             onToggleMembers={toggleMembers}
             onInspect={handleInspect}
             onJumpToDiff={handleJumpToDiff}

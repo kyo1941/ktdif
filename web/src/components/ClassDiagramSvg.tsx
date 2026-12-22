@@ -8,7 +8,7 @@ import {
   roundedPath,
   truncateToColumns,
 } from '../lib/diagramLayout';
-import type { ClassDiagramLayout, PositionedCard, PositionedEdge } from '../lib/diagramLayout';
+import type { ClassDiagramLayout, PositionedBundle, PositionedCard, PositionedEdge, PositionedFrame } from '../lib/diagramLayout';
 
 export const RELATION_LABELS: Record<ClassDiagramEdgeKind, string> = {
   extends: '継承',
@@ -48,6 +48,7 @@ interface ClassDiagramSvgProps {
   draggingId: string | null;
   onHover: (id: string | null) => void;
   onCardPointerDown: (id: string, event: ReactPointerEvent<SVGGElement>) => void;
+  onToggleGroup: (id: string) => void;
   onToggleMembers: (id: string) => void;
   onInspect: (location: DiagramLocation) => void;
   onJumpToDiff: (location: DiagramLocation) => void;
@@ -102,6 +103,47 @@ function DiagramEdge({
       {emphasized && via && (
         <text x={label.x} y={label.y - 5} textAnchor="middle" className="diagram-edge-label">{truncateToColumns(via, 32)}</text>
       )}
+    </g>
+  );
+}
+
+function GroupFrame({ frame, onToggle }: { frame: PositionedFrame; onToggle: (id: string) => void }) {
+  const { x, y, width, height, folded } = frame;
+  const contents = [
+    frame.changedCards && `変更 ${frame.changedCards} 型`,
+    frame.contextCards && `関連 ${frame.contextCards} 型`,
+  ].filter(Boolean).join(' · ');
+  return (
+    <g className={`diagram-frame${frame.isTest ? ' is-test' : ''}${folded ? ' folded' : ''}`}>
+      <rect x={x} y={y} width={width} height={height} rx={12} className="diagram-frame-bg" />
+      <g
+        className="diagram-frame-toggle"
+        role="button"
+        aria-expanded={!folded}
+        onClick={event => {
+          event.stopPropagation();
+          onToggle(frame.id);
+        }}
+      >
+        <title>{folded ? '開いて型を表示' : '1枚にまとめる'}</title>
+        <rect x={x} y={y} width={width} height={folded ? height : 34} fill="transparent" />
+        <text x={x + 16} y={y + (folded ? 32 : 23)} className="diagram-frame-label">{`${folded ? '▸' : '▾'} ${frame.label}`}</text>
+        {folded && <text x={x + 16} y={y + 52} className="diagram-frame-contents">{contents}</text>}
+      </g>
+    </g>
+  );
+}
+
+function RelationBundle({ bundle }: { bundle: PositionedBundle }) {
+  const label = labelPoint(bundle.points);
+  const counts = new Map<ClassDiagramEdgeKind, number>();
+  for (const { kind } of bundle.edges) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return (
+    <g className={`diagram-edge kind-bundle${bundle.edges.some(edge => edge.changed) ? ' changed' : ''}`}>
+      <title>{[...counts].map(([kind, count]) => `${RELATION_LABELS[kind]} ${count}`).join('\n')}</title>
+      <path d={roundedPath(bundle.points)} className="diagram-edge-hit" />
+      <path d={roundedPath(bundle.points)} className="diagram-edge-line" markerEnd="url(#kt-arrow-refers)" />
+      <text x={label.x} y={label.y + 4} textAnchor="middle" className="diagram-bundle-count">{bundle.edges.length}</text>
     </g>
   );
 }
@@ -215,6 +257,7 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
   draggingId,
   onHover,
   onCardPointerDown,
+  onToggleGroup,
   onToggleMembers,
   onInspect,
   onJumpToDiff,
@@ -244,12 +287,9 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
         </marker>
       </defs>
 
-      {layout.packages.map(frame => (
-        <g key={frame.id} className={`diagram-package${frame.isTest ? ' is-test' : ''}`}>
-          <rect x={frame.x} y={frame.y} width={frame.width} height={frame.height} rx={12} className="diagram-package-bg" />
-          <text x={frame.x + 16} y={frame.y + 23} className="diagram-package-label">{frame.label}</text>
-        </g>
-      ))}
+      {layout.frames.map(frame => <GroupFrame key={frame.id} frame={frame} onToggle={onToggleGroup} />)}
+
+      {layout.bundles.map(bundle => <RelationBundle key={bundle.id} bundle={bundle} />)}
 
       {[...layout.edges]
         .sort((a, b) => Number(isEmphasized(a.edge)) - Number(isEmphasized(b.edge)))
