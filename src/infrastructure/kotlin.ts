@@ -1,6 +1,7 @@
-import { access, mkdir, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { access, cp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
@@ -13,9 +14,10 @@ import type {
 } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
 import { ReviewError } from '../application/review.ts';
-import { analysisKey, AnalysisWorktrees, canReuseAnalysis, composeResourceDirectories } from './analysis-worktrees.ts';
-import type { AnalysisSeed } from './analysis-worktrees.ts';
+import { AnalysisWorktrees } from './analysis-worktrees.ts';
 import { git } from './git.ts';
+import { copyGeneratedInputs, KotlinIndexes, projectModelKey } from './kotlin-indexes.ts';
+import type { StoredIndex } from './kotlin-indexes.ts';
 import { KotlinWorkspaceServer } from './kotlin-workspace-server.ts';
 import type { KotlinWorkspace } from './kotlin-workspace-server.ts';
 import { RpcClient } from './rpc.ts';
@@ -25,7 +27,7 @@ export type Session = {
   client: Pick<RpcClient, 'alive' | 'notify' | 'request'>;
   opened: Set<string>;
   workspace?: KotlinWorkspace;
-  dispose(retainWorktree?: boolean): Promise<void>;
+  dispose(keepIndex?: boolean): Promise<void>;
 };
 
 export type SessionProgress = {
@@ -71,7 +73,7 @@ type Entry = {
 type ImportPhase = 'IN_PROGRESS' | 'FINISHED' | 'FAILED' | 'CANCELLED';
 type WorkspaceImportState = { phase?: ImportPhase; folders?: { status?: string; message?: string }[] };
 type LiveLaunch = { kind: 'source' } | { kind: 'fork'; source: KotlinWorkspace };
-type AnalysisLaunch = LiveLaunch | { kind: 'fresh' } | { kind: 'retained' } | { kind: 'seed'; seed: AnalysisSeed };
+type AnalysisLaunch = LiveLaunch | { kind: 'fresh' } | { kind: 'stored' };
 type LiveComparison = { compatible: Promise<boolean>; after?: Promise<Session> };
 
 const TOTAL_PREPARE_STEPS = 4;
@@ -89,47 +91,64 @@ async function androidSdk() {
   }
 }
 
+async function serverIdentity(command: string): Promise<string> {
+  const candidates = command.includes(sep) ? [command] : (process.env.PATH ?? '').split(delimiter).map(directory => join(directory, command));
+  for (const candidate of candidates) {
+    const path = await realpath(candidate).catch(() => undefined);
+    if (!path) continue;
+    const { size, mtimeMs } = await stat(path);
+    return JSON.stringify([path, size, mtimeMs]);
+  }
+  return command;
+}
+
+async function indexKey(repo: string, commit: string, signal: AbortSignal): Promise<string> {
+  const server = createHash('sha256').update(await serverIdentity(await executable())).digest('hex').slice(0, 16);
+  return `${server}-${await projectModelKey(repo, commit, signal)}`;
+}
+
 async function createSession(
   worktrees: AnalysisWorktrees,
+  indexes: KotlinIndexes,
   repo: string,
   commit: string,
   signal: AbortSignal,
   onProgress: (info: SessionProgress) => void,
-  onImportFinished?: () => void,
-  liveLaunch?: LiveLaunch,
+  onImportFinished: () => void,
+  findLiveLaunch: () => Promise<LiveLaunch | undefined>,
 ): Promise<Session> {
   signal.throwIfAborted();
-  const cached = await worktrees.take(repo, commit);
-  if (cached) {
-    try {
-      return await openSession(worktrees, cached, { kind: 'retained' }, repo, commit, signal, onProgress, onImportFinished);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (process.env.KTDIF_LSP_TRACE) console.error('Cached Kotlin analysis could not be reopened:', error);
-    }
-  }
-  signal.throwIfAborted();
+  const trace = Boolean(process.env.KTDIF_LSP_TRACE);
+  const key = await indexKey(repo, commit, signal);
   const directory = await worktrees.create();
-  let seed: AnalysisSeed | undefined;
+  const stored = storedIndexIn(directory);
+  let restored = false;
   try {
-    seed = await worktrees.copyAdjacentIndex(repo, commit, directory, signal);
+    restored = await indexes.restore(key, stored);
   } catch (error) {
-    await rm(join(directory, 'index'), { recursive: true, force: true, maxRetries: 3 });
-    if (!signal.aborted && process.env.KTDIF_LSP_TRACE) console.error('Adjacent Kotlin index could not be copied:', error);
+    await Promise.all(Object.values(stored).map(path => rm(path, { recursive: true, force: true, maxRetries: 3 })));
+    if (trace) console.error('Stored Kotlin index could not be restored:', error);
   }
-  const launch: AnalysisLaunch = seed ? { kind: 'seed', seed } : liveLaunch ?? { kind: 'fresh' };
+  const launch: AnalysisLaunch = restored ? { kind: 'stored' } : await findLiveLaunch() ?? { kind: 'fresh' };
+  if (trace) console.log('ktdif · Kotlin analysis', commit, launch.kind);
+  const open = (target: string, using: AnalysisLaunch) =>
+    openSession({ worktrees, indexes, key }, target, using, repo, commit, signal, onProgress, onImportFinished);
   try {
-    if (seed && process.env.KTDIF_LSP_TRACE) console.log('ktdif · Kotlin index seed', seed.revision, '→', commit);
-    return await openSession(worktrees, directory, launch, repo, commit, signal, onProgress, onImportFinished);
+    return await open(directory, launch);
   } catch (error) {
     if (launch.kind === 'fresh' || signal.aborted) throw error;
-    if (process.env.KTDIF_LSP_TRACE) console.error('Kotlin analysis reuse could not be started:', error);
-    return openSession(worktrees, await worktrees.create(), { kind: 'fresh' }, repo, commit, signal, onProgress, onImportFinished);
+    if (trace) console.error('Kotlin analysis reuse could not be started:', error);
+    if (launch.kind === 'stored') await indexes.forget(key);
+    return open(await worktrees.create(), { kind: 'fresh' });
   }
 }
 
+function storedIndexIn(directory: string): StoredIndex {
+  return { index: join(directory, 'index'), generated: join(directory, 'generated') };
+}
+
 async function openSession(
-  worktrees: AnalysisWorktrees,
+  { worktrees, indexes, key }: { worktrees: AnalysisWorktrees; indexes: KotlinIndexes; key: string },
   directory: string,
   launch: AnalysisLaunch,
   repo: string,
@@ -162,27 +181,14 @@ async function openSession(
     signal.throwIfAborted();
     const root = join(directory, 'worktree');
     const system = join(directory, 'system');
-    const index = join(directory, 'index');
-    if (launch.kind === 'retained') {
-      emitStep(1, 'worktree準備', '解析済みの worktree を再利用中…');
-      await git(root, ['diff-index', '--quiet', commit, '--'], signal);
-      await rm(system, { recursive: true, force: true, maxRetries: 3 });
-    } else {
-      const clone = join(directory, 'repo');
-      emitStep(1, 'worktree準備', '一時 worktree を準備中…');
-      await git(directory, ['clone', '--quiet', '--shared', '--no-checkout', '--', repo, clone], signal);
-      emitStep(1, 'worktree準備', '一時 worktree をチェックアウト中…');
-      await git(clone, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', root, commit], signal);
-    }
-    // The restored Gradle model needs the generated source roots to exist when the LSP loads it.
-    if (launch.kind === 'seed' || launch.kind === 'fork') {
-      const generatedDirectories = launch.kind === 'seed'
-        ? launch.seed.generatedDirectories
-        : await composeResourceDirectories(fileURLToPath(launch.source.uri), signal);
-      for (const path of generatedDirectories) {
-        await mkdir(join(root, path), { recursive: true });
-      }
-    }
+    const { index, generated } = storedIndexIn(directory);
+    const clone = join(directory, 'repo');
+    emitStep(1, 'worktree準備', '一時 worktree を準備中…');
+    await git(directory, ['clone', '--quiet', '--shared', '--no-checkout', '--', repo, clone], signal);
+    emitStep(1, 'worktree準備', '一時 worktree をチェックアウト中…');
+    await git(clone, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', root, commit], signal);
+    if (launch.kind === 'stored') await cp(generated, root, { recursive: true });
+    if (launch.kind === 'fork') await copyGeneratedInputs(fileURLToPath(launch.source.uri), root, signal);
     const uri = pathToFileURL(root).href;
     const env = { ...process.env };
     env.ANDROID_HOME ||= env.ANDROID_SDK_ROOT || await androidSdk();
@@ -321,25 +327,23 @@ async function openSession(
 
     const imported = await waitForImport();
     signal.throwIfAborted();
+    signal.removeEventListener('abort', closeClient);
 
     return {
       root,
       client: connection,
       opened: new Set(),
       workspace,
-      async dispose(retainWorktree) {
-        signal.removeEventListener('abort', closeClient);
-        const retain = retainWorktree && imported;
+      async dispose(keepIndex) {
+        const keep = keepIndex && imported;
         try {
-          if (workspace) await workspace.server.release(workspace, retain ? index : undefined);
-          else await connection.close();
-        } catch (error) {
-          await worktrees.discard(directory);
-          throw error;
-        }
-        if (retain && await access(index).then(() => true, () => false)) {
-          await worktrees.retain(repo, commit, directory);
-        } else {
+          if (workspace) {
+            await workspace.server.release(workspace, keep ? index : undefined);
+          } else if (!await connection.close()) {
+            return;
+          }
+          if (keep && await access(index).then(() => true, () => false)) await indexes.save(key, index, root);
+        } finally {
           await worktrees.discard(directory);
         }
       },
@@ -552,6 +556,7 @@ export class KotlinDefinitions implements DefinitionPort {
   private shutdown = new AbortController();
   private retired = new Map<string, Promise<void>>();
   private worktrees = new AnalysisWorktrees();
+  private indexes: KotlinIndexes;
   private closing?: Promise<void>;
   private preparation = Promise.resolve();
   private importGate = Promise.resolve();
@@ -570,6 +575,7 @@ export class KotlinDefinitions implements DefinitionPort {
       standbyIdleTimeoutMs?: number;
       maxSessions?: number;
       warmMode?: WarmMode;
+      indexes?: KotlinIndexes;
     } = {},
   ) {
     this.sessionFactory = startSession;
@@ -579,6 +585,7 @@ export class KotlinDefinitions implements DefinitionPort {
       ? clampMaxSessions(options.maxSessions)
       : parseMaxSessions();
     this.warmMode = options.warmMode ?? parseWarmMode();
+    this.indexes = options.indexes ?? new KotlinIndexes();
   }
 
   touch() {
@@ -669,7 +676,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   private key(repo: string, revision: string) {
-    return analysisKey(repo, revision);
+    return JSON.stringify([repo, revision]);
   }
 
   private async comparisonLaunch(comparison: LiveComparison | undefined, signal: AbortSignal): Promise<LiveLaunch | undefined> {
@@ -733,8 +740,8 @@ export class KotlinDefinitions implements DefinitionPort {
         };
         const session = this.sessionFactory
           ? await this.sessionFactory(entry.repo, entry.revision, combinedSignal, onProgress, releaseImport)
-          : await createSession(this.worktrees, entry.repo, entry.revision, combinedSignal, onProgress, releaseImport,
-            comparison ? await this.comparisonLaunch(comparison, combinedSignal) : undefined);
+          : await createSession(this.worktrees, this.indexes, entry.repo, entry.revision, combinedSignal, onProgress, releaseImport,
+            () => this.comparisonLaunch(comparison, combinedSignal));
         try {
           if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
           entry.root = session.root;
@@ -898,8 +905,9 @@ export class KotlinDefinitions implements DefinitionPort {
     const now = Date.now();
 
     const compatible = !this.sessionFactory && this.warmMode === 'pipeline' && process.platform === 'darwin' &&
-      !process.env.KTDIF_KOTLIN_LSP && wantedKeys.size === 2 && [...wantedKeys].every(key => !this.entries.has(key))
-      ? access(bundled).then(() => canReuseAnalysis(repo, targets[0], targets[1], this.shutdown.signal)).catch(() => false)
+      wantedKeys.size === 2 && [...wantedKeys].every(key => !this.entries.has(key))
+      ? Promise.all(targets.map(target => projectModelKey(repo, target, this.shutdown.signal)))
+        .then(([after, before]) => after === before).catch(() => false)
       : undefined;
     let after: Promise<Session> | undefined;
 
@@ -1250,9 +1258,9 @@ export class KotlinDefinitions implements DefinitionPort {
     const wasReady = entry.status === 'ready';
     if (!wasReady) entry.controller.abort();
     const disposal = entry.session.then(session => {
-      const retain = wasReady && session.client.alive && !this.shutdown.signal.aborted;
+      const keepIndex = wasReady && session.client.alive;
       entry.controller.abort();
-      return session.dispose(retain);
+      return session.dispose(keepIndex);
     }).catch(error => {
       if (process.env.KTDIF_LSP_TRACE) console.error(error.message);
     });

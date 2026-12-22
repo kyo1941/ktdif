@@ -46,6 +46,7 @@ export class KotlinWorkspaceServer {
         IJ_JAVA_OPTIONS: [env.IJ_JAVA_OPTIONS, '-Duser.home=' + this.home].filter(Boolean).join(' '),
       },
       stdio: ['ignore', log, log],
+      detached: true,
     });
     this.exited = new Promise(resolve => this.process.once('close', resolve));
     this.process.on('error', () => {});

@@ -121,6 +121,7 @@ async function main() {
 
   process.on('SIGINT', () => void stop());
   process.on('SIGTERM', () => void stop());
+  process.on('SIGHUP', () => void stop());
 }
 
 void main();
