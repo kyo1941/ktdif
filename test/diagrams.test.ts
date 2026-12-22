@@ -283,6 +283,29 @@ test('a definition jump goes ahead of the lookups a diagram has not sent yet', a
   assert.equal(diagramLookups, 1);
 });
 
+test('a large diagram keeps the number of simultaneous lookups small', async () => {
+  const sources = Object.fromEntries(Array.from({ length: 20 }, (_, file) => [
+    `F${file}.kt`,
+    `class F${file}(${Array.from({ length: 20 }, (_, index) => `val p${index}: Unknown${file}x${index}`).join(', ')})`,
+  ]));
+  let active = 0;
+  let most = 0;
+  let total = 0;
+  await diagramOf(sources, added(...Object.keys(sources)), {
+    definitions: {
+      async find() {
+        total++;
+        most = Math.max(most, ++active);
+        await new Promise(resolve => setImmediate(resolve));
+        active--;
+        return [];
+      },
+    },
+  });
+  assert.equal(total, 400);
+  assert.equal(most, 8);
+});
+
 test('diagram requests accept many files and reject unusable paths', () => {
   const files = Array.from({ length: 120 }, (_, i) => ({ before: null, after: `F${i}.kt` }));
   assert.equal(validateDiagramFiles(files).length, 120);
