@@ -242,12 +242,14 @@ export function PrHeader({
               {pullRequest && (
                 <button
                   type="button"
+                  role="switch"
                   className="pull-describe"
-                  aria-expanded={describedPullRequest !== null}
+                  aria-checked={describedPullRequest !== null}
                   title={describedPullRequest ? 'PR の説明を閉じる' : 'PR の説明を表示'}
                   onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
                 >
                   説明
+                  <span className="switch-track" aria-hidden="true" />
                 </button>
               )}
             </div>

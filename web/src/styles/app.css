@@ -4865,7 +4865,7 @@ dialog::backdrop {
 .pull-menu-trigger:hover,
 .pull-menu-trigger[aria-expanded="true"],
 .pull-describe:hover,
-.pull-describe[aria-expanded="true"] {
+.pull-describe[aria-checked="true"] {
   background: var(--surface-hover);
   color: var(--text);
 }
@@ -4981,6 +4981,36 @@ dialog::backdrop {
   border-radius: 999px;
   color: var(--text-secondary);
   font: 500 10.5px var(--sans);
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  transition: background 0.15s;
+}
+
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transition: translate 0.15s;
+}
+
+[aria-checked="true"] > .switch-track {
+  background: var(--accent);
+}
+
+[aria-checked="true"] > .switch-track::after {
+  translate: 10px;
 }
 
 .pull-newer {
