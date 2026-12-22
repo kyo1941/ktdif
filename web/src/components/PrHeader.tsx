@@ -228,11 +228,14 @@ export function PrHeader({
                   type="button"
                   className="pull-toggle"
                   aria-expanded={describedPullRequest !== null}
-                  title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}`}
+                  title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}${pullRequest.stack ? `\nStack の ${pullRequest.stack.size} 件中 ${pullRequest.stack.position} 番目（1 が土台側）` : ''}`}
                   onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
                 >
                   <PullRequestIcon />
                   <span className="pull-toggle-number">#{pullRequest.number}</span>
+                  {pullRequest.stack && (
+                    <span className="pull-stack">Stack {pullRequest.stack.position}/{pullRequest.stack.size}</span>
+                  )}
                   <span className="pull-toggle-title">{pullRequest.title}</span>
                 </button>
               )}

@@ -79,6 +79,8 @@ export interface RepositoryPort {
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
 }
 
+export type PullRequestStackEntry = { number: number; position: number; size: number };
+
 export type PullRequest = {
   number: number;
   title: string;
@@ -90,6 +92,7 @@ export type PullRequest = {
   fromFork: boolean;
   draft: boolean;
   updatedAt: string;
+  stack: PullRequestStackEntry | null;
 };
 
 export type PullRequestRefs = { baseRef: string; headRef: string };

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fetchPullRequests, git, listCommits, listSelectableRefs, pullRequestRefs, repoDefaults, repositoryPath } from '../src/infrastructure/git.ts';
 import { explainGitHubFailure, pullRequestsOn } from '../src/infrastructure/github.ts';
 import type { PullRequest } from '../web/src/api.ts';
-import { pullRequestOf } from '../web/src/lib/pullRequests.ts';
+import { groupByStack, pullRequestOf } from '../web/src/lib/pullRequests.ts';
 
 test('a pull request is fetched without moving any ref the user owns', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ktdif-pull-'));
@@ -66,7 +66,7 @@ test('GitHub failures tell the user what to do next', () => {
 
 test('a comparison finds its pull request from a local, remote-tracking, or fetched head', () => {
   const pull = (number: number, headBranch: string, baseBranch: string, fromFork = false): PullRequest => ({
-    number, headBranch, baseBranch, fromFork, title: '', url: '', author: '', headRevision: '', draft: false, updatedAt: '',
+    number, headBranch, baseBranch, fromFork, title: '', url: '', author: '', headRevision: '', draft: false, updatedAt: '', stack: null,
   });
   const pulls = [pull(1, 'main', 'main', true), pull(2, 'feature/pay', 'main'), pull(3, 'feature/pay', 'release')];
   const numberOf = (base: string, head: string) => pullRequestOf(pulls, base, head)?.number;
@@ -94,7 +94,7 @@ test('listed pull requests open without asking the host again until the latest i
   };
   const pull = (number: number, headRevision: string): PullRequest => ({
     number, headRevision, headBranch: `feature/${number}`, baseBranch: 'main', url: `file://${upstream}/pull/${number}`,
-    title: '', author: '', fromFork: false, draft: false, updatedAt: '',
+    title: '', author: '', fromFork: false, draft: false, updatedAt: '', stack: null,
   });
   const open = new Map([[1, pull(1, await push(1, 'one'))], [2, pull(2, await push(2, 'two'))]]);
   await git(directory, ['clone', '--quiet', upstream, local]);
@@ -125,4 +125,15 @@ test('listed pull requests open without asking the host again until the latest i
   open.set(3, { ...open.get(3)!, baseBranch: 'main' });
   assert.equal(await headOf(3), open.get(3)!.headRevision);
   assert.deepEqual(asked, [2, 3]);
+});
+
+test('stacked pull requests are listed together from the base upwards', () => {
+  const pull = (number: number, stack: PullRequest['stack'] = null): PullRequest => ({
+    number, stack, headBranch: '', baseBranch: '', fromFork: false, title: '', url: '', author: '', headRevision: '', draft: false, updatedAt: '',
+  });
+  const entry = (number: number, position: number) => ({ number, position, size: 3 });
+  const groups = groupByStack([pull(9), pull(8, entry(1, 3)), pull(7), pull(6, entry(2, 1)), pull(5, entry(1, 2)), pull(4), pull(3)]);
+  assert.deepEqual(groups.map(group => [group.stack, group.pullRequests.map(({ number }) => number)]), [
+    [null, [9]], [1, [5, 8]], [null, [7]], [2, [6]], [null, [4, 3]],
+  ]);
 });

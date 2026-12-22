@@ -20,6 +20,12 @@ export interface GitRef {
   current?: boolean;
 }
 
+export interface PullRequestStackEntry {
+  number: number;
+  position: number;
+  size: number;
+}
+
 export interface PullRequest {
   number: number;
   title: string;
@@ -31,6 +37,7 @@ export interface PullRequest {
   fromFork: boolean;
   draft: boolean;
   updatedAt: string;
+  stack: PullRequestStackEntry | null;
 }
 
 export interface CommitDecoration {

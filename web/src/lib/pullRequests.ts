@@ -22,3 +22,22 @@ export function pullRequestOf(pullRequests: ReadonlyArray<PullRequest>, baseRef:
   const base = ownerOf(baseRef);
   return fromBranch.find(({ baseBranch }) => base?.kind === 'branch' && base.name === baseBranch) ?? fromBranch[0] ?? null;
 }
+
+export interface PullRequestGroup {
+  stack: number | null;
+  pullRequests: PullRequest[];
+}
+
+export function groupByStack(pullRequests: ReadonlyArray<PullRequest>): PullRequestGroup[] {
+  const groups: PullRequestGroup[] = [];
+  for (const pullRequest of pullRequests) {
+    const stack = pullRequest.stack?.number ?? null;
+    const group = stack === null ? groups.at(-1) : groups.find(candidate => candidate.stack === stack);
+    if (group && group.stack === stack) group.pullRequests.push(pullRequest);
+    else groups.push({ stack, pullRequests: [pullRequest] });
+  }
+  for (const group of groups) {
+    if (group.stack !== null) group.pullRequests.sort((a, b) => a.stack!.position - b.stack!.position);
+  }
+  return groups;
+}

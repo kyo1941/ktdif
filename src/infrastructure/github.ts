@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ReviewError } from '../application/review.ts';
-import type { PullRequest, PullRequestPort } from '../application/service.ts';
+import type { PullRequest, PullRequestPort, PullRequestStackEntry } from '../application/service.ts';
 import { fetchPullRequests, pullRequestRefs, unfetchedPullRequests } from './git.ts';
 
 const exec = promisify(execFile);
@@ -43,7 +43,7 @@ async function gh(root: string, args: string[]): Promise<string> {
   }
 }
 
-function pullRequestFrom(raw: GitHubPullRequest): PullRequest {
+function pullRequestFrom(raw: GitHubPullRequest): Omit<PullRequest, 'stack'> {
   return {
     number: raw.number,
     title: raw.title,
@@ -58,16 +58,44 @@ function pullRequestFrom(raw: GitHubPullRequest): PullRequest {
   };
 }
 
+const STACK_ENTRIES = `query($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(first: ${LISTED_PULL_REQUESTS}, states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }) {
+      nodes { number stackEntry { position stack { number size } } }
+    }
+  }
+}`;
+
+type GitHubStackEntries = {
+  data: { repository: { pullRequests: { nodes: {
+    number: number;
+    stackEntry: { position: number; stack: { number: number; size: number } } | null;
+  }[] } } };
+};
+
+async function stackEntries(root: string): Promise<Map<number, PullRequestStackEntry>> {
+  const { data }: GitHubStackEntries = JSON.parse(await gh(root, [
+    'api', 'graphql', '--field', 'owner={owner}', '--field', 'repo={repo}', '--raw-field', `query=${STACK_ENTRIES}`,
+  ]));
+  return new Map(data.repository.pullRequests.nodes.flatMap(({ number, stackEntry }) =>
+    stackEntry ? [[number, { ...stackEntry.stack, position: stackEntry.position }] as const] : []));
+}
+
 interface PullRequestHost {
   list(root: string): Promise<PullRequest[]>;
-  find(root: string, number: number): Promise<PullRequest>;
+  find(root: string, number: number): Promise<Omit<PullRequest, 'stack'>>;
   description(root: string, number: number): Promise<{ html: string }>;
 }
 
 const gitHub: PullRequestHost = {
   async list(root) {
-    const raw: GitHubPullRequest[] = JSON.parse(await gh(root, ['pr', 'list', '--limit', String(LISTED_PULL_REQUESTS), '--json', FIELDS]));
-    return raw.map(pullRequestFrom);
+    const [listed, stacks] = await Promise.all([
+      gh(root, ['pr', 'list', '--limit', String(LISTED_PULL_REQUESTS), '--json', FIELDS]),
+      // stack に対応していない GitHub Enterprise Server では、問い合わせ全体がエラーになる。
+      stackEntries(root).catch(() => new Map<number, PullRequestStackEntry>()),
+    ]);
+    return (JSON.parse(listed) as GitHubPullRequest[])
+      .map(raw => ({ ...pullRequestFrom(raw), stack: stacks.get(raw.number) ?? null }));
   },
   async find(root, number) {
     return pullRequestFrom(JSON.parse(await gh(root, ['pr', 'view', String(number), '--json', FIELDS])));

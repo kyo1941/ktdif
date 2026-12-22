@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { PullRequestList } from '../hooks/usePullRequests';
+import { groupByStack } from '../lib/pullRequests';
 import { CaretDownIcon, CheckIcon, PullRequestIcon } from './Icons';
 
 const OPEN_DELAY_MS = 120;
@@ -107,29 +108,42 @@ export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }:
           </div>
           {pullRequests.status === 'unavailable' && <div className="pull-menu-note" role="status">{pullRequests.reason}</div>}
           {pullRequests.status === 'ready' && !items.length && <div className="pull-menu-note">開いている PR はありません</div>}
-          {items.map(pullRequest => (
-            <button
-              key={pullRequest.number}
-              type="button"
-              role="menuitemradio"
-              aria-checked={pullRequest.number === shownNumber}
-              className="pull-menu-item"
-              onClick={() => {
-                setOpen(false);
-                onSelect(pullRequest.number);
-              }}
+          {groupByStack(items).map(group => (
+            <div
+              key={group.pullRequests[0].number}
+              role="group"
+              className={group.stack === null ? undefined : 'pull-menu-stack'}
+              aria-label={group.stack === null ? undefined : 'Stack'}
             >
-              <span className="pull-menu-check" aria-hidden="true">{pullRequest.number === shownNumber && <CheckIcon />}</span>
-              <span className="pull-menu-text">
-                <span className="pull-menu-title">
-                  {pullRequest.title}
-                  {pullRequest.draft && <span className="pull-draft">Draft</span>}
-                </span>
-                <span className="pull-menu-meta">
-                  #{pullRequest.number} · {pullRequest.baseBranch} ← {pullRequest.headBranch}
-                </span>
-              </span>
-            </button>
+              {group.stack !== null && (
+                <div className="pull-menu-stack-heading">Stack · {group.pullRequests[0].baseBranch} に向けた積み重ね</div>
+              )}
+              {group.pullRequests.map(pullRequest => (
+                <button
+                  key={pullRequest.number}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={pullRequest.number === shownNumber}
+                  className="pull-menu-item"
+                  onClick={() => {
+                    setOpen(false);
+                    onSelect(pullRequest.number);
+                  }}
+                >
+                  <span className="pull-menu-check" aria-hidden="true">{pullRequest.number === shownNumber && <CheckIcon />}</span>
+                  <span className="pull-menu-text">
+                    <span className="pull-menu-title">
+                      {pullRequest.title}
+                      {pullRequest.draft && <span className="pull-draft">Draft</span>}
+                    </span>
+                    <span className="pull-menu-meta">
+                      {pullRequest.stack && <span className="pull-stack">{pullRequest.stack.position}/{pullRequest.stack.size}</span>}
+                      #{pullRequest.number} · {pullRequest.baseBranch} ← {pullRequest.headBranch}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
           ))}
         </div>
       )}
