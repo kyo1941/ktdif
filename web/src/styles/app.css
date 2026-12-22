@@ -4854,7 +4854,7 @@ dialog::backdrop {
 }
 
 .pull-toggle {
-  max-width: 340px;
+  max-width: 460px;
 }
 
 .pull-toggle ~ .pull-menu,
@@ -4880,7 +4880,7 @@ dialog::backdrop {
   z-index: 60;
   top: calc(100% + 6px);
   left: 0;
-  width: min(520px, calc(100vw - 32px));
+  width: min(640px, calc(100vw - 32px));
   max-height: min(60vh, 520px);
   overflow-y: auto;
   padding: 6px;
