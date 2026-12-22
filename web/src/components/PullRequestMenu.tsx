@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { PullRequestList } from '../hooks/usePullRequests';
 import { CaretDownIcon, CheckIcon, PullRequestIcon } from './Icons';
 
 const OPEN_DELAY_MS = 120;
 const CLOSE_DELAY_MS = 250;
+const VIEWPORT_MARGIN_PX = 16;
 
 interface PullRequestMenuProps {
   pullRequests: PullRequestList;
@@ -16,6 +17,7 @@ interface PullRequestMenuProps {
 export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }: PullRequestMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
 
   const schedule = (action: () => void, delay: number) => {
@@ -31,6 +33,19 @@ export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }:
   useEffect(() => () => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
   }, []);
+
+  useLayoutEffect(() => {
+    const popover = popoverRef.current;
+    if (!open || !popover) return;
+    const keepInViewport = () => {
+      popover.style.translate = '';
+      const overflow = popover.getBoundingClientRect().right - (document.documentElement.clientWidth - VIEWPORT_MARGIN_PX);
+      if (overflow > 0) popover.style.translate = `${-overflow}px`;
+    };
+    keepInViewport();
+    window.addEventListener('resize', keepInViewport);
+    return () => window.removeEventListener('resize', keepInViewport);
+  }, [open, shownNumber]);
 
   useEffect(() => {
     if (!open) return;
@@ -85,7 +100,7 @@ export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }:
         <CaretDownIcon />
       </button>
       {open && (
-        <div className="pull-menu-popover" role="menu" aria-label="開いている PR">
+        <div ref={popoverRef} className="pull-menu-popover" role="menu" aria-label="開いている PR">
           <div className="pull-menu-heading">
             <span>開いている PR</span>
             {pullRequests.status === 'loading' && <span role="status">更新中…</span>}

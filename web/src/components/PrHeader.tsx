@@ -179,37 +179,6 @@ export function PrHeader({
       {mode === 'pr' ? (
         <div className="pr-top-row">
           <div className="compare-picker">
-            <div className="pull-picker">
-              {pullRequest && (
-                <button
-                  type="button"
-                  className="pull-toggle"
-                  aria-expanded={describedPullRequest !== null}
-                  title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}`}
-                  onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
-                >
-                  <PullRequestIcon />
-                  <span className="pull-toggle-number">#{pullRequest.number}</span>
-                  <span className="pull-toggle-title">{pullRequest.title}</span>
-                </button>
-              )}
-              {newerPullRequest && (
-                <button
-                  type="button"
-                  className="pull-newer"
-                  title="この PR に新しいコミットがあります"
-                  onClick={() => onOpenPullRequest(newerPullRequest.number)}
-                >
-                  最新を開く
-                </button>
-              )}
-              <PullRequestMenu
-                pullRequests={pullRequests}
-                shownNumber={pullRequest?.number ?? null}
-                onOpen={onPullRequestsShown}
-                onSelect={onOpenPullRequest}
-              />
-            </div>
             <RefPicker
               ariaLabel="比較元ブランチ"
               prefixLabel="base"
@@ -253,6 +222,37 @@ export function PrHeader({
                 {shortSha(comparison.mergeBase)}…{shortSha(comparison.head.revision)}
               </code>
             )}
+            <div className="pull-picker">
+              {pullRequest && (
+                <button
+                  type="button"
+                  className="pull-toggle"
+                  aria-expanded={describedPullRequest !== null}
+                  title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}`}
+                  onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
+                >
+                  <PullRequestIcon />
+                  <span className="pull-toggle-number">#{pullRequest.number}</span>
+                  <span className="pull-toggle-title">{pullRequest.title}</span>
+                </button>
+              )}
+              {newerPullRequest && (
+                <button
+                  type="button"
+                  className="pull-newer"
+                  title="この PR に新しいコミットがあります"
+                  onClick={() => onOpenPullRequest(newerPullRequest.number)}
+                >
+                  最新を開く
+                </button>
+              )}
+              <PullRequestMenu
+                pullRequests={pullRequests}
+                shownNumber={pullRequest?.number ?? null}
+                onOpen={onPullRequestsShown}
+                onSelect={onOpenPullRequest}
+              />
+            </div>
           </div>
           <div className="diffstat-summary">
             <Diffstat additions={totals.additions} deletions={totals.deletions} />
