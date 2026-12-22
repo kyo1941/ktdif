@@ -5,16 +5,16 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { requirePath, requireRevision, ReviewError } from '../application/review.ts';
 
-import type { Change, CommitDecoration, CommitEntry, CommitRange, Comparison, GitRef, RepoDefaults } from '../application/service.ts';
+import type { Change, CommitDecoration, CommitEntry, CommitRange, Comparison, GitRef, PullRequest, PullRequestRefs, RepoDefaults } from '../application/service.ts';
 
 const exec = promisify(execFile);
 
-export async function git(cwd: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
+export async function git(cwd: string, args: string[], signal?: AbortSignal, timeout = 30_000): Promise<Buffer> {
   const { stdout } = await exec('git', ['--no-optional-locks', ...args], {
     cwd,
     encoding: 'buffer',
     maxBuffer: 16 * 1024 * 1024,
-    timeout: 30_000,
+    timeout,
     signal,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
@@ -118,6 +118,78 @@ export async function listRefs(root: string): Promise<GitRef[]> {
     if (id === current) entry.current = true;
     return [entry];
   });
+}
+
+const PULL_REQUEST_REFS = 'refs/ktdif/pull/';
+
+async function listPullRequestRefs(root: string): Promise<GitRef[]> {
+  const text = await gitText(root, 'for-each-ref', '--format=%(refname)', PULL_REQUEST_REFS);
+  return text.split('\n').filter(Boolean).map(id => {
+    const [number, , ...branch] = id.slice(PULL_REQUEST_REFS.length).split('/');
+    return { id, name: `${branch.join('/')} (#${number})`, kind: 'pull' };
+  });
+}
+
+export async function listSelectableRefs(root: string): Promise<GitRef[]> {
+  const [refs, pullRequestRefs] = await Promise.all([listRefs(root), listPullRequestRefs(root)]);
+  return [...refs, ...pullRequestRefs];
+}
+
+export function repositoryPath(url: string): string | null {
+  const path = /^(?:[a-z+]+:\/\/[^/]+\/|[^/:]+:)\/?(.+?)(?:\.git)?\/?$/i.exec(url.trim())?.[1];
+  return path?.toLowerCase() ?? null;
+}
+
+async function pullRequestRemote(root: string, pullRequestUrl: string): Promise<string> {
+  const repositoryUrl = pullRequestUrl.replace(/\/pull\/\d+\/?$/, '');
+  const path = repositoryPath(repositoryUrl);
+  for (const remote of (await gitText(root, 'remote')).split('\n').filter(Boolean)) {
+    const url = await gitText(root, 'config', '--get', `remote.${remote}.url`).catch(() => '');
+    if (repositoryPath(url) === path) return remote;
+  }
+  return `${repositoryUrl}.git`;
+}
+
+type PullRequestSource = Pick<PullRequest, 'number' | 'url' | 'baseBranch' | 'headBranch'>;
+
+export function pullRequestRefs({ number, baseBranch, headBranch }: PullRequestSource): PullRequestRefs {
+  const namespace = `${PULL_REQUEST_REFS}${number}/`;
+  return { baseRef: `${namespace}base/${baseBranch}`, headRef: `${namespace}head/${headBranch}` };
+}
+
+export async function unfetchedPullRequests<T extends PullRequestSource & Pick<PullRequest, 'headRevision'>>(
+  root: string,
+  pullRequests: ReadonlyArray<T>,
+): Promise<T[]> {
+  const text = await gitText(root, 'for-each-ref', '--format=%(refname)%09%(objectname)', PULL_REQUEST_REFS);
+  const revisions = new Map(text.split('\n').filter(Boolean).map(line => line.split('\t') as [string, string]));
+  return pullRequests.filter(pullRequest => {
+    const { baseRef, headRef } = pullRequestRefs(pullRequest);
+    return !revisions.has(baseRef) || revisions.get(headRef) !== pullRequest.headRevision;
+  });
+}
+
+export async function fetchPullRequests(root: string, pullRequests: ReadonlyArray<PullRequestSource>): Promise<void> {
+  if (!pullRequests.length) return;
+  const wanted = new Set(pullRequests.flatMap(pullRequest => Object.values(pullRequestRefs(pullRequest))));
+  const namespaces = pullRequests.map(({ number }) => `${PULL_REQUEST_REFS}${number}/`);
+  const outdated = (await gitText(root, 'for-each-ref', '--format=%(refname)', ...namespaces)).split('\n')
+    .filter(id => id && !wanted.has(id));
+  for (const id of outdated) await git(root, ['update-ref', '-d', id]);
+  try {
+    // 既定の fetch は origin/* と FETCH_HEAD も更新するため、利用者の参照を動かさない指定で取り込む。
+    await git(root, [
+      'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--no-recurse-submodules', '--refmap=',
+      '--', await pullRequestRemote(root, pullRequests[0].url),
+      ...pullRequests.flatMap(pullRequest => {
+        const { baseRef, headRef } = pullRequestRefs(pullRequest);
+        return [`+refs/pull/${pullRequest.number}/head:${headRef}`, `+refs/heads/${pullRequest.baseBranch}:${baseRef}`];
+      }),
+    ], undefined, 120_000);
+  } catch (error) {
+    const reason = String((error as { stderr?: Buffer }).stderr ?? '').trim().split('\n')[0];
+    throw new ReviewError(['PR のコミットを取得できませんでした。', reason].filter(Boolean).join(' '), 502);
+  }
 }
 
 type BranchCandidate = {
@@ -412,7 +484,7 @@ export async function listCommits(root: string, offset: number, ref?: string) {
   if (ref && !(await listRefs(root)).some(branch => branch.id === ref)) {
     throw new ReviewError('ブランチまたはタグが見つかりません。', 404);
   }
-  const revisionArgs = ref ? [ref] : ['--all'];
+  const revisionArgs = ref ? [ref] : [`--exclude=${PULL_REQUEST_REFS}*`, '--all'];
   const text = await gitText(root, 'log', '--date-order', '--decorate=full', '-z', '--format=' + logFormat,
     '--max-count=41', '--skip=' + offset, ...revisionArgs, '--');
   const entries = parseLog(text);
@@ -610,7 +682,7 @@ export async function compareRefs(root: string, base: string, head: string): Pro
   } catch {
     throw new ReviewError('比較元と比較先に共通の祖先が見つかりません。', 422);
   }
-  const suggestedBasePromise = inferParentBranch(root, head).catch(() => null);
+  const suggestedBasePromise = head.startsWith(PULL_REQUEST_REFS) ? null : inferParentBranch(root, head).catch(() => null);
   if (mergeBase === headRevision) {
     return {
       base: { ref: base, revision: baseRevision },

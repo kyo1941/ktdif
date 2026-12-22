@@ -1,4 +1,4 @@
-export type GitRefKind = 'local' | 'remote' | 'tag';
+export type GitRefKind = 'local' | 'remote' | 'tag' | 'pull';
 
 export interface GitRefLike {
   id: string;
@@ -19,6 +19,7 @@ export interface HighlightSegment {
 }
 
 const REF_GROUPS: ReadonlyArray<readonly [GitRefKind, string]> = [
+  ['pull', 'PR'],
   ['local', 'ローカルブランチ'],
   ['remote', 'リモートブランチ'],
   ['tag', 'タグ'],

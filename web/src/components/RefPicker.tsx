@@ -49,7 +49,7 @@ export function RefPicker({
   id,
   ariaLabel,
   prefixLabel,
-  refs,
+  refs: knownRefs,
   value,
   disabled = false,
   allOptionLabel,
@@ -77,6 +77,7 @@ export function RefPicker({
   const restoreFocusOnCloseRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
 
+  const refs = useMemo(() => knownRefs.filter(ref => ref.kind !== 'pull' || ref.id === value), [knownRefs, value]);
   const selectedRef = useMemo(() => refs.find(ref => ref.id === value) ?? null, [refs, value]);
   const maxDisplayChars = useMemo(
     () => estimateRefDisplayWidthChars(refs, allOptionLabel),

@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Change, CommitDetail, CommitRange, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
+import type { Change, CommitDetail, CommitRange, Comparison, DiffLayout, GitRef, PrTab, PullRequest, ReviewMode } from '../api';
 import { collectPendingReviewGroups, formatLineRange } from '../lib/comments';
 import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
 import { CaretDownIcon, CommentIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import type { PullRequestList } from '../hooks/usePullRequests';
+import { PullRequestDescription } from './PullRequestDescription';
+import { fetchedPullRequestNumber } from '../lib/pullRequests';
+import { PullRequestMenu } from './PullRequestMenu';
 import { RefPicker } from './RefPicker';
 
 interface PrHeaderProps {
+  repoId: string;
+  pullRequests: PullRequestList;
+  pullRequest: PullRequest | null;
+  onPullRequestsShown: () => void;
+  onOpenPullRequest: (number: number) => void;
   mode: ReviewMode;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
@@ -51,6 +60,11 @@ interface PrHeaderProps {
 }
 
 export function PrHeader({
+  repoId,
+  pullRequests,
+  pullRequest,
+  onPullRequestsShown,
+  onOpenPullRequest,
   mode,
   sidebarOpen,
   inspectorOpen,
@@ -96,6 +110,12 @@ export function PrHeader({
   const [openMenuOpen, setOpenMenuOpen] = useState(false);
   const [decision, setDecision] = useState<ReviewDecision>('comment');
   const [summary, setSummary] = useState('');
+  const [describedNumber, setDescribedNumber] = useState<number | null>(null);
+  const describedPullRequest = mode === 'pr' && pullRequest?.number === describedNumber ? pullRequest : null;
+  const newerPullRequest = pullRequests.status === 'ready' && pullRequest && comparison?.head.ref === headRef
+    && fetchedPullRequestNumber(headRef) === pullRequest.number && comparison.head.revision !== pullRequest.headRevision
+    ? pullRequest
+    : null;
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const openPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -202,6 +222,37 @@ export function PrHeader({
                 {shortSha(comparison.mergeBase)}…{shortSha(comparison.head.revision)}
               </code>
             )}
+            <div className="pull-picker">
+              <PullRequestMenu
+                pullRequests={pullRequests}
+                shown={pullRequest}
+                onOpen={onPullRequestsShown}
+                onSelect={onOpenPullRequest}
+              />
+              {newerPullRequest && (
+                <button
+                  type="button"
+                  className="pull-newer"
+                  title="この PR に新しいコミットがあります"
+                  onClick={() => onOpenPullRequest(newerPullRequest.number)}
+                >
+                  最新を開く
+                </button>
+              )}
+              {pullRequest && (
+                <button
+                  type="button"
+                  role="switch"
+                  className="pull-describe"
+                  aria-checked={describedPullRequest !== null}
+                  title={describedPullRequest ? 'PR の説明を閉じる' : 'PR の説明を表示'}
+                  onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
+                >
+                  説明
+                  <span className="switch-track" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
           <div className="diffstat-summary">
             <Diffstat additions={totals.additions} deletions={totals.deletions} />
@@ -676,6 +727,15 @@ export function PrHeader({
             </button>
           </div>
         </div>
+      )}
+      {describedPullRequest && (
+        <PullRequestDescription
+          key={describedPullRequest.number}
+          repoId={repoId}
+          pullRequest={describedPullRequest}
+          shownRevision={comparison?.head.revision ?? null}
+          onOpenPullRequest={() => onOpenPullRequest(describedPullRequest.number)}
+        />
       )}
     </section>
   );

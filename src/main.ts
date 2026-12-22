@@ -6,6 +6,7 @@ import { review } from './application/service.ts';
 import { CliUsageError, formatCliHelp, parseCliArgs } from './cli.ts';
 import { createReviewServer } from './http/server.ts';
 import { KotlinDefinitions } from './infrastructure/kotlin.ts';
+import { pullRequests } from './infrastructure/github.ts';
 import { repository } from './infrastructure/repository.ts';
 
 function readPackageVersion(): string {
@@ -57,7 +58,7 @@ async function main() {
   }
 
   const definitions = new KotlinDefinitions();
-  const service = review(repository, definitions);
+  const service = review(repository, definitions, pullRequests);
 
   let defaultRepoPath: string | null = null;
   if (options.targetPath) {

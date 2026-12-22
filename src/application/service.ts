@@ -40,7 +40,7 @@ export type CommitEntry = {
   refs?: CommitDecoration[];
 };
 
-export type GitRef = { id: string; name: string; kind: 'local' | 'remote' | 'tag'; current?: boolean };
+export type GitRef = { id: string; name: string; kind: 'local' | 'remote' | 'tag' | 'pull'; current?: boolean };
 
 export type Commit = CommitEntry & { parent: string | null; files: Change[] };
 
@@ -77,6 +77,30 @@ export interface RepositoryPort {
   compare(root: string, base: string, head: string): Promise<Comparison>;
   blob(root: string, revision: string, path: string): Promise<Buffer>;
   diff(root: string, parent: string, before: string, commit: string, after: string): Promise<string>;
+}
+
+export type PullRequestStackEntry = { number: number; position: number; size: number };
+
+export type PullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  headBranch: string;
+  baseBranch: string;
+  headRevision: string;
+  fromFork: boolean;
+  draft: boolean;
+  updatedAt: string;
+  stack: PullRequestStackEntry | null;
+};
+
+export type PullRequestRefs = { baseRef: string; headRef: string };
+
+export interface PullRequestPort {
+  list(root: string): Promise<PullRequest[]>;
+  open(root: string, number: number, options: { latest: boolean }): Promise<PullRequestRefs>;
+  description(root: string, number: number): Promise<{ html: string }>;
 }
 
 export type AnalysisState = {
@@ -233,7 +257,12 @@ type InFlightPrefetch = {
   promise: Promise<{ kind: NavigationKind; targets: ResolvedTarget[] } | null>;
 };
 
-export function review(repository: RepositoryPort, definitions: DefinitionPort) {
+export function review(repository: RepositoryPort, definitions: DefinitionPort, pullRequests?: PullRequestPort) {
+  function requirePullRequests(): PullRequestPort {
+    if (!pullRequests) throw new ReviewError('Pull requests are unavailable.', 501);
+    return pullRequests;
+  }
+
   const blobCache = new Map<string, CachedFile>();
   const inFlightBlobs = new Map<string, Promise<CachedFile>>();
   const navCache = new Map<string, { kind: NavigationKind; targets: ResolvedTarget[] }>();
@@ -1352,6 +1381,9 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
       return repository.commitRange(root, from, to);
     },
     compare: repository.compare,
+    pullRequests: async (root: string) => requirePullRequests().list(root),
+    openPullRequest: async (root: string, number: number, options: { latest: boolean }) => requirePullRequests().open(root, number, options),
+    pullRequestDescription: async (root: string, number: number) => requirePullRequests().description(root, number),
     file,
     fileDiff,
     warm(root: string, revisions: string[], filesByRevision?: Record<string, string[]>) {

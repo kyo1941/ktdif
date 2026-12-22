@@ -32,7 +32,7 @@ export class RpcClient {
     this.input = socket ? connection : connection.stdin;
     this.terminate = signal => {
       if (socket) connection.destroy();
-      else connection.kill(signal);
+      else if (connection.pid) connection.kill(signal);
     };
     this.exited = new Promise(resolve => connection.once('close', resolve));
     const output = socket ? connection : connection.stdout;

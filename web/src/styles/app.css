@@ -4827,3 +4827,328 @@ dialog::backdrop {
   .resize-divider { display: none !important; }
   .diff-stream { padding: 12px; }
 }
+
+.pull-picker {
+  position: relative;
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.pull-menu {
+  display: inline-flex;
+}
+
+.pull-menu-trigger,
+.pull-describe {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pull-menu-trigger {
+  max-width: 490px;
+}
+
+.pull-describe,
+.pull-newer {
+  border-left: 1px solid var(--border);
+}
+
+.pull-menu-trigger:hover,
+.pull-menu-trigger[aria-expanded="true"],
+.pull-describe:hover,
+.pull-describe[aria-checked="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pull-menu-trigger > .icon {
+  flex: none;
+}
+
+.pull-menu-popover {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow-md);
+}
+
+.pull-menu-heading {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.pull-menu-note {
+  padding: 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.pull-menu-item {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.pull-menu-item:hover,
+.pull-menu-item:focus-visible {
+  background: var(--surface-hover);
+}
+
+.pull-menu-check {
+  flex: none;
+  width: 16px;
+  color: var(--accent);
+}
+
+.pull-menu-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pull-menu-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pull-menu-meta {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: 11.5px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pull-menu-stack {
+  margin: 4px 0;
+  padding-left: 4px;
+  border-left: 2px solid var(--accent);
+}
+
+.pull-menu-stack-heading {
+  padding: 4px 8px 2px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pull-stack {
+  flex: none;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-active);
+  color: var(--text-secondary);
+  font: 600 10.5px var(--sans);
+}
+
+.pull-menu-trigger > .pull-stack {
+  margin-right: 0;
+}
+
+.pull-draft {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font: 500 10.5px var(--sans);
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  transition: background 0.15s;
+}
+
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transition: translate 0.15s;
+}
+
+[aria-checked="true"] > .switch-track {
+  background: var(--accent);
+}
+
+[aria-checked="true"] > .switch-track::after {
+  translate: 10px;
+}
+
+.pull-newer {
+  padding: 3px 8px;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  background: var(--mod-bg);
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.pull-number {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pull-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pull-description {
+  max-height: 50vh;
+  margin: 0 -16px;
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.pull-description-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pull-description-header strong {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.pull-description-header a,
+.pull-description-body a {
+  color: var(--accent);
+}
+
+.pull-description-notice {
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--mod-bg);
+  font-size: 12.5px;
+}
+
+.pull-description-note {
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pull-description-body {
+  max-width: 980px;
+  margin-top: 12px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.pull-description-body :is(p, ul, ol, blockquote, table, pre, details) {
+  margin: 0 0 12px;
+}
+
+.pull-description-body :is(h1, h2, h3, h4) {
+  margin: 20px 0 10px;
+  line-height: 1.3;
+}
+
+.pull-description-body h1 { font-size: 20px; }
+.pull-description-body h2 { padding-bottom: 5px; border-bottom: 1px solid var(--border); font-size: 17px; }
+.pull-description-body h3 { font-size: 15px; }
+.pull-description-body h4 { font-size: 14px; }
+
+.pull-description-body :is(ul, ol) {
+  padding-left: 24px;
+}
+
+.pull-description-body blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.pull-description-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.pull-description-body :is(th, td) {
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+
+.pull-description-body th {
+  background: var(--surface);
+}
+
+.pull-description-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+  font: 12.5px var(--mono);
+}
+
+.pull-description-body pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.pull-description-body pre code {
+  padding: 0;
+  background: none;
+}
+
+.pull-description-body :is(img, video) {
+  max-width: 100%;
+  max-height: 480px;
+}
+
+.pull-description-body summary svg {
+  fill: currentColor;
+  vertical-align: text-bottom;
+}
