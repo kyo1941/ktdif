@@ -1,10 +1,22 @@
 import { parseHunks } from './diff.ts';
+import {
+  findMemberAccesses,
+  findMentions,
+  functionBodyStart,
+  KotlinSource,
+  outlineSymbols,
+  propertyBodyStart,
+  readTypeHeader,
+  splitTopLevel,
+  supertypeNameSpans,
+  SymbolKind,
+} from './kotlin-structure.ts';
+import type { MemberAccess, Mention, Span } from './kotlin-structure.ts';
 import { requirePath, requireRevision } from './review.ts';
-import type { Position, Revision } from './review.ts';
+import type { Position, Target } from './review.ts';
 import type {
   DefinitionPort,
   LspDocumentSymbol,
-  LspTypeNode,
   RepositoryPort,
 } from './service.ts';
 
@@ -18,13 +30,16 @@ export type DiagramFileInput = {
   status?: string;
 };
 
+export type MemberVisibility = 'public' | 'internal' | 'protected' | 'private';
+
 export type ClassDiagramMember = {
-  kind: 'property' | 'method';
+  kind: 'entry' | 'property' | 'method';
   name: string;
   signature: string;
+  visibility: MemberVisibility;
   line: number;
   character: number;
-  changed?: boolean;
+  changed: boolean;
 };
 
 export type ClassStereotype =
@@ -48,17 +63,21 @@ export type ClassDiagramNode = {
   line: number;
   character: number;
   status: DiffStatus;
-  isTest?: boolean;
-  properties: ClassDiagramMember[];
-  methods: ClassDiagramMember[];
+  isTest: boolean;
+  members: ClassDiagramMember[];
 };
+
+export type ClassDiagramEdgeKind = 'extends' | 'implements' | 'nested' | 'holds' | 'signature' | 'uses';
 
 export type ClassDiagramEdge = {
   id: string;
   from: string;
   to: string;
-  kind: 'extends' | 'implements' | 'nested' | 'depends';
-  label?: string;
+  kind: ClassDiagramEdgeKind;
+  via: string[];
+  line: number;
+  character: number;
+  changed: boolean;
 };
 
 export type ClassDiagram = {
@@ -67,8 +86,8 @@ export type ClassDiagram = {
   side: DiagramSide;
   nodes: ClassDiagramNode[];
   edges: ClassDiagramEdge[];
-  truncated: boolean;
-  warnings: string[];
+  omittedTypes: string[];
+  unansweredLookups: number;
 };
 
 export type ReadFileFn = (
@@ -89,41 +108,75 @@ export interface DiagramContext {
   signal?: AbortSignal;
 }
 
-const SYMBOL_CLASS = 5;
-const SYMBOL_METHOD = 6;
-const SYMBOL_PROPERTY = 7;
-const SYMBOL_FIELD = 8;
-const SYMBOL_CONSTRUCTOR = 9;
-const SYMBOL_ENUM = 10;
-const SYMBOL_INTERFACE = 11;
-const SYMBOL_FUNCTION = 12;
-const SYMBOL_VARIABLE = 13;
-const SYMBOL_CONSTANT = 14;
-const SYMBOL_OBJECT = 19;
-const SYMBOL_STRUCT = 23;
+const MAX_FILES = 400;
+const MAX_CHANGED_CARDS = 80;
+const MAX_CONNECTOR_SEARCHES = 10;
+const CONNECTOR_SEARCH_TIMEOUT_MS = 10_000;
+const PARALLEL_LOOKUPS = 8;
 
-const TYPE_KINDS = new Set([SYMBOL_CLASS, SYMBOL_ENUM, SYMBOL_INTERFACE, SYMBOL_OBJECT, SYMBOL_STRUCT]);
-const FUNCTION_KINDS = new Set([SYMBOL_METHOD, SYMBOL_FUNCTION, SYMBOL_CONSTRUCTOR]);
-const PROPERTY_KINDS = new Set([SYMBOL_PROPERTY, SYMBOL_FIELD, SYMBOL_VARIABLE, SYMBOL_CONSTANT]);
-
-const IGNORED_DEPENDENCY_TYPES = new Set([
-  'Any', 'Unit', 'Nothing', 'Boolean', 'Byte', 'Short', 'Int', 'Long', 'Float', 'Double', 'Char',
-  'String', 'CharSequence', 'Number', 'Comparable', 'Throwable', 'Exception', 'RuntimeException',
-  'Error', 'List', 'MutableList', 'Set', 'MutableSet', 'Map', 'MutableMap', 'Collection',
-  'MutableCollection', 'Iterable', 'MutableIterable', 'Sequence', 'Array', 'IntArray', 'LongArray',
-  'ByteArray', 'Pair', 'Triple', 'Result', 'Lazy', 'Regex', 'UUID', 'Instant', 'LocalDate',
-  'LocalDateTime', 'Duration', 'Flow', 'StateFlow', 'MutableStateFlow', 'SharedFlow',
-  'MutableSharedFlow', 'CoroutineScope', 'CoroutineContext', 'CoroutineDispatcher', 'Job',
-  'Deferred', 'Channel', 'Context', 'Modifier', 'Composable', 'Color', 'Dp', 'TextUnit',
-  'ImmutableList', 'PersistentList',
+const TYPE_KINDS = new Set<number>([
+  SymbolKind.class, SymbolKind.enum, SymbolKind.interface, SymbolKind.object, SymbolKind.struct,
+]);
+const FUNCTION_KINDS = new Set<number>([SymbolKind.method, SymbolKind.function]);
+const PROPERTY_KINDS = new Set<number>([
+  SymbolKind.property, SymbolKind.field, SymbolKind.variable, SymbolKind.constant,
 ]);
 
-function parsePackageName(lines: ReadonlyArray<string>): string {
-  for (let i = 0; i < Math.min(lines.length, 30); i++) {
-    const m = /^\s*package\s+([A-Za-z0-9_.`]+)/.exec(lines[i]);
-    if (m) return m[1];
-  }
-  return '';
+const KOTLIN_BUILT_INS = new Set([
+  'Any', 'Unit', 'Nothing', 'Boolean', 'Byte', 'Short', 'Int', 'Long', 'Float', 'Double', 'Char',
+  'String', 'CharSequence', 'Number', 'Comparable', 'Throwable', 'Exception', 'List', 'MutableList',
+  'Set', 'MutableSet', 'Map', 'MutableMap', 'Collection', 'Iterable', 'Sequence', 'Array', 'Pair', 'Triple',
+]);
+
+type FileChanges =
+  | { kind: 'whole'; status: 'added' | 'deleted' }
+  | { kind: 'partial'; lines: ReadonlySet<number>; gaps: ReadonlySet<number> }
+  | { kind: 'unknown' }
+  | { kind: 'none' };
+
+type Declaration = {
+  file: KotlinFile;
+  symbol: LspDocumentSymbol | null;
+  members: LspDocumentSymbol[];
+  parent: Declaration | null;
+  children: Declaration[];
+  span: Span;
+  id: string;
+  name: string;
+  qualifiedName: string;
+  position: Position;
+  stereotype: ClassStereotype;
+  status: DiffStatus;
+};
+
+type KotlinFile = {
+  path: string;
+  source: KotlinSource;
+  packageName: string;
+  imports: Map<string, string>;
+  wildcardImports: Set<string>;
+  changes: FileChanges;
+  types: Declaration[];
+  topLevel: Declaration | null;
+};
+
+type RelationRole = 'inherits' | 'holds' | 'signature' | 'uses';
+type Relation = { from: Declaration; to: Declaration; role: RelationRole; via: string; position: Position };
+type Region = { span: Span; role: RelationRole; via: string };
+
+const ROLE_STRENGTH: RelationRole[] = ['inherits', 'holds', 'signature', 'uses'];
+
+async function inParallel<T, R>(items: ReadonlyArray<T>, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_LOOKUPS, items.length) }, worker));
+  return results;
 }
 
 export function detectStereotype(lineText: string, kind: number): ClassStereotype {
@@ -136,36 +189,18 @@ export function detectStereotype(lineText: string, kind: number): ClassStereotyp
   if (/\babstract\s+class\b/.test(trimmed)) return 'abstract class';
   if (/\binterface\b/.test(trimmed)) return 'interface';
   if (/\bobject\b/.test(trimmed)) return 'object';
-  if (kind === SYMBOL_INTERFACE) return 'interface';
-  if (kind === SYMBOL_ENUM) return 'enum';
-  if (kind === SYMBOL_OBJECT) return 'object';
+  if (kind === SymbolKind.interface) return 'interface';
+  if (kind === SymbolKind.enum) return 'enum';
+  if (kind === SymbolKind.object) return 'object';
   return 'class';
-}
-
-function cleanMethodName(name: string): string {
-  const paren = name.indexOf('(');
-  const raw = paren >= 0 ? name.slice(0, paren).trim() : name.trim();
-  const dot = raw.lastIndexOf('.');
-  return dot >= 0 ? raw.slice(dot + 1) : raw;
-}
-
-function cleanMemberSignature(lineText: string, fallback: string): string {
-  const trimmed = lineText.trim().replace(/\s*\{.*$/, '').replace(/\s*=\s*.*$/, '').trim();
-  if (!trimmed) return fallback;
-  const compact = trimmed.replace(/\s+/g, ' ');
-  return compact.length > 52 ? compact.slice(0, 51) + '…' : compact;
-}
-
-function rangeIntersectsLines(range: { start: Position; end: Position }, changedLines: ReadonlySet<number> | null): boolean {
-  if (!changedLines || !changedLines.size) return false;
-  for (const line of changedLines) {
-    if (line >= range.start.line && line <= range.end.line) return true;
-  }
-  return false;
 }
 
 function isKotlinFile(path: string | null): path is string {
   return Boolean(path && (path.endsWith('.kt') || path.endsWith('.kts')));
+}
+
+function isGeneratedPath(path: string): boolean {
+  return /(?:^|\/)build\/generated\//.test(path);
 }
 
 export function isKotlinTestPath(path: string): boolean {
@@ -175,539 +210,707 @@ export function isKotlinTestPath(path: string): boolean {
   return /(?:Test|Tests|Spec)\.kts?$/.test(path);
 }
 
-async function computeChangedLinesForSide(
-  ctx: DiagramContext,
-  file: DiagramFileInput,
-  targetPath: string,
-): Promise<{ status: DiffStatus; changedLines: Set<number> | null }> {
-  if (ctx.side === 'after') {
-    if (!file.before) return { status: 'added', changedLines: null };
-    if (!ctx.otherRevision) return { status: 'modified', changedLines: null };
-    try {
-      const rawDiff = await ctx.repository.diff(ctx.root, ctx.otherRevision, requirePath(file.before), ctx.revision, targetPath);
-      const hunks = parseHunks(rawDiff);
-      const changed = new Set<number>();
-      for (const hunk of hunks) {
-        for (const row of hunk.rows) {
-          if (row.right?.kind === 'addition') changed.add(row.right.number - 1);
-        }
-      }
-      return { status: 'modified', changedLines: changed };
-    } catch {
-      return { status: 'modified', changedLines: null };
-    }
-  }
-
-  // before side
-  if (!file.after) return { status: 'deleted', changedLines: null };
-  if (!ctx.otherRevision) return { status: 'modified', changedLines: null };
-  try {
-    const rawDiff = await ctx.repository.diff(ctx.root, ctx.revision, targetPath, ctx.otherRevision, requirePath(file.after));
-    const hunks = parseHunks(rawDiff);
-    const changed = new Set<number>();
-    for (const hunk of hunks) {
-      for (const row of hunk.rows) {
-        if (row.left?.kind === 'deletion') changed.add(row.left.number - 1);
-      }
-    }
-    return { status: 'modified', changedLines: changed };
-  } catch {
-    return { status: 'modified', changedLines: null };
-  }
-}
-
-function fallbackSymbolsFromSource(lines: ReadonlyArray<string>): LspDocumentSymbol[] {
-  const typeRegex = /\b(?:(?:data|sealed|abstract|enum|inner|open|value)\s+)*(?:class|interface|object)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u;
-  const funRegex = /\bfun\s+(?:<[^>()]+>\s+)?(?:[^()=:{}]+\.)?(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u;
-  const propRegex = /\b(?:val|var)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u;
-
-  const topLevel: LspDocumentSymbol[] = [];
-  let currentType: LspDocumentSymbol | null = null;
-  let depth = 0;
-  let typeDepth = -1;
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    const commentIdx = raw.indexOf('//');
-    const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
-
-    if (!trimmed.startsWith('//') && !trimmed.startsWith('*')) {
-      const tm = typeRegex.exec(code);
-      if (tm && !/\bcompanion\s+object\b/.test(code)) {
-        const char = tm.index + tm[0].length - tm[1].length;
-        const kind = /\binterface\b/.test(code)
-          ? SYMBOL_INTERFACE
-          : /\benum\b/.test(code)
-            ? SYMBOL_ENUM
-            : /\bobject\b/.test(code)
-              ? SYMBOL_OBJECT
-              : SYMBOL_CLASS;
-        const sym: LspDocumentSymbol = {
-          name: tm[1],
-          kind,
-          range: { start: { line: i, character: 0 }, end: { line: i, character: raw.length } },
-          selectionRange: { start: { line: i, character: char }, end: { line: i, character: char + tm[1].length } },
-          children: [],
-        };
-        topLevel.push(sym);
-        currentType = sym;
-        typeDepth = depth;
+function changesFromPatch(patch: string, side: DiagramSide): FileChanges {
+  const lines = new Set<number>();
+  const gaps = new Set<number>();
+  for (const hunk of parseHunks(patch)) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(hunk.header);
+    if (!header) continue;
+    const [start, count] = side === 'before' ? [header[1], header[2]] : [header[3], header[4]];
+    let nextLine = Number(start) - (count === '0' ? 0 : 1);
+    for (const row of hunk.rows) {
+      const own = side === 'before' ? row.left : row.right;
+      if (own) {
+        if (own.kind !== 'context') lines.add(own.number - 1);
+        nextLine = own.number;
       } else {
-        const fm = funRegex.exec(code);
-        if (fm) {
-          const char = fm.index + fm[0].length - fm[1].length;
-          const sym: LspDocumentSymbol = {
-            name: fm[1],
-            kind: currentType ? SYMBOL_METHOD : SYMBOL_FUNCTION,
-            range: { start: { line: i, character: 0 }, end: { line: i, character: raw.length } },
-            selectionRange: { start: { line: i, character: char }, end: { line: i, character: char + fm[1].length } },
-            children: [],
-          };
-          if (currentType) currentType.children.push(sym);
-          else topLevel.push(sym);
-        } else if (currentType && depth === typeDepth + 1) {
-          const pm = propRegex.exec(code);
-          if (pm) {
-            const char = pm.index + pm[0].length - pm[1].length;
-            currentType.children.push({
-              name: pm[1],
-              kind: SYMBOL_PROPERTY,
-              range: { start: { line: i, character: 0 }, end: { line: i, character: raw.length } },
-              selectionRange: { start: { line: i, character: char }, end: { line: i, character: char + pm[1].length } },
-              children: [],
-            });
-          }
-        }
-      }
-    }
-
-    for (const ch of code) {
-      if (ch === '{') depth++;
-      else if (ch === '}') {
-        depth = Math.max(0, depth - 1);
-        if (currentType && depth <= typeDepth) {
-          currentType.range.end = { line: i, character: raw.length };
-          currentType = null;
-          typeDepth = -1;
-        }
+        gaps.add(nextLine);
       }
     }
   }
-  return topLevel;
+  return { kind: 'partial', lines, gaps };
 }
 
-function isCompanionSymbol(sym: LspDocumentSymbol, lines: ReadonlyArray<string>, hasEnclosing: boolean): boolean {
-  if (!hasEnclosing) return false;
-  const declLine = lines[sym.selectionRange.start.line] ?? '';
-  if (/\bcompanion\s+object\b/.test(declLine)) return true;
-  return sym.kind === SYMBOL_OBJECT && sym.name === 'Companion';
+function touches(changes: FileChanges, start: number, end: number): boolean {
+  if (changes.kind === 'none') return false;
+  if (changes.kind !== 'partial') return true;
+  for (const line of changes.lines) if (line >= start && line <= end) return true;
+  for (const gap of changes.gaps) if (gap > start && gap <= end) return true;
+  return false;
 }
 
-function findEnclosingTypeChain(lines: ReadonlyArray<string>, lineIdx: number): string[] {
-  const classDecl = /\b(?:(?:data|sealed|abstract|enum|inner|open|value|fun)\s+)*(?:class|interface|object)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u;
-  const ancestors: string[] = [];
-  let braceBalance = 0;
-  for (let row = Math.min(lineIdx, lines.length) - 1; row >= 0; row--) {
-    const raw = lines[row];
-    const commentIdx = raw.indexOf('//');
-    const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
-    for (let i = code.length - 1; i >= 0; i--) {
-      if (code[i] === '}') braceBalance++;
-      else if (code[i] === '{') braceBalance--;
+function statusOf(changes: FileChanges, start: number, end: number): DiffStatus {
+  if (changes.kind === 'whole') return changes.status;
+  return touches(changes, start, end) ? 'modified' : 'context';
+}
+
+const isChanged = (declaration: Declaration) => declaration.status !== 'context';
+const isInterface = (declaration: Declaration) => declaration.stereotype.endsWith('interface');
+const isTest = (declaration: Declaration) => isKotlinTestPath(declaration.file.path);
+const isCompanion = (symbol: LspDocumentSymbol, code: string, start: number) =>
+  symbol.kind === SymbolKind.object && (symbol.name === 'Companion' || /\bcompanion\s+object\s*$/.test(code.slice(Math.max(0, start - 40), start)));
+
+function hasOwnCard(declaration: Declaration): boolean {
+  if (!declaration.parent) return true;
+  const hasBehavior = declaration.children.length > 0 || declaration.members.some(member => FUNCTION_KINDS.has(member.kind));
+  return isChanged(declaration) && hasBehavior;
+}
+
+function cardFor(declaration: Declaration): Declaration {
+  let current = declaration;
+  while (current.parent && !hasOwnCard(current)) current = current.parent;
+  return current;
+}
+
+function isCollaborator(declaration: Declaration): boolean {
+  const { code } = declaration.file.source;
+  const modifiers = declaration.symbol
+    ? code.slice(declaration.span.start, declaration.file.source.offsetAt(declaration.position))
+    : '';
+  return !/\b(?:data|value|enum)\s+class\s+$/.test(modifiers)
+    && declaration.members.some(member => FUNCTION_KINDS.has(member.kind));
+}
+
+function foldedChildren(declaration: Declaration): Declaration[] {
+  return declaration.children.filter(child => !hasOwnCard(child));
+}
+
+function declareTypes(file: KotlinFile, symbols: ReadonlyArray<LspDocumentSymbol>): void {
+  const { source, changes } = file;
+  const declare = (symbol: LspDocumentSymbol, parent: Declaration | null) => {
+    const start = source.offsetAt(symbol.selectionRange.start);
+    const members: LspDocumentSymbol[] = [];
+    const nested: LspDocumentSymbol[] = [];
+    for (const child of symbol.children) {
+      if (!TYPE_KINDS.has(child.kind)) members.push(child);
+      else if (isCompanion(child, source.code, source.offsetAt(child.selectionRange.start))) {
+        for (const inner of child.children) (TYPE_KINDS.has(inner.kind) ? nested : members).push(inner);
+      } else nested.push(child);
     }
-    if (braceBalance < 0) {
-      if (!/\bcompanion\s+object\b/.test(code)) {
-        const m = classDecl.exec(code);
-        if (m) ancestors.unshift(m[1]);
+    const span = { start: source.offsetAt(symbol.range.start), end: source.offsetAt(symbol.range.end) };
+    const declaration: Declaration = {
+      file,
+      symbol,
+      members,
+      parent,
+      children: [],
+      span,
+      id: `${file.path}:${symbol.selectionRange.start.line}:${symbol.selectionRange.start.character}`,
+      name: parent ? `${parent.name}.${symbol.name}` : symbol.name,
+      qualifiedName: [parent ? parent.qualifiedName : file.packageName, symbol.name].filter(Boolean).join('.'),
+      position: symbol.selectionRange.start,
+      stereotype: detectStereotype(source.code.slice(span.start, start), symbol.kind),
+      status: statusOf(changes, symbol.range.start.line, symbol.range.end.line),
+    };
+    file.types.push(declaration);
+    parent?.children.push(declaration);
+    for (const child of nested) declare(child, declaration);
+  };
+  for (const symbol of symbols) if (TYPE_KINDS.has(symbol.kind)) declare(symbol, null);
+
+  const topLevelMembers = symbols.filter(symbol => FUNCTION_KINDS.has(symbol.kind) || PROPERTY_KINDS.has(symbol.kind));
+  if (!topLevelMembers.length) return;
+  const touched = topLevelMembers.filter(member => touches(changes, member.range.start.line, member.range.end.line));
+  const first = touched[0] ?? topLevelMembers[0];
+  file.topLevel = {
+    file,
+    symbol: null,
+    members: topLevelMembers,
+    parent: null,
+    children: [],
+    span: { start: 0, end: source.code.length },
+    id: `${file.path}:file`,
+    name: file.path.slice(file.path.lastIndexOf('/') + 1),
+    qualifiedName: `${file.packageName}/${file.path}`,
+    position: first.selectionRange.start,
+    stereotype: 'file',
+    status: changes.kind === 'whole' ? changes.status : touched.length ? 'modified' : 'context',
+  };
+}
+
+function declarationAt(file: KotlinFile, position: Position): Declaration | null {
+  const offset = file.source.offsetAt(position);
+  const enclosing = file.types.filter(type => type.span.start <= offset && offset <= type.span.end);
+  if (enclosing.length) return enclosing.reduce((inner, type) => (type.span.start >= inner.span.start ? type : inner));
+  const isTopLevelMember = file.topLevel?.members.some(member =>
+    file.source.offsetAt(member.range.start) <= offset && offset <= file.source.offsetAt(member.range.end));
+  return isTopLevelMember ? file.topLevel : null;
+}
+
+function nameSpan(source: KotlinSource, symbol: LspDocumentSymbol): Span {
+  const start = source.offsetAt(symbol.selectionRange.start);
+  const name = /^(?:`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)/u.exec(source.code.slice(start, start + 200));
+  return { start, end: start + (name?.[0].length ?? 0) };
+}
+
+function relationRegions(declaration: Declaration): Region[] {
+  const { source } = declaration.file;
+  const { code } = source;
+  const regions: Region[] = [];
+  let constructorParameters: Span | null = null;
+
+  if (declaration.symbol) {
+    const name = nameSpan(source, declaration.symbol);
+    const header = readTypeHeader(code, name.end, declaration.span.end);
+    constructorParameters = header.constructorParameters;
+    regions.push({ span: { start: declaration.span.start, end: name.start }, role: 'uses', via: '' });
+    for (const parameter of constructorParameters ? splitTopLevel(code, constructorParameters) : []) {
+      const text = code.slice(parameter.start, parameter.end);
+      const defaultValue = /=(?!=)/.exec(text);
+      const typeEnd = defaultValue ? parameter.start + defaultValue.index : parameter.end;
+      const parameterName = /(`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)\s*:/u.exec(text)?.[1] ?? '';
+      const role = /\b(?:val|var)\s/.test(text.slice(0, typeEnd - parameter.start)) ? 'holds' : 'signature';
+      regions.push({ span: { start: parameter.start, end: typeEnd }, role, via: parameterName });
+      if (defaultValue) regions.push({ span: { start: typeEnd, end: parameter.end }, role: 'uses', via: parameterName });
+    }
+    if (header.supertypes) {
+      let cursor = header.supertypes.start;
+      for (const supertype of supertypeNameSpans(code, header.supertypes)) {
+        regions.push({ span: { start: cursor, end: supertype.start }, role: 'uses', via: '' });
+        regions.push({ span: supertype, role: 'inherits', via: '' });
+        cursor = supertype.end;
       }
-      braceBalance = 0;
+      regions.push({ span: { start: cursor, end: header.supertypes.end }, role: 'uses', via: '' });
     }
   }
-  return ancestors;
-}
 
-type CollectedTypeSymbol = {
-  symbol: LspDocumentSymbol;
-  enclosingName: string | null;
-  enclosingId: string | null;
-  companionChildren: LspDocumentSymbol[];
-};
+  for (const member of declaration.members) {
+    const span = { start: source.offsetAt(member.range.start), end: source.offsetAt(member.range.end) };
+    const name = nameSpan(source, member);
+    if (constructorParameters && name.start >= constructorParameters.start && name.start < constructorParameters.end) continue;
+    if (FUNCTION_KINDS.has(member.kind)) {
+      const body = functionBodyStart(code, name.end, span.end);
+      regions.push({ span: { start: span.start, end: body }, role: 'signature', via: member.name });
+      regions.push({ span: { start: body, end: span.end }, role: 'uses', via: member.name });
+    } else if (PROPERTY_KINDS.has(member.kind)) {
+      const body = propertyBodyStart(code, name.end, span.end);
+      const assignment = /=(?!=)/.exec(code.slice(name.end, body));
+      const typeEnd = assignment ? name.end + assignment.index : body;
+      const isExtension = code.slice(span.start, name.start).trimEnd().endsWith('.');
+      regions.push({ span: { start: span.start, end: typeEnd }, role: isExtension ? 'signature' : 'holds', via: member.name });
+      regions.push({ span: { start: typeEnd, end: span.end }, role: 'uses', via: member.name });
+    } else if (member.kind === SymbolKind.constructor && constructorParameters && span.start <= constructorParameters.start && span.end >= constructorParameters.end) {
+      continue;
+    } else {
+      regions.push({ span, role: 'uses', via: '' });
+    }
+  }
 
-function collectTypeSymbols(
-  symbols: ReadonlyArray<LspDocumentSymbol>,
-  lines: ReadonlyArray<string>,
-  path: string,
-  enclosingName: string | null = null,
-  enclosingId: string | null = null,
-  out: CollectedTypeSymbol[] = [],
-): CollectedTypeSymbol[] {
-  for (const sym of symbols) {
-    if (TYPE_KINDS.has(sym.kind)) {
-      if (isCompanionSymbol(sym, lines, enclosingName !== null)) {
-        // Companion objects are folded into their enclosing type rather than shown as standalone cards.
-        continue;
-      }
-      const companionChildren: LspDocumentSymbol[] = [];
-      for (const child of sym.children) {
-        if (TYPE_KINDS.has(child.kind) && isCompanionSymbol(child, lines, true)) {
-          companionChildren.push(...child.children);
-        }
-      }
-      const symId = `${path}:${sym.selectionRange.start.line}`;
-      const qualifiedName = enclosingName ? `${enclosingName}.${sym.name}` : sym.name;
-      out.push({
-        symbol: sym,
-        enclosingName,
-        enclosingId,
-        companionChildren,
+  for (const child of foldedChildren(declaration)) {
+    const childName = child.symbol?.name ?? '';
+    for (const region of relationRegions(child)) {
+      regions.push({
+        span: region.span,
+        role: region.role === 'inherits' ? 'uses' : region.role,
+        via: region.via ? `${childName}.${region.via}` : childName,
       });
-      if (sym.children.length) {
-        collectTypeSymbols(sym.children, lines, path, qualifiedName, symId, out);
-      }
-    } else if (sym.children.length) {
-      collectTypeSymbols(sym.children, lines, path, enclosingName, enclosingId, out);
     }
   }
-  return out;
+  return regions.filter(region => region.span.end > region.span.start);
 }
 
-export function extractDependencyTypeRefs(
-  lines: ReadonlyArray<string>,
-  startLine: number,
-  endLine: number,
-  selfName: string,
-  limit = 6,
-): Array<{ name: string; label?: string; line: number; character: number }> {
-  const results: Array<{ name: string; label?: string; line: number; character: number }> = [];
-  const seen = new Set<string>();
-  const upperLine = Math.min(lines.length - 1, Math.max(startLine, Math.min(endLine, startLine + 40)));
-  const propTypeRegex = /(?:(?:val|var)\s+)?([a-z_][A-Za-z0-9_]*)\s*:\s*([^=,{)\n]+)/g;
-  const typeIdentRegex = /\b([A-Z][A-Za-z0-9_]*)\b/g;
+function describeMembers(declaration: Declaration): ClassDiagramMember[] {
+  const { source, changes } = declaration.file;
+  const { code } = source;
+  const describe = (
+    symbol: LspDocumentSymbol,
+    kind: ClassDiagramMember['kind'],
+    signature: string,
+  ): ClassDiagramMember => {
+    const modifiers = code.slice(source.offsetAt(symbol.range.start), source.offsetAt(symbol.selectionRange.start));
+    const visibility = [...modifiers.matchAll(/\b(private|protected|internal|public)\b/g)].at(-1)?.[1] as MemberVisibility | undefined;
+    return {
+      kind,
+      name: symbol.name,
+      signature: signature.replace(/\s+/g, ' ').trim(),
+      visibility: visibility ?? 'public',
+      line: symbol.selectionRange.start.line,
+      character: symbol.selectionRange.start.character,
+      changed: touches(changes, symbol.range.start.line, symbol.range.end.line),
+    };
+  };
+  const declaredText = (symbol: LspDocumentSymbol, bodyStart: typeof functionBodyStart) => {
+    const name = nameSpan(source, symbol);
+    return code.slice(name.end, bodyStart(code, name.end, source.offsetAt(symbol.range.end))).split(/=(?!=)/)[0];
+  };
 
-  for (let lineIdx = startLine; lineIdx <= upperLine; lineIdx++) {
-    const raw = lines[lineIdx];
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
-    // Skip method bodies when scanning class header + top properties.
-    if (lineIdx > startLine && /\bfun\s+/.test(trimmed)) break;
-    const commentIdx = raw.indexOf('//');
-    const code = commentIdx >= 0 ? raw.slice(0, commentIdx) : raw;
-
-    propTypeRegex.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = propTypeRegex.exec(code)) !== null) {
-      const label = m[1];
-      const typeChunk = m[2];
-      const typeOffset = m.index + m[0].length - typeChunk.length;
-      typeIdentRegex.lastIndex = 0;
-      let tm: RegExpExecArray | null;
-      while ((tm = typeIdentRegex.exec(typeChunk)) !== null) {
-        const typeName = tm[1];
-        if (typeName === selfName || IGNORED_DEPENDENCY_TYPES.has(typeName) || seen.has(typeName)) continue;
-        seen.add(typeName);
-        results.push({
-          name: typeName,
-          label,
-          line: lineIdx,
-          character: typeOffset + tm.index,
-        });
-        if (results.length >= limit) return results;
-      }
+  const members: ClassDiagramMember[] = [];
+  for (const child of foldedChildren(declaration)) {
+    const parameters = child.members
+      .filter(member => PROPERTY_KINDS.has(member.kind))
+      .map(member => member.name);
+    members.push(describe(child.symbol!, 'entry', child.symbol!.name + (parameters.length ? `(${parameters.join(', ')})` : '')));
+  }
+  const signatureOf = (symbol: LspDocumentSymbol, bodyStart: typeof functionBodyStart) => {
+    const [, receiver = '', type] = /^([^(:]+\.)?(.*)$/s.exec(symbol.detail ?? declaredText(symbol, bodyStart))!;
+    return receiver + symbol.name + type;
+  };
+  for (const member of declaration.members) {
+    if (member.kind === SymbolKind.enumEntry) {
+      members.push(describe(member, 'entry', member.name));
+    } else if (PROPERTY_KINDS.has(member.kind)) {
+      members.push(describe(member, 'property', signatureOf(member, propertyBodyStart)));
+    } else if (FUNCTION_KINDS.has(member.kind)) {
+      members.push(describe(member, 'method', signatureOf(member, functionBodyStart)));
     }
   }
-  return results;
+  return members;
+}
+
+class Islands {
+  private readonly parent = new Map<Declaration, Declaration>();
+
+  constructor(cards: Iterable<Declaration>) {
+    for (const card of cards) this.parent.set(card, card);
+  }
+
+  of(card: Declaration): Declaration {
+    let root = card;
+    while (this.parent.get(root) !== root) root = this.parent.get(root)!;
+    return root;
+  }
+
+  join(cards: Iterable<Declaration>): void {
+    const [first, ...rest] = cards;
+    if (!first) return;
+    for (const card of rest) this.parent.set(this.of(card), this.of(first));
+  }
+
+  count(cards: Iterable<Declaration>): number {
+    return new Set([...cards].map(card => this.of(card))).size;
+  }
 }
 
 export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagram> {
-  const MAX_FILES = 16;
-  const MAX_NODES = 30;
-  const warnings: string[] = [];
-  let truncated = false;
+  const { definitions } = ctx;
+  let unansweredLookups = 0;
+  const files = new Map<string, Promise<KotlinFile | null>>();
+  const relations: Relation[] = [];
 
-  const ktFiles = ctx.files
-    .map(file => ({ file, path: ctx.side === 'after' ? file.after : file.before }))
-    .filter((entry): entry is { file: DiagramFileInput; path: string } => isKotlinFile(entry.path));
-
-  if (ktFiles.length > MAX_FILES) {
-    truncated = true;
-    warnings.push(`変更 Kotlin ファイルが多いため、先頭 ${MAX_FILES} ファイルからクラス図を生成しました。`);
-  }
-  const selectedFiles = ktFiles.slice(0, MAX_FILES);
-
-  const nodesById = new Map<string, ClassDiagramNode>();
-  const nodeIdByPathAndLine = new Map<string, string>();
-  const nodeIdByName = new Map<string, string>();
-  const edgesById = new Map<string, ClassDiagramEdge>();
-
-  const makeTypeId = (path: string, line: number) => `${path}:${line}`;
-
-  const registerNode = (node: ClassDiagramNode, shortName?: string) => {
-    nodesById.set(node.id, node);
-    nodeIdByPathAndLine.set(`${node.path}:${node.line}`, node.id);
-    if (!nodeIdByName.has(node.name)) nodeIdByName.set(node.name, node.id);
-    if (shortName && !nodeIdByName.has(shortName)) nodeIdByName.set(shortName, node.id);
-  };
-
-  const addEdge = (from: string, to: string, kind: ClassDiagramEdge['kind'], label?: string) => {
-    if (from === to) return;
-    if (!nodesById.has(from) || !nodesById.has(to)) return;
-    // Prefer extends/implements over redundant nested/depends edges between the same pair.
-    if (kind === 'depends' || kind === 'nested') {
-      if (
-        edgesById.has(`${from}->${to}:extends`) ||
-        edgesById.has(`${from}->${to}:implements`) ||
-        edgesById.has(`${to}->${from}:extends`) ||
-        edgesById.has(`${to}->${from}:implements`)
-      ) {
-        return;
-      }
-    }
-    const id = `${from}->${to}:${kind}`;
-    if (!edgesById.has(id)) {
-      edgesById.set(id, { id, from, to, kind, label });
+  const ask = async <T>(lookup: () => Promise<T>, unanswered: T): Promise<T> => {
+    ctx.signal?.throwIfAborted();
+    try {
+      return await lookup();
+    } catch {
+      ctx.signal?.throwIfAborted();
+      unansweredLookups++;
+      return unanswered;
     }
   };
 
-  type DiffTypeMeta = {
-    node: ClassDiagramNode;
-    symbol: LspDocumentSymbol;
-    text: string;
-    lines: string[];
-    enclosingId: string | null;
-  };
-  const diffTypes: DiffTypeMeta[] = [];
-
-  for (const { file, path } of selectedFiles) {
-    if (ctx.signal?.aborted) break;
-    const validPath = requirePath(path);
-    const { text, lines } = await ctx.readFile(ctx.root, ctx.revision, validPath);
-    if (text === null || !lines) continue;
-
-    const { status: fileStatus, changedLines } = await computeChangedLinesForSide(ctx, file, validPath);
-    const packageName = parsePackageName(lines);
-    const source: Revision = { revision: ctx.revision, path: validPath };
-
-    let symbols: LspDocumentSymbol[] = [];
-    if (ctx.definitions.documentSymbols) {
-      symbols = await ctx.definitions.documentSymbols(ctx.root, source, text, ctx.signal).catch(() => []);
-    }
-    if (!symbols.length) {
-      symbols = fallbackSymbolsFromSource(lines);
-    }
-
-    const typeSymbols = collectTypeSymbols(symbols, lines, validPath);
-    for (const collected of typeSymbols) {
-      const { symbol: sym, enclosingName, enclosingId, companionChildren } = collected;
-      if (nodesById.size >= MAX_NODES) {
-        truncated = true;
-        break;
-      }
-      const lineIdx = sym.selectionRange.start.line;
-      const charIdx = sym.selectionRange.start.character;
-      const declLine = lines[lineIdx] ?? '';
-      const stereotype = detectStereotype(declLine, sym.kind);
-
-      let nodeStatus: DiffStatus;
-      if (fileStatus === 'added' || fileStatus === 'deleted') {
-        nodeStatus = fileStatus;
-      } else if (!changedLines || rangeIntersectsLines(sym.range, changedLines)) {
-        nodeStatus = 'modified';
-      } else {
-        nodeStatus = 'context';
-      }
-
-      // Skip unchanged nested types (e.g. untouched `AppGraph.Factory`) so they don't float
-      // as unrelated cards; hierarchy/dependency resolution still pulls them in when relevant.
-      if (enclosingName !== null && nodeStatus === 'context') {
-        continue;
-      }
-
-      const properties: ClassDiagramMember[] = [];
-      const methods: ClassDiagramMember[] = [];
-      const pushMember = (child: LspDocumentSymbol, fromCompanion: boolean) => {
-        const cLine = child.selectionRange.start.line;
-        const cChar = child.selectionRange.start.character;
-        const memberLine = lines[cLine] ?? '';
-        const memberChanged = fileStatus === 'added' || fileStatus === 'deleted' || rangeIntersectsLines(child.range, changedLines);
-        // Only surface companion object members when they were actually changed in the diff.
-        if (fromCompanion && !memberChanged) return;
-        if (PROPERTY_KINDS.has(child.kind)) {
-          properties.push({
-            kind: 'property',
-            name: child.name,
-            signature: cleanMemberSignature(memberLine || child.name, child.name),
-            line: cLine,
-            character: cChar,
-            changed: memberChanged,
-          });
-        } else if (FUNCTION_KINDS.has(child.kind)) {
-          // Skip primary constructors reported on the class/data class header line.
-          if (
-            child.kind === SYMBOL_CONSTRUCTOR &&
-            (cLine === lineIdx || (/\b(?:class|interface|object)\b/.test(memberLine) && !/\bconstructor\b/.test(memberLine)))
-          ) {
-            return;
-          }
-          methods.push({
-            kind: 'method',
-            name: cleanMethodName(child.name),
-            signature: cleanMemberSignature(memberLine || child.name, child.name),
-            line: cLine,
-            character: cChar,
-            changed: memberChanged,
-          });
-        }
-      };
-
-      for (const child of sym.children) pushMember(child, false);
-      for (const child of companionChildren) pushMember(child, true);
-
-      // Prioritize changed members, then keep concise limits for readability.
-      const sortMembers = (list: ClassDiagramMember[], cap: number) =>
-        [...list].sort((a, b) => Number(Boolean(b.changed)) - Number(Boolean(a.changed)) || a.line - b.line).slice(0, cap);
-
-      const displayName = enclosingName ? `${enclosingName}.${sym.name}` : sym.name;
-      const node: ClassDiagramNode = {
-        id: makeTypeId(validPath, lineIdx),
-        name: displayName,
-        stereotype,
-        packageName,
-        path: validPath,
-        line: lineIdx,
-        character: charIdx,
-        status: nodeStatus,
-        ...(isKotlinTestPath(validPath) ? { isTest: true } : {}),
-        properties: sortMembers(properties, 7),
-        methods: sortMembers(methods, 9),
-      };
-      registerNode(node, enclosingName ? undefined : sym.name);
-      diffTypes.push({ node, symbol: sym, text, lines, enclosingId });
-    }
-  }
-
-  const ensureContextTypeNode = async (item: LspTypeNode): Promise<string | null> => {
-    const existing = nodeIdByPathAndLine.get(`${item.path}:${item.line}`);
-    if (existing) return existing;
-    if (nodesById.size >= MAX_NODES) {
-      truncated = true;
-      return null;
-    }
-    const { lines } = await ctx.readFile(ctx.root, item.revision, item.path).catch(() => ({ text: null, lines: null }));
-    const declLine = lines?.[item.line] ?? '';
-    if (/\bcompanion\s+object\b/.test(declLine)) return null;
-    const stereotype = detectStereotype(declLine, item.kind);
-    const packageName = lines ? parsePackageName(lines) : (item.detail ?? '');
-    const enclosingChain = lines ? findEnclosingTypeChain(lines, item.line) : [];
-    const displayName = enclosingChain.length && !item.name.includes('.')
-      ? `${enclosingChain.join('.')}.${item.name}`
-      : item.name;
-    const id = makeTypeId(item.path, item.line);
-    registerNode({
-      id,
-      name: displayName,
-      stereotype,
-      packageName,
-      path: item.path,
-      line: item.line,
-      character: item.character,
-      status: 'context',
-      ...(isKotlinTestPath(item.path) ? { isTest: true } : {}),
-      properties: [],
-      methods: [],
-    }, enclosingChain.length ? undefined : item.name);
-    return id;
+  const readChanges = async (input: DiagramFileInput): Promise<FileChanges> => {
+    const { before, after } = input;
+    if (!before) return { kind: 'whole', status: 'added' };
+    if (!after) return { kind: 'whole', status: 'deleted' };
+    const { otherRevision } = ctx;
+    if (!otherRevision) return { kind: 'unknown' };
+    const [parent, commit] = ctx.side === 'after' ? [otherRevision, ctx.revision] : [ctx.revision, otherRevision];
+    return ask<FileChanges>(async () => changesFromPatch(
+      await ctx.repository.diff(ctx.root, parent, requirePath(before), commit, requirePath(after)),
+      ctx.side,
+    ), { kind: 'unknown' });
   };
 
-  // Resolve inheritance / implementation edges via typeHierarchy.
-  if (ctx.definitions.typeHierarchyGraph) {
-    for (const meta of diffTypes) {
-      if (ctx.signal?.aborted) break;
-      const source: Revision = { revision: ctx.revision, path: meta.node.path };
-      const graph = await ctx.definitions.typeHierarchyGraph(
-        ctx.root,
+  const openFile = (path: string, input?: DiagramFileInput): Promise<KotlinFile | null> => {
+    const opened = files.get(path);
+    if (opened) return opened;
+    const opening = (async () => {
+      const { text } = await ask(() => ctx.readFile(ctx.root, ctx.revision, requirePath(path)), { text: null, lines: null });
+      if (text === null) return null;
+      const source = new KotlinSource(text);
+      const [changes, reported] = await Promise.all([
+        input ? readChanges(input) : { kind: 'none' as const },
+        input && definitions.documentSymbols
+          ? ask(() => definitions.documentSymbols!(ctx.root, { revision: ctx.revision, path }, text, ctx.signal), [])
+          : [],
+      ]);
+      const file: KotlinFile = {
+        path,
         source,
-        { line: meta.node.line, character: meta.node.character },
-        meta.text,
-        ctx.signal,
-      ).catch(() => ({ item: null, supertypes: [], subtypes: [] }));
+        packageName: source.packageName,
+        imports: source.imports,
+        wildcardImports: source.wildcardImports,
+        changes,
+        types: [],
+        topLevel: null,
+      };
+      declareTypes(file, reported.length ? reported : outlineSymbols(source));
+      return file;
+    })();
+    files.set(path, opening);
+    return opening;
+  };
 
-      for (const sup of graph.supertypes.slice(0, 6)) {
-        const supId = await ensureContextTypeNode(sup);
-        if (!supId) continue;
-        const supNode = nodesById.get(supId);
-        const edgeKind = supNode && (supNode.stereotype === 'interface' || supNode.stereotype === 'sealed interface' || supNode.stereotype === 'fun interface')
-          ? 'implements'
-          : 'extends';
-        addEdge(meta.node.id, supId, edgeKind);
-      }
-      for (const sub of graph.subtypes.slice(0, 6)) {
-        const subId = await ensureContextTypeNode(sub);
-        if (!subId) continue;
-        const edgeKind = meta.node.stereotype === 'interface' || meta.node.stereotype === 'sealed interface' || meta.node.stereotype === 'fun interface'
-          ? 'implements'
-          : 'extends';
-        addEdge(subId, meta.node.id, edgeKind);
-      }
+  const changedInputs = ctx.files.flatMap(input => {
+    const path = ctx.side === 'after' ? input.after : input.before;
+    return isKotlinFile(path) ? [{ input, path }] : [];
+  });
+  const changedFiles = (await inParallel(changedInputs, ({ input, path }) => openFile(path, input)))
+    .filter(file => file !== null);
+  const declaredCards = changedFiles
+    .flatMap(file => (file.topLevel ? [...file.types, file.topLevel] : file.types))
+    .filter(hasOwnCard);
+  const changedCards = declaredCards.filter(isChanged);
+  const subjects = changedCards.length ? changedCards : declaredCards;
+  const isSubject = new Set(subjects);
+
+  const declaredByQualifiedName = new Map<string, Declaration[]>();
+  for (const file of changedFiles) {
+    for (const type of file.types) {
+      declaredByQualifiedName.set(type.qualifiedName, [...declaredByQualifiedName.get(type.qualifiedName) ?? [], type]);
     }
   }
-
-  // Link nested diff types to their enclosing type when they aren't already linked by inheritance.
-  for (const meta of diffTypes) {
-    if (meta.enclosingId && nodesById.has(meta.enclosingId)) {
-      addEdge(meta.enclosingId, meta.node.id, 'nested');
+  const topLevelByQualifiedName = new Map<string, Declaration>();
+  for (const { topLevel } of changedFiles) {
+    for (const member of topLevel?.members ?? []) {
+      topLevelByQualifiedName.set([topLevel!.file.packageName, member.name].filter(Boolean).join('.'), topLevel!);
     }
   }
+  const visibleTopLevelNames = (file: KotlinFile): Set<string> => {
+    const names = new Set<string>();
+    for (const [qualifiedName, { file: { packageName } }] of topLevelByQualifiedName) {
+      const name = qualifiedName.slice(packageName ? packageName.length + 1 : 0);
+      if (file.packageName === packageName || file.wildcardImports.has(packageName)) names.add(name);
+      for (const [alias, imported] of file.imports) if (imported === qualifiedName) names.add(alias);
+    }
+    return names;
+  };
 
-  // Resolve property/constructor type dependencies within the repository.
-  for (const meta of diffTypes) {
-    if (ctx.signal?.aborted) break;
-    const refs = extractDependencyTypeRefs(
-      meta.lines,
-      meta.symbol.range.start.line,
-      meta.symbol.range.end.line,
-      meta.node.name,
-      5,
-    );
-    const source: Revision = { revision: ctx.revision, path: meta.node.path };
-    for (const ref of refs) {
-      if (ctx.signal?.aborted) break;
-      const knownId = nodeIdByName.get(ref.name);
-      if (knownId) {
-        addEdge(meta.node.id, knownId, 'depends', ref.label);
-        continue;
+  const uniquelyDeclared = (qualifiedName: string | undefined): Declaration | null => {
+    const candidates = qualifiedName ? declaredByQualifiedName.get(qualifiedName) : undefined;
+    return candidates?.length === 1 ? candidates[0] : null;
+  };
+
+  const locate = async (targets: ReadonlyArray<Target>): Promise<Declaration | null> => {
+    const target = targets.find(candidate => candidate.revision === ctx.revision && isKotlinFile(candidate.path) && !isGeneratedPath(candidate.path));
+    const file = target && await openFile(target.path);
+    return file ? declarationAt(file, target) : null;
+  };
+
+  const definitionsByScope = new Map<string, Promise<Declaration | null>>();
+  const findDeclaration = (file: KotlinFile, part: { offset: number }, scope: string): Promise<Declaration | null> => {
+    const known = definitionsByScope.get(scope);
+    if (known) return known;
+    const finding = ask(() => definitions.find(
+      ctx.root,
+      { revision: ctx.revision, path: file.path },
+      file.source.positionAt(part.offset),
+      file.source.text,
+      ctx.signal,
+    ), []).then(locate);
+    definitionsByScope.set(scope, finding);
+    return finding;
+  };
+
+  const descend = (declaration: Declaration, names: ReadonlyArray<{ name: string }>): Declaration => {
+    let current = declaration;
+    for (const { name } of names) {
+      const child = current.children.find(candidate => candidate.symbol?.name === name);
+      if (!child) break;
+      current = child;
+    }
+    return current;
+  };
+
+  const resolveMention = async (card: Declaration, mention: Mention): Promise<Declaration | null> => {
+    const { file } = card;
+    const { code } = file.source;
+    const [head, ...qualified] = mention.chain;
+    const isMemberAccess = /\.\s*$/.test(code.slice(Math.max(0, head.offset - 20), head.offset));
+    const isType = /^\p{Lu}/u.test(head.name);
+    if (isMemberAccess || !isType) {
+      return findDeclaration(file, head, `${file.path}@${head.offset}`);
+    }
+    const imported = file.imports.get(head.name);
+    const isCall = !qualified.length && /^\s*[({]/.test(code.slice(head.offset + head.name.length));
+    if (isCall && visibleTopLevelNames(file).has(head.name)) return findDeclaration(file, head, `${file.path}@${head.offset}`);
+    if (!imported && !qualified.length && KOTLIN_BUILT_INS.has(head.name)) return null;
+    const isNestedName = file.types.some(type => type.parent && type.symbol?.name === head.name);
+    const scope = `${imported ?? `${file.path}:${isNestedName ? card.id : ''}:${head.name}`}${isCall ? '()' : ''}`;
+    const declaration = uniquelyDeclared(imported)
+      ?? await findDeclaration(file, head, scope)
+      ?? (imported || isNestedName ? null : uniquelyDeclared([file.packageName, head.name].filter(Boolean).join('.')));
+    return declaration && descend(declaration, qualified);
+  };
+
+  const readRelations = async (card: Declaration, onlyNames?: ReadonlySet<string>): Promise<void> => {
+    const { file } = card;
+    const { source } = file;
+    const topLevelNames = visibleTopLevelNames(file);
+    const found = relationRegions(card).flatMap(region =>
+      findMentions(source.code, region.span, topLevelNames)
+        .filter(mention => !onlyNames || mention.chain.some(part => onlyNames.has(part.name)))
+        .map(mention => ({ region, mention })));
+    await inParallel(found, async ({ region, mention }) => {
+      const target = await resolveMention(card, mention);
+      if (target) {
+        relations.push({
+          from: card,
+          to: cardFor(target),
+          role: region.role,
+          via: region.via,
+          position: source.positionAt(mention.chain[0].offset),
+        });
       }
-      const defs = await ctx.definitions.find(
+    });
+  };
+
+  const readInferredProperties = async (card: Declaration): Promise<void> => {
+    if (!definitions.typeDefinition) return;
+    const { file } = card;
+    const { source } = file;
+    const untyped = card.members.filter(member => {
+      if (!PROPERTY_KINDS.has(member.kind)) return false;
+      const name = nameSpan(source, member);
+      return /^\s*(?:=|by\b)/.test(source.code.slice(name.end, name.end + 40));
+    });
+    await inParallel(untyped, async member => {
+      const target = await locate(await ask(() => definitions.typeDefinition!(
         ctx.root,
-        source,
-        { line: ref.line, character: ref.character },
-        meta.text,
+        { revision: ctx.revision, path: file.path },
+        member.selectionRange.start,
+        source.text,
         ctx.signal,
-      ).catch(() => []);
-      const target = defs.find(d => d.revision === ctx.revision && isKotlinFile(d.path));
-      if (!target) continue;
-      const targetId = await ensureContextTypeNode({
-        name: ref.name,
-        kind: SYMBOL_CLASS,
-        revision: target.revision,
-        path: target.path,
-        line: target.line,
-        character: target.character,
-      });
-      if (targetId) {
-        addEdge(meta.node.id, targetId, 'depends', ref.label);
+      ), []));
+      if (target) {
+        relations.push({ from: card, to: cardFor(target), role: 'holds', via: member.name, position: member.selectionRange.start });
+      }
+    });
+  };
+
+  await inParallel(subjects, async card => {
+    await readRelations(card);
+    await readInferredProperties(card);
+  });
+
+  const ownersByMember = new Map<string, Set<Declaration>>();
+  for (const type of subjects.flatMap(card => (card.symbol ? [card, ...foldedChildren(card)] : []))) {
+    for (const { name } of type.members) {
+      ownersByMember.set(name, (ownersByMember.get(name) ?? new Set()).add(cardFor(type)));
+    }
+  }
+  const memberNames = new Set(ownersByMember.keys());
+  const readUnnamedUses = async (card: Declaration): Promise<void> => {
+    const { file } = card;
+    const { source } = file;
+    const known = new Set(relations.filter(({ from }) => from === card).map(({ to }) => to));
+    const isKnown = ({ name }: MemberAccess) => [...ownersByMember.get(name)!].every(owner => owner === card || known.has(owner));
+    const accesses = new Map<string, { access: MemberAccess; region: Region }>();
+    for (const region of relationRegions(card)) {
+      for (const access of findMemberAccesses(source.code, region.span, memberNames)) {
+        const key = `${region.via}:${access.receiver ?? access.offset}.${access.name}`;
+        if (!isKnown(access) && !accesses.has(key)) accesses.set(key, { access, region });
       }
     }
+    await inParallel([...accesses.values()], async ({ access, region }) => {
+      if (isKnown(access)) return;
+      const target = await findDeclaration(file, access, `${file.path}@${access.offset}`);
+      const owner = target && cardFor(target);
+      if (owner && isSubject.has(owner)) {
+        known.add(owner);
+        relations.push({ from: card, to: owner, role: 'uses', via: region.via, position: source.positionAt(access.offset) });
+      }
+    });
+  };
+  await inParallel(subjects, readUnnamedUses);
+
+  const subjectNames = new Set(subjects.flatMap(card => [
+    ...(card.symbol ? [card.symbol.name] : card.members.map(member => member.name)),
+    ...foldedChildren(card).map(child => child.symbol!.name),
+  ]));
+  const readNeighbors = new Set<Declaration>();
+  const readNeighborRelations = async (neighbors: Iterable<Declaration>) => {
+    const unread = [...new Set(neighbors)].filter(card => !isSubject.has(card) && !readNeighbors.has(card));
+    for (const card of unread) readNeighbors.add(card);
+    await inParallel(unread, card => readRelations(card, subjectNames));
+  };
+  await readNeighborRelations(relations.map(relation => relation.to));
+
+  if (definitions.typeHierarchyGraph) {
+    const extensible = subjects.filter(card => card.symbol
+      && (isInterface(card) || /\b(?:open|abstract|sealed)\b/.test(card.file.source.code.slice(card.span.start, card.file.source.offsetAt(card.position)))));
+    const subtypes = await inParallel(extensible, async card => {
+      const graph = await ask(() => definitions.typeHierarchyGraph!(
+        ctx.root,
+        { revision: ctx.revision, path: card.file.path },
+        card.position,
+        card.file.source.text,
+        ctx.signal,
+      ), { item: null, supertypes: [], subtypes: [] });
+      return Promise.all(graph.subtypes.map(subtype => locate([subtype])));
+    });
+    await readNeighborRelations(subtypes.flat().filter(card => card !== null).map(cardFor));
+  }
+
+  const orderRelations = () => relations.sort((a, b) =>
+    a.from.id.localeCompare(b.from.id)
+    || a.position.line - b.position.line
+    || a.position.character - b.position.character
+    || a.to.id.localeCompare(b.to.id));
+
+  const neighborsOf = (candidates: ReadonlySet<Declaration>) => {
+    const neighbors = new Map<Declaration, Set<Declaration>>();
+    for (const { from, to } of relations) {
+      for (const [card, other] of [[from, to], [to, from]]) {
+        if (!candidates.has(card) || !isSubject.has(other)) continue;
+        neighbors.set(card, (neighbors.get(card) ?? new Set()).add(other));
+      }
+    }
+    return neighbors;
+  };
+  const contextCandidates = () => new Set(relations.flatMap(({ from, to, role }) => {
+    const candidates: Declaration[] = [];
+    if (isSubject.has(to)) candidates.push(from);
+    if (isSubject.has(from) && (role === 'inherits' || (role === 'holds' && isCollaborator(to)))) candidates.push(to);
+    return candidates;
+  }).filter(card => !isSubject.has(card) && (!isTest(card) || subjects.every(isTest))));
+  const connectSubjects = () => {
+    const islands = new Islands(subjects);
+    for (const { from, to } of relations) if (isSubject.has(from) && isSubject.has(to)) islands.join([from, to]);
+    for (const card of subjects) if (card.parent) islands.join([card, cardFor(card.parent)]);
+    return islands;
+  };
+  const chooseConnectors = (islands: Islands) => {
+    const connectors = new Set<Declaration>();
+    const waiting = neighborsOf(contextCandidates());
+    while (waiting.size) {
+      const [best, joined] = [...waiting]
+        .map(([card, others]) => [card, islands.count(others)] as const)
+        .reduce((a, b) => (b[1] > a[1] ? b : a));
+      if (joined < 2) break;
+      islands.join(waiting.get(best)!);
+      connectors.add(best);
+      waiting.delete(best);
+    }
+    return connectors;
+  };
+
+  orderRelations();
+  let islands = connectSubjects();
+  let connectors = chooseConnectors(islands);
+  const production = subjects.filter(card => !isTest(card) && card.symbol);
+  if (definitions.references && islands.count(production) > 1) {
+    const byIsland = new Map<Declaration, Declaration[]>();
+    for (const card of production) {
+      const island = islands.of(card);
+      byIsland.set(island, [...byIsland.get(island) ?? [], card]);
+    }
+    const degree = (card: Declaration) => relations.filter(relation => relation.to === card).length;
+    const searched = [...byIsland.values()]
+      .sort((a, b) => a.length - b.length)
+      .slice(0, MAX_CONNECTOR_SEARCHES)
+      .map(cards => cards.reduce((a, b) => (degree(b) > degree(a) ? b : a)));
+    const deadline = AbortSignal.timeout(CONNECTOR_SEARCH_TIMEOUT_MS);
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, deadline]) : deadline;
+    const users = await inParallel(searched, async card => {
+      const targets = await ask(() => definitions.references!(
+        ctx.root,
+        { revision: ctx.revision, path: card.file.path },
+        card.position,
+        card.file.source.text,
+        signal,
+      ), []);
+      const perFile = targets.filter(target => isKotlinFile(target.path) && !isKotlinTestPath(target.path));
+      return inParallel(perFile, target => locate([target]));
+    });
+    await readNeighborRelations(users.flat().filter(card => card !== null).map(cardFor));
+    orderRelations();
+    islands = connectSubjects();
+    connectors = chooseConnectors(islands);
+  }
+
+  const collaboratorBudget = Math.max(6 - subjects.length, Math.min(10, Math.floor(subjects.length / 3)));
+  const collaborators = [...neighborsOf(contextCandidates())]
+    .filter(([card]) => !connectors.has(card))
+    .map(([card, others]) => {
+      const roles = relations
+        .filter(({ from, to }) => (from === card && others.has(to)) || (to === card && others.has(from)))
+        .map(relation => ROLE_STRENGTH.indexOf(relation.role));
+      return { card, strength: Math.min(...roles), degree: others.size };
+    })
+    .filter(({ strength }) => strength <= 1)
+    .sort((a, b) => Number(b.strength === 0) - Number(a.strength === 0) || b.degree - a.degree || a.strength - b.strength || a.card.name.localeCompare(b.card.name))
+    .slice(0, collaboratorBudget)
+    .map(({ card }) => card);
+
+  const degree = new Map<Declaration, number>();
+  for (const { from, to } of relations) {
+    if (from === to) continue;
+    degree.set(from, (degree.get(from) ?? 0) + 1);
+    degree.set(to, (degree.get(to) ?? 0) + 1);
+  }
+  const ranked = subjects.length > MAX_CHANGED_CARDS
+    ? [...subjects].sort((a, b) => Number(isTest(a)) - Number(isTest(b)) || (degree.get(b) ?? 0) - (degree.get(a) ?? 0))
+    : subjects;
+  const cards = new Set([...ranked.slice(0, MAX_CHANGED_CARDS), ...connectors, ...collaborators]);
+
+  const shownContext = [...connectors, ...collaborators];
+  const shownContextNames = new Set(shownContext.flatMap(card => (card.symbol ? [card.symbol.name] : card.members.map(member => member.name))));
+  await inParallel(shownContext, card => readRelations(card, shownContextNames));
+  orderRelations();
+
+  const edges = new Map<string, ClassDiagramEdge>();
+  const relationsByPair = new Map<string, Relation[]>();
+  for (const relation of relations) {
+    if (relation.from === relation.to || !cards.has(relation.from) || !cards.has(relation.to)) continue;
+    const pair = `${relation.from.id}->${relation.to.id}`;
+    relationsByPair.set(pair, [...relationsByPair.get(pair) ?? [], relation]);
+  }
+  for (const [pair, related] of relationsByPair) {
+    const role = ROLE_STRENGTH.find(candidate => related.some(relation => relation.role === candidate))!;
+    const strongest = related
+      .filter(relation => relation.role === role)
+      .sort((a, b) => a.position.line - b.position.line || a.position.character - b.position.character);
+    const { from, to, position } = strongest[0];
+    const isEnclosing = (outer: Declaration, inner: Declaration) => inner.parent !== null && cardFor(inner.parent) === outer;
+    if (role !== 'inherits' && (isEnclosing(from, to) || isEnclosing(to, from))) continue;
+    const kind = role === 'inherits'
+      ? isInterface(to) && !isInterface(from) ? 'implements' : 'extends'
+      : role;
+    edges.set(pair, {
+      id: `${pair}:${kind}`,
+      from: from.id,
+      to: to.id,
+      kind,
+      via: [...new Set(strongest.map(relation => relation.via).filter(Boolean))],
+      ...position,
+      changed: related.every(relation => touches(from.file.changes, relation.position.line, relation.position.line)),
+    });
+  }
+  for (const card of cards) {
+    const enclosing = card.parent && cardFor(card.parent);
+    if (!enclosing || !cards.has(enclosing)) continue;
+    if (edges.has(`${card.id}->${enclosing.id}`) || edges.has(`${enclosing.id}->${card.id}`)) continue;
+    edges.set(`${enclosing.id}->${card.id}`, {
+      id: `${enclosing.id}->${card.id}:nested`,
+      from: enclosing.id,
+      to: card.id,
+      kind: 'nested',
+      via: [],
+      ...card.position,
+      changed: touches(card.file.changes, card.position.line, card.position.line),
+    });
   }
 
   return {
     kind: 'class',
     revision: ctx.revision,
     side: ctx.side,
-    nodes: [...nodesById.values()],
-    edges: [...edgesById.values()],
-    truncated,
-    warnings,
+    nodes: [...cards].map(card => ({
+      id: card.id,
+      name: card.name,
+      stereotype: card.stereotype,
+      packageName: card.file.packageName,
+      path: card.file.path,
+      line: card.position.line,
+      character: card.position.character,
+      status: card.status,
+      isTest: isTest(card),
+      members: describeMembers(card),
+    })),
+    edges: [...edges.values()],
+    omittedTypes: ranked.slice(MAX_CHANGED_CARDS).map(card => card.name),
+    unansweredLookups,
   };
 }
 
@@ -733,7 +936,7 @@ export function validateDiagramFiles(raw: unknown): DiagramFileInput[] {
       after,
       status: typeof obj.status === 'string' ? obj.status : undefined,
     });
-    if (result.length >= 60) break;
+    if (result.length >= MAX_FILES) break;
   }
   return result;
 }

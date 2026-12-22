@@ -1834,6 +1834,7 @@ export function App() {
       }
       if (event.key !== 'Escape') return;
       if (inspectorStateRef.current.open) {
+        event.preventDefault();
         handleCloseInspector();
       } else {
         showStatus('');
@@ -2303,6 +2304,7 @@ export function App() {
               error={diagramError}
               diagram={diagramData}
               focusedNodeId={focusedDiagramNodeId}
+              onFocusNode={setFocusedDiagramNodeId}
               onWarmNow={() => void analysis.warmNow()}
               onRetry={() => setDiagramReloadNonce(prev => prev + 1)}
               onInspect={target => void inspectFromDiagram(target)}

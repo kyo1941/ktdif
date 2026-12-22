@@ -323,7 +323,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
           response.off('close', onClose);
         }
       } else if (request.method === 'POST' && url.pathname === '/api/diagram') {
-        const input = await body(request, 65_536);
+        const input = await body(request, 262_144);
         const kind = validateDiagramKind(input.kind);
         if (!kind) throw new ReviewError('Invalid diagram kind.');
         const side = validateDiagramSide(input.side);

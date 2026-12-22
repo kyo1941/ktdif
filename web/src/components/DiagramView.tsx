@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import type {
   ClassDiagram,
   DiagramSide,
   SourcePosition,
   SourceRevision,
 } from '../api';
+import { ClassDiagramSvg, RELATION_LABELS } from './ClassDiagramSvg';
+import type { DiagramLocation } from './ClassDiagramSvg';
 import type { RevisionAnalysisState } from '../hooks/useAnalysis';
-import { layoutClassDiagram } from '../lib/diagramLayout';
-import type { ClassDiagramLayout } from '../lib/diagramLayout';
+import { useDiagramArrangement } from '../hooks/useDiagramArrangement';
+import { boundsOf, boxesOf, connectDirectly, groupOf, moveBoxes } from '../lib/diagramLayout';
+import type { CardGrouping, Offset, ClassDiagramLayout } from '../lib/diagramLayout';
+import { selectNeighborhood, selectVisibleDiagram } from '../lib/diagramRelations';
+import type { NeighborReach, VisibleDiagram } from '../lib/diagramRelations';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
 
 export interface DiagramInspectTarget {
@@ -31,290 +36,51 @@ interface DiagramViewProps {
   focusedNodeId: string | null;
   onWarmNow: () => void;
   onRetry: () => void;
+  onFocusNode: (nodeId: string) => void;
   onInspect: (target: DiagramInspectTarget) => void;
   onJumpToDiff: (target: DiagramInspectTarget) => void;
 }
 
-function truncateSvgText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return text.slice(0, Math.max(1, maxChars - 1)) + '…';
+const READABLE_SCALE = 0.72;
+const MIN_SCALE = 0.12;
+const MAX_SCALE = 2.5;
+const LEGEND_HEIGHT = 44;
+
+const GROUPINGS: ReadonlyArray<{ value: CardGrouping; label: string }> = [
+  { value: 'module', label: 'モジュール' },
+  { value: 'package', label: 'パッケージ' },
+  { value: 'none', label: 'なし' },
+];
+
+const REACHES: ReadonlyArray<{ value: NeighborReach; label: string }> = [
+  { value: 1, label: '1つ隣' },
+  { value: 2, label: '2つ隣' },
+];
+
+interface Canvas {
+  viewport: { scale: number; x: number; y: number };
+  expandedIds: ReadonlySet<string>;
+  foldedGroupIds: ReadonlySet<string>;
+  offsets: Readonly<Record<string, Offset>>;
 }
 
-function statusBadgeLabel(status: 'added' | 'modified' | 'deleted' | 'context'): string | null {
-  if (status === 'added') return '追加';
-  if (status === 'modified') return '変更';
-  if (status === 'deleted') return '削除';
-  return null;
+interface Spotlight {
+  centerId: string;
+  reach: NeighborReach;
+  canvas: Canvas;
 }
 
-function ClassDiagramSvg({
-  diagram,
-  layout,
-  hoveredId,
-  focusedId,
-  draggingNodeId,
-  onHover,
-  onNodePointerDown,
-  onInspect,
-  onJumpToDiff,
-}: {
-  diagram: ClassDiagram;
-  layout: ClassDiagramLayout;
-  hoveredId: string | null;
-  focusedId: string | null;
-  draggingNodeId: string | null;
-  onHover: (id: string | null) => void;
-  onNodePointerDown: (nodeId: string, event: ReactPointerEvent<SVGGElement>) => void;
-  onInspect: (target: DiagramInspectTarget) => void;
-  onJumpToDiff: (target: DiagramInspectTarget) => void;
-}) {
-  const connectedNodes = useMemo(() => {
-    if (!hoveredId) return null;
-    const set = new Set<string>([hoveredId]);
-    for (const { edge } of layout.edges) {
-      if (edge.from === hoveredId) set.add(edge.to);
-      if (edge.to === hoveredId) set.add(edge.from);
-    }
-    return set;
-  }, [hoveredId, layout.edges]);
+const UNTOUCHED_CANVAS: Canvas = {
+  viewport: { scale: 1, x: 0, y: 0 },
+  expandedIds: new Set(),
+  foldedGroupIds: new Set(),
+  offsets: {},
+};
 
-  return (
-    <svg
-      className="diagram-svg"
-      width={layout.width}
-      height={layout.height}
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      role="img"
-      aria-label="Kotlin クラス図"
-    >
-      <defs>
-        <marker id="kt-arrow-extends" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto">
-          <path d="M 1 1 L 11 6 L 1 11 Z" className="diagram-marker-hollow" />
-        </marker>
-        <marker id="kt-arrow-implements" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto">
-          <path d="M 1 1 L 11 6 L 1 11 Z" className="diagram-marker-hollow" />
-        </marker>
-        <marker id="kt-marker-nested" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="10" markerHeight="10" orient="auto">
-          <circle cx="6" cy="6" r="4.5" className="diagram-marker-hollow" />
-          <path d="M 6 3.5 L 6 8.5 M 3.5 6 L 8.5 6" className="diagram-marker-open" />
-        </marker>
-        <marker id="kt-arrow-depends" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
-          <path d="M 1 1.5 L 9 5 L 1 8.5" className="diagram-marker-open" />
-        </marker>
-      </defs>
-
-      <g className="diagram-groups">
-        {layout.groups.map(group => (
-          <g key={group.id} className={`diagram-group kind-${group.kind}`}>
-            <rect
-              x={group.x}
-              y={group.y}
-              width={group.width}
-              height={group.height}
-              rx={14}
-              className="diagram-group-bg"
-            />
-            <text x={group.x + 14} y={group.y + 20} className="diagram-group-label">
-              {group.label}
-            </text>
-          </g>
-        ))}
-      </g>
-
-      <g className="diagram-edges">
-        {layout.edges.map(({ edge, path, labelX, labelY }) => {
-          const highlighted = hoveredId ? (edge.from === hoveredId || edge.to === hoveredId) : false;
-          const dimmed = Boolean(hoveredId && !highlighted);
-          const markerEnd = edge.kind === 'extends'
-            ? 'url(#kt-arrow-extends)'
-            : edge.kind === 'implements'
-              ? 'url(#kt-arrow-implements)'
-              : edge.kind === 'nested'
-                ? undefined
-                : 'url(#kt-arrow-depends)';
-          const markerStart = edge.kind === 'nested' ? 'url(#kt-marker-nested)' : undefined;
-          return (
-            <g
-              key={edge.id}
-              className={`diagram-edge kind-${edge.kind}${highlighted ? ' highlighted' : ''}${dimmed ? ' dimmed' : ''}`}
-            >
-              <path d={path} fill="none" markerStart={markerStart} markerEnd={markerEnd} />
-              {edge.label && (
-                <text x={labelX} y={labelY} textAnchor="middle" className="diagram-edge-label">
-                  {truncateSvgText(edge.label, 18)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </g>
-
-      <g className="diagram-nodes">
-        {layout.nodes.map(box => {
-          const { node } = box;
-          const dimmed = Boolean(connectedNodes && !connectedNodes.has(node.id));
-          const isFocused = focusedId === node.id;
-          const isDragging = draggingNodeId === node.id;
-          const badge = statusBadgeLabel(node.status);
-          const propsY = box.y + box.headerHeight;
-          const methodsY = propsY + box.propsHeight;
-          const maxMemberChars = Math.max(18, Math.floor((box.width - 28) / 6.7));
-
-          return (
-            <g
-              key={node.id}
-              className={`diagram-class-node status-${node.status}${dimmed ? ' dimmed' : ''}${isFocused ? ' focused' : ''}${isDragging ? ' dragging' : ''}`}
-              onPointerDown={event => onNodePointerDown(node.id, event)}
-              onMouseEnter={() => {
-                if (!draggingNodeId) onHover(node.id);
-              }}
-              onMouseLeave={() => {
-                if (!draggingNodeId) onHover(null);
-              }}
-              onClick={event => {
-                event.stopPropagation();
-                onInspect({
-                  source: { revision: diagram.revision, path: node.path },
-                  position: { line: node.line, character: node.character },
-                  side: diagram.side,
-                  symbol: node.name,
-                });
-              }}
-              onContextMenu={event => {
-                event.preventDefault();
-                event.stopPropagation();
-                onJumpToDiff({
-                  source: { revision: diagram.revision, path: node.path },
-                  position: { line: node.line, character: node.character },
-                  side: diagram.side,
-                  symbol: node.name,
-                });
-              }}
-            >
-              <rect
-                x={box.x}
-                y={box.y}
-                width={box.width}
-                height={box.height}
-                rx={8}
-                className="diagram-card-bg"
-              />
-              <path
-                d={`M ${box.x} ${box.y + 8} Q ${box.x} ${box.y} ${box.x + 8} ${box.y} L ${box.x + box.width - 8} ${box.y} Q ${box.x + box.width} ${box.y} ${box.x + box.width} ${box.y + 8} L ${box.x + box.width} ${box.y + box.headerHeight} L ${box.x} ${box.y + box.headerHeight} Z`}
-                className="diagram-card-header"
-              />
-              <text x={box.x + 12} y={box.y + 16} className="diagram-stereotype">
-                {`«${node.stereotype}»`}
-              </text>
-              {badge && (
-                <text x={box.x + box.width - 10} y={box.y + 16} textAnchor="end" className={`diagram-status-tag status-${node.status}`}>
-                  {badge}
-                </text>
-              )}
-              <text x={box.x + 12} y={box.y + 34} className="diagram-node-title">
-                {truncateSvgText(node.name, Math.floor((box.width - 24) / 7.8))}
-              </text>
-              {node.packageName && (
-                <text x={box.x + 12} y={box.y + 47} className="diagram-node-pkg">
-                  {truncateSvgText(node.packageName.split('.').slice(-2).join('.'), Math.floor((box.width - 24) / 6.2))}
-                </text>
-              )}
-
-              {node.properties.length > 0 && (
-                <>
-                  <line x1={box.x} y1={propsY} x2={box.x + box.width} y2={propsY} className="diagram-divider" />
-                  {node.properties.map((prop, idx) => (
-                    <g
-                      key={`p-${idx}`}
-                      className={`diagram-member${prop.changed ? ' changed' : ''}`}
-                      onClick={event => {
-                        event.stopPropagation();
-                        onInspect({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: prop.line, character: prop.character },
-                          side: diagram.side,
-                          symbol: prop.name,
-                        });
-                      }}
-                      onContextMenu={event => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onJumpToDiff({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: prop.line, character: prop.character },
-                          side: diagram.side,
-                          symbol: prop.name,
-                        });
-                      }}
-                    >
-                      <rect
-                        x={box.x + 2}
-                        y={propsY + 4 + idx * 19}
-                        width={box.width - 4}
-                        height={18}
-                        fill="transparent"
-                      />
-                      {prop.changed && (
-                        <circle cx={box.x + 9} cy={propsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
-                      )}
-                      <text x={box.x + 16} y={propsY + 18 + idx * 19} className="diagram-member-text">
-                        {truncateSvgText(prop.signature, maxMemberChars)}
-                      </text>
-                    </g>
-                  ))}
-                </>
-              )}
-
-              {node.methods.length > 0 && (
-                <>
-                  <line x1={box.x} y1={methodsY} x2={box.x + box.width} y2={methodsY} className="diagram-divider" />
-                  {node.methods.map((method, idx) => (
-                    <g
-                      key={`m-${idx}`}
-                      className={`diagram-member${method.changed ? ' changed' : ''}`}
-                      onClick={event => {
-                        event.stopPropagation();
-                        onInspect({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: method.line, character: method.character },
-                          side: diagram.side,
-                          symbol: method.name,
-                        });
-                      }}
-                      onContextMenu={event => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onJumpToDiff({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: method.line, character: method.character },
-                          side: diagram.side,
-                          symbol: method.name,
-                        });
-                      }}
-                    >
-                      <rect
-                        x={box.x + 2}
-                        y={methodsY + 4 + idx * 19}
-                        width={box.width - 4}
-                        height={18}
-                        fill="transparent"
-                      />
-                      {method.changed && (
-                        <circle cx={box.x + 9} cy={methodsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
-                      )}
-                      <text x={box.x + 16} y={methodsY + 18 + idx * 19} className="diagram-member-text">
-                        {truncateSvgText(method.signature, maxMemberChars)}
-                      </text>
-                    </g>
-                  ))}
-                </>
-              )}
-            </g>
-          );
-        })}
-      </g>
-    </svg>
-  );
+function toggled(ids: ReadonlySet<string>, id: string): ReadonlySet<string> {
+  const next = new Set(ids);
+  if (!next.delete(id)) next.add(id);
+  return next;
 }
 
 export function DiagramView({
@@ -330,23 +96,61 @@ export function DiagramView({
   focusedNodeId,
   onWarmNow,
   onRetry,
+  onFocusNode,
   onInspect,
   onJumpToDiff,
 }: DiagramViewProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [viewport, setViewport] = useState({ scale: 1, x: 0, y: 0 });
   const [draggingCanvas, setDraggingCanvas] = useState(false);
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [modPressed, setModPressed] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [showDepends, setShowDepends] = useState(true);
-  const [nodeOffsets, setNodeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [showAllRelations, setShowAllRelations] = useState(false);
+  const [showTests, setShowTests] = useState(false);
+  const [grouping, setGrouping] = useState<CardGrouping>('module');
+  const [{ overview, spotlight }, setViews] = useState<{ overview: Canvas; spotlight: Spotlight | null }>({
+    overview: UNTOUCHED_CANVAS,
+    spotlight: null,
+  });
+  const overviewDiagram = useMemo(
+    () => (diagram ? selectVisibleDiagram(diagram, { showTests, showAllRelations }) : null),
+    [diagram, showAllRelations, showTests],
+  );
+  const centerId = spotlight?.centerId ?? null;
+  const reach = spotlight?.reach ?? 1;
+  const neighborhood = useMemo(
+    () => (diagram && centerId !== null ? selectNeighborhood(diagram, { centerId, reach, showTests }) : null),
+    [centerId, diagram, reach, showTests],
+  );
+  const overviewArrangement = useDiagramArrangement(
+    diagram, overviewDiagram, grouping, overview.expandedIds, overview.foldedGroupIds,
+  );
+  const spotlightCanvas = spotlight?.canvas ?? UNTOUCHED_CANVAS;
+  const spotlightArrangement = useDiagramArrangement(
+    diagram, neighborhood, grouping, spotlightCanvas.expandedIds, spotlightCanvas.foldedGroupIds,
+  );
+  const shownSpotlight = spotlightArrangement.arranged ? spotlight : null;
+  const arranged = shownSpotlight ? spotlightArrangement.arranged : overviewArrangement.arranged;
+  const layoutError = overviewArrangement.error || spotlightArrangement.error;
+  const { viewport, offsets } = shownSpotlight?.canvas ?? overview;
+
+  const updateCanvas = useCallback((update: (canvas: Canvas) => Partial<Canvas>) => {
+    setViews(previous => {
+      const { overview: whole, spotlight: narrowed } = previous;
+      return narrowed
+        ? { ...previous, spotlight: { ...narrowed, canvas: { ...narrowed.canvas, ...update(narrowed.canvas) } } }
+        : { ...previous, overview: { ...whole, ...update(whole) } };
+    });
+  }, []);
+  const setViewport = useCallback((next: Canvas['viewport'] | ((previous: Canvas['viewport']) => Canvas['viewport'])) => {
+    updateCanvas(canvas => ({ viewport: typeof next === 'function' ? next(canvas.viewport) : next }));
+  }, [updateCanvas]);
 
   const viewportScaleRef = useRef(1);
   viewportScaleRef.current = viewport.scale;
-  const canvasDragRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number } | null>(null);
-  const nodeDragRef = useRef<{
-    nodeId: string;
+  const canvasDragRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const boxDragRef = useRef<{
+    boxId: string;
     startX: number;
     startY: number;
     baseDx: number;
@@ -354,38 +158,51 @@ export function DiagramView({
     moved: boolean;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const awaitsPointerMoveRef = useRef(false);
 
   const isMac = useMemo(
     () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent),
     [],
   );
   const modLabel = isMac ? '⌘' : 'Ctrl+';
+  const optionLabel = isMac ? '⌥' : 'Alt+';
 
   const layout = useMemo(
-    () => (diagram ? layoutClassDiagram(diagram, { showDepends, nodeOffsets }) : null),
-    [diagram, nodeOffsets, showDepends],
+    () => (arranged ? moveBoxes(arranged.layout, offsets) : null),
+    [arranged, offsets],
   );
-  const layoutDimsRef = useRef({ width: 640, height: 320 });
-  if (layout) {
-    layoutDimsRef.current = { width: layout.width, height: layout.height };
-  }
+  const layoutRef = useRef<ClassDiagramLayout | null>(null);
+  layoutRef.current = layout;
 
-  const dependsCount = useMemo(
-    () => (diagram ? diagram.edges.filter(e => e.kind === 'depends').length : 0),
-    [diagram],
+  const emphasizedIds = useMemo(() => {
+    if (!hoveredId || !arranged) return null;
+    const related = [...arranged.visible.edges, ...arranged.visible.impliedEdges]
+      .filter(edge => edge.from === hoveredId || edge.to === hoveredId);
+    return new Set([hoveredId, ...related.flatMap(edge => [edge.from, edge.to])]);
+  }, [arranged, hoveredId]);
+  const impliedEdges = useMemo(() => {
+    if (!hoveredId || !arranged || !layout) return [];
+    const boxes = boxesOf(layout);
+    return arranged.visible.impliedEdges
+      .filter(edge => edge.from === hoveredId || edge.to === hoveredId)
+      .flatMap(edge => {
+        const points = connectDirectly(edge, boxes);
+        return points ? [{ edge, points }] : [];
+      });
+  }, [arranged, hoveredId, layout]);
+  const shownRelationKinds = useMemo(
+    () => new Set(arranged?.visible.edges.map(edge => edge.kind)),
+    [arranged],
   );
-  const hasNestedEdges = useMemo(
-    () => (diagram ? diagram.edges.some(e => e.kind === 'nested') : false),
-    [diagram],
-  );
-  const hasCustomOffsets = Object.keys(nodeOffsets).length > 0;
+  const hasChangedRelations = Boolean(arranged?.visible.edges.some(edge => edge.changed));
+  const hasCustomOffsets = Object.keys(offsets).length > 0;
 
   const zoomAt = useCallback((computeNextScale: (prevScale: number) => number, anchor?: { x: number; y: number }) => {
     const el = viewportRef.current;
     const ax = anchor ? anchor.x : (el ? el.clientWidth / 2 : 0);
     const ay = anchor ? anchor.y : (el ? el.clientHeight / 2 : 0);
     setViewport(prev => {
-      const nextScale = Number(Math.min(2.5, Math.max(0.35, computeNextScale(prev.scale))).toFixed(2));
+      const nextScale = Number(Math.min(MAX_SCALE, Math.max(MIN_SCALE, computeNextScale(prev.scale))).toFixed(3));
       if (nextScale === prev.scale) return prev;
       if (!el && !anchor) return { ...prev, scale: nextScale };
       const ratio = nextScale / prev.scale;
@@ -395,56 +212,137 @@ export function DiagramView({
         y: Math.round(ay - (ay - prev.y) * ratio),
       };
     });
-  }, []);
+  }, [setViewport]);
 
   const zoomIn = useCallback(() => {
-    zoomAt(prev => prev + 0.15);
+    zoomAt(prev => prev * 1.2);
   }, [zoomAt]);
 
   const zoomOut = useCallback(() => {
-    zoomAt(prev => prev - 0.15);
+    zoomAt(prev => prev / 1.2);
   }, [zoomAt]);
 
-  const resetZoom = useCallback(() => {
+  const resetZoom = useCallback(() => zoomAt(() => 1), [zoomAt]);
+
+  const centerOn = useCallback((nodeId: string, minimumScale: number) => {
     const el = viewportRef.current;
-    const x = el ? Math.max(24, Math.round((el.clientWidth - layoutDimsRef.current.width) / 2)) : 24;
-    setViewport({ scale: 1, x, y: 20 });
-  }, []);
+    const card = layoutRef.current?.cards.find(({ node }) => node.id === nodeId);
+    if (!el || !card) return;
+    setViewport(prev => {
+      const scale = Math.max(prev.scale, minimumScale);
+      return {
+        scale,
+        x: Math.round(el.clientWidth / 2 - (card.x + card.width / 2) * scale),
+        y: Math.round(el.clientHeight / 2 - (card.y + Math.min(card.height, 240) / 2) * scale),
+      };
+    });
+  }, [setViewport]);
 
-  const fitToView = useCallback((mode: 'initial' | 'all' = 'all') => {
+  const fitToView = useCallback(() => {
     const el = viewportRef.current;
-    if (!el) return;
-    const vw = el.clientWidth;
-    const vh = el.clientHeight;
-    if (!vw || !vh) return;
-    const dims = layoutDimsRef.current;
-    const pad = 28;
-    const rawFit = Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height);
-
-    // On initial load of a wide horizontal diagram, keep a readable zoom level from the left edge
-    // instead of shrinking cards down to unreadable thumbnails; explicit `F` / 全体表示 fits everything.
-    if (mode === 'initial' && rawFit < 0.65) {
-      const comfortableScale = Math.min(1, Math.max(0.68, (vh - pad * 2) / dims.height));
-      const y = Math.max(16, Math.round((vh - dims.height * comfortableScale) / 2));
-      setViewport({ scale: Number(comfortableScale.toFixed(2)), x: 24, y });
-      return;
-    }
-
-    const fitScale = Math.min(1, Math.max(0.25, rawFit));
-    const x = Math.round((vw - dims.width * fitScale) / 2);
-    const y = Math.max(16, Math.round((vh - dims.height * fitScale) / 2));
-    setViewport({ scale: Number(fitScale.toFixed(2)), x, y });
-  }, []);
+    const arrangedLayout = layoutRef.current;
+    if (!el?.clientWidth || !el.clientHeight || !arrangedLayout) return;
+    const { x, y, width, height } = boundsOf(arrangedLayout);
+    const scale = Math.min(1, Math.max(MIN_SCALE, Math.min(el.clientWidth / width, (el.clientHeight - LEGEND_HEIGHT) / height)));
+    setViewport({
+      scale,
+      x: Math.round((el.clientWidth - width * scale) / 2 - x * scale),
+      y: Math.round(LEGEND_HEIGHT + (el.clientHeight - LEGEND_HEIGHT - height * scale) / 2 - y * scale),
+    });
+  }, [setViewport]);
 
   useEffect(() => {
     setHoveredId(null);
-    setNodeOffsets({});
-    setDraggingNodeId(null);
-    nodeDragRef.current = null;
-    if (!diagram) return;
-    const raf = window.requestAnimationFrame(() => fitToView('initial'));
-    return () => window.cancelAnimationFrame(raf);
-  }, [diagram, fitToView]);
+    setViews({ overview: UNTOUCHED_CANVAS, spotlight: null });
+    setDraggingId(null);
+    boxDragRef.current = null;
+  }, [diagram]);
+
+  const centeredIdRef = useRef<string | null>(null);
+  const fittedRef = useRef<Record<'overview' | 'spotlight', { visible: VisibleDiagram; grouping: CardGrouping; allFolded: boolean } | null>>({
+    overview: null,
+    spotlight: null,
+  });
+  const shownCenterId = shownSpotlight?.centerId ?? null;
+  useLayoutEffect(() => {
+    if (!arranged) return;
+    const view = shownCenterId === null ? 'overview' : 'spotlight';
+    if (view === 'overview') fittedRef.current.spotlight = null;
+    const { visible: shown, layout: { cards: { length: cardCount } } } = arranged;
+    const next = { visible: shown, grouping, allFolded: cardCount === 0 };
+    const previous = fittedRef.current[view];
+    if (previous?.visible === next.visible && previous.grouping === next.grouping && previous.allFolded === next.allFolded) return;
+    fittedRef.current[view] = next;
+    fitToView();
+    if (view === 'spotlight') return;
+    const el = viewportRef.current;
+    const { cards, edges, width, height } = arranged.layout;
+    if (!el || Math.min(el.clientWidth / width, (el.clientHeight - LEGEND_HEIGHT) / height) >= READABLE_SCALE) return;
+    const relationCount = ({ node }: { node: { id: string } }) =>
+      edges.filter(({ edge }) => edge.from === node.id || edge.to === node.id).length;
+    const changed = cards.filter(({ node }) => node.status !== 'context');
+    const [start] = (changed.length ? changed : cards).toSorted((a, b) => relationCount(b) - relationCount(a));
+    if (start) centerOn(start.node.id, READABLE_SCALE);
+  }, [arranged, centerOn, fitToView, grouping, shownCenterId]);
+
+  const concentrateOn = useCallback((nodeId: string) => {
+    centeredIdRef.current = nodeId;
+    onFocusNode(nodeId);
+    setHoveredId(null);
+    awaitsPointerMoveRef.current = true;
+    setViews(previous => ({
+      ...previous,
+      spotlight: {
+        centerId: nodeId,
+        reach: previous.spotlight?.reach ?? 1,
+        canvas: { ...UNTOUCHED_CANVAS, viewport: (previous.spotlight?.canvas ?? previous.overview).viewport },
+      },
+    }));
+  }, [onFocusNode]);
+
+  const returnToOverview = useCallback(() => {
+    setHoveredId(null);
+    awaitsPointerMoveRef.current = true;
+    setViews(previous => ({ ...previous, spotlight: null }));
+  }, []);
+
+  const toggleSpotlight = useCallback((nodeId: string) => {
+    if (nodeId === centerId) returnToOverview();
+    else concentrateOn(nodeId);
+  }, [centerId, concentrateOn, returnToOverview]);
+
+  useEffect(() => {
+    if (!focusedNodeId || !arranged) {
+      centeredIdRef.current = null;
+      return;
+    }
+    if (centeredIdRef.current === focusedNodeId) return;
+    if (centerId !== null) {
+      concentrateOn(focusedNodeId);
+      return;
+    }
+    const focused = arranged.visible.nodes.find(node => node.id === focusedNodeId);
+    if (arranged.layout.cards.some(({ node }) => node.id === focusedNodeId)) {
+      centeredIdRef.current = focusedNodeId;
+      centerOn(focusedNodeId, READABLE_SCALE);
+    } else if (focused) {
+      const groupId = groupOf(focused, grouping).id;
+      updateCanvas(({ foldedGroupIds }) => ({ foldedGroupIds: new Set([...foldedGroupIds].filter(id => id !== groupId)) }));
+    } else {
+      setShowTests(true);
+    }
+  }, [arranged, centerId, centerOn, concentrateOn, focusedNodeId, grouping, updateCanvas]);
+
+  useEffect(() => {
+    if (centerId === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('dialog[open]') || isEditableTarget(event.target)) return;
+      returnToOverview();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [centerId, returnToOverview]);
 
   const hasRenderableDiagram = Boolean(
     hasKotlinFiles &&
@@ -455,7 +353,7 @@ export function DiagramView({
     !error &&
     diagram &&
     layout &&
-    layout.nodes.length > 0,
+    layout.cards.length + layout.frames.length > 0,
   );
 
   useEffect(() => {
@@ -497,12 +395,15 @@ export function DiagramView({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [hasRenderableDiagram, zoomAt]);
+  }, [hasRenderableDiagram, setViewport, zoomAt]);
 
   useEffect(() => {
     const onWindowPointerUp = () => {
-      if (nodeDragRef.current && !nodeDragRef.current.moved) {
-        nodeDragRef.current = null;
+      if (boxDragRef.current && !boxDragRef.current.moved) {
+        boxDragRef.current = null;
+      }
+      if (canvasDragRef.current && !canvasDragRef.current.moved) {
+        canvasDragRef.current = null;
       }
     };
     const syncMod = (event: KeyboardEvent) => {
@@ -524,13 +425,13 @@ export function DiagramView({
     };
   }, [isMac]);
 
-  const handleNodePointerDown = useCallback((nodeId: string, event: ReactPointerEvent<SVGGElement>) => {
+  const handleBoxPointerDown = useCallback((boxId: string, event: ReactPointerEvent<SVGGElement>) => {
     const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (event.button !== 0 || !mod) return;
     event.stopPropagation();
-    const existing = nodeOffsets[nodeId] ?? { dx: 0, dy: 0 };
-    nodeDragRef.current = {
-      nodeId,
+    const existing = offsets[boxId] ?? { dx: 0, dy: 0 };
+    boxDragRef.current = {
+      boxId,
       startX: event.clientX,
       startY: event.clientY,
       baseDx: existing.dx,
@@ -538,7 +439,7 @@ export function DiagramView({
       moved: false,
     };
     // Defer setPointerCapture until actual movement (>= 4px) so Cmd+click without drag doesn't hijack events.
-  }, [isMac, nodeOffsets]);
+  }, [isMac, offsets]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.ctrlKey) return;
@@ -546,40 +447,46 @@ export function DiagramView({
     if (target.closest('.diagram-class-node, button')) {
       return;
     }
-    setDraggingCanvas(true);
     canvasDragRef.current = {
       clientX: event.clientX,
       clientY: event.clientY,
       ox: viewport.x,
       oy: viewport.y,
+      moved: false,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const nodeDrag = nodeDragRef.current;
-    if (nodeDrag) {
-      const dxScreen = event.clientX - nodeDrag.startX;
-      const dyScreen = event.clientY - nodeDrag.startY;
-      if (!nodeDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
-      if (!nodeDrag.moved) {
-        nodeDrag.moved = true;
+    if (awaitsPointerMoveRef.current && (event.movementX || event.movementY)) {
+      awaitsPointerMoveRef.current = false;
+      setHoveredId((event.target as Element).closest<SVGGElement>('.diagram-class-node')?.dataset.nodeId ?? null);
+    }
+    const boxDrag = boxDragRef.current;
+    if (boxDrag) {
+      const dxScreen = event.clientX - boxDrag.startX;
+      const dyScreen = event.clientY - boxDrag.startY;
+      if (!boxDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
+      if (!boxDrag.moved) {
+        boxDrag.moved = true;
         viewportRef.current?.setPointerCapture(event.pointerId);
-        setDraggingNodeId(nodeDrag.nodeId);
-        setHoveredId(nodeDrag.nodeId);
+        setDraggingId(boxDrag.boxId);
+        if (layoutRef.current?.cards.some(({ node }) => node.id === boxDrag.boxId)) setHoveredId(boxDrag.boxId);
       }
       const scale = viewportScaleRef.current || 1;
-      const nextDx = Math.round(nodeDrag.baseDx + dxScreen / scale);
-      const nextDy = Math.round(nodeDrag.baseDy + dyScreen / scale);
-      setNodeOffsets(prev => ({
-        ...prev,
-        [nodeDrag.nodeId]: { dx: nextDx, dy: nextDy },
-      }));
+      const nextDx = Math.round(boxDrag.baseDx + dxScreen / scale);
+      const nextDy = Math.round(boxDrag.baseDy + dyScreen / scale);
+      updateCanvas(canvas => ({ offsets: { ...canvas.offsets, [boxDrag.boxId]: { dx: nextDx, dy: nextDy } } }));
       return;
     }
 
     const start = canvasDragRef.current;
     if (!start) return;
+    if (!start.moved) {
+      if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 4) return;
+      start.moved = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDraggingCanvas(true);
+    }
     setViewport(prev => ({
       ...prev,
       x: start.ox + (event.clientX - start.clientX),
@@ -591,24 +498,48 @@ export function DiagramView({
     if (viewportRef.current?.hasPointerCapture(event.pointerId)) {
       viewportRef.current.releasePointerCapture(event.pointerId);
     }
-    if (nodeDragRef.current) {
-      if (nodeDragRef.current.moved) {
+    if (boxDragRef.current) {
+      if (boxDragRef.current.moved) {
         suppressNextClickRef.current = true;
         window.requestAnimationFrame(() => {
           suppressNextClickRef.current = false;
         });
       }
-      nodeDragRef.current = null;
-      setDraggingNodeId(null);
+      boxDragRef.current = null;
+      setDraggingId(null);
     }
     setDraggingCanvas(false);
     canvasDragRef.current = null;
   };
 
-  const handleInspectSafe = useCallback((target: DiagramInspectTarget) => {
+  const targetOf = useCallback(({ node, line, character, symbol }: DiagramLocation): DiagramInspectTarget => ({
+    source: { revision: diagram?.revision ?? '', path: node.path },
+    position: { line, character },
+    side,
+    symbol,
+  }), [diagram, side]);
+
+  const handleInspect = useCallback((location: DiagramLocation) => {
+    if (!suppressNextClickRef.current) onInspect(targetOf(location));
+  }, [onInspect, targetOf]);
+
+  const handleJumpToDiff = useCallback(
+    (location: DiagramLocation) => onJumpToDiff(targetOf(location)),
+    [onJumpToDiff, targetOf],
+  );
+
+  const handleHover = useCallback((id: string | null) => {
+    if (!boxDragRef.current?.moved && !awaitsPointerMoveRef.current) setHoveredId(id);
+  }, []);
+
+  const toggleGroup = useCallback((id: string) => {
     if (suppressNextClickRef.current) return;
-    onInspect(target);
-  }, [onInspect]);
+    updateCanvas(({ foldedGroupIds }) => ({ foldedGroupIds: toggled(foldedGroupIds, id) }));
+  }, [updateCanvas]);
+
+  const toggleMembers = useCallback((id: string) => {
+    updateCanvas(({ expandedIds }) => ({ expandedIds: toggled(expandedIds, id) }));
+  }, [updateCanvas]);
 
   if (!hasKotlinFiles || !revision) {
     return (
@@ -697,11 +628,11 @@ export function DiagramView({
     );
   }
 
-  if (error) {
+  if (error || layoutError) {
     return (
       <div className="diagram-empty-state">
         <h2>クラス図の生成に失敗しました</h2>
-        <p>{error}</p>
+        <p>{error || layoutError}</p>
         <button type="button" className="primary" onClick={onRetry}>
           再試行
         </button>
@@ -709,7 +640,7 @@ export function DiagramView({
     );
   }
 
-  if (!diagram || !layout) return null;
+  if (!diagram) return null;
 
   if (diagram.nodes.length === 0) {
     return (
@@ -720,6 +651,28 @@ export function DiagramView({
     );
   }
 
+  if (!layout || !arranged) {
+    return (
+      <div className="diagram-empty-state">
+        <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
+        <h2>クラス図を配置中…</h2>
+      </div>
+    );
+  }
+
+  const centerName = diagram.nodes.find(node => node.id === shownCenterId)?.name;
+  const hasTests = diagram.nodes.some(node => node.isTest) && diagram.nodes.some(node => !node.isTest);
+  const allFolded = layout.frames.length > 0 && layout.frames.every(frame => frame.folded);
+  const testCount = diagram.nodes.filter(node => node.isTest).length;
+  const omissions = [
+    diagram.omittedTypes.length
+      ? `関係の少ない ${diagram.omittedTypes.length} 型を省略しました:\n${diagram.omittedTypes.join(', ')}`
+      : '',
+    diagram.unansweredLookups
+      ? `Kotlin LSP から ${diagram.unansweredLookups} 件の応答がなく、一部の関係を確認できませんでした。開き直すと再取得します。`
+      : '',
+  ].filter(Boolean);
+
   return (
     <div className="diagram-shell">
       <div className="diagram-toolbar">
@@ -729,35 +682,112 @@ export function DiagramView({
             {diagram.side === 'before' ? '変更前' : '変更後'}
           </span>
           <span className="diagram-toolbar-meta">
-            {`${layout.nodes.length} クラス · ${layout.edges.length} 関連`}
+            {`${arranged.visible.nodes.length} 型 · ${arranged.visible.edges.length} 関係`}
           </span>
-          {dependsCount > 0 && (
+          {shownSpotlight ? (
+            <>
+              <button type="button" className="ghost-btn small-btn" title="全体の図に戻る (Esc)" onClick={returnToOverview}>
+                ← 全体に戻る
+              </button>
+              <button
+                type="button"
+                className="diagram-spotlight-name"
+                title="集中しているクラスを画面の中央に表示"
+                onClick={() => centerOn(shownSpotlight.centerId, 0)}
+              >
+                <span className="diagram-spotlight-label">集中</span>
+                {centerName}
+              </button>
+              <span className="segmented small" role="group" aria-label="集中する範囲">
+                {REACHES.map(({ value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`segmented-btn${shownSpotlight.reach === value ? ' active' : ''}`}
+                    aria-pressed={shownSpotlight.reach === value}
+                    onClick={() => setViews(previous => ({
+                      ...previous,
+                      spotlight: previous.spotlight && { ...previous.spotlight, reach: value },
+                    }))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </span>
+            </>
+          ) : (
+              <button
+                type="button"
+                className={`ghost-btn small-btn diagram-filter-chip${showAllRelations ? ' active' : ''}`}
+                aria-pressed={showAllRelations}
+                title="ほかの関係をたどれば分かる「引数・戻り値」「利用」の線も表示します。省いた線は、カードにカーソルを合わせると表示されます。"
+                onClick={() => setShowAllRelations(prev => !prev)}
+              >
+                {arranged.visible.impliedEdges.length ? `すべての関係 (+${arranged.visible.impliedEdges.length})` : 'すべての関係'}
+              </button>
+          )}
+          {hasTests && (
             <button
               type="button"
-              className={`ghost-btn small-btn diagram-filter-chip${showDepends ? ' active' : ''}`}
-              aria-pressed={showDepends}
-              title="プロパティ・コンストラクタ経由の参照線を表示 / 非表示"
-              onClick={() => setShowDepends(prev => !prev)}
+              className={`ghost-btn small-btn diagram-filter-chip${showTests ? ' active' : ''}`}
+              aria-pressed={showTests}
+              onClick={() => setShowTests(prev => !prev)}
             >
-              {`参照 (${dependsCount})`}
+              {`テスト (${testCount})`}
             </button>
           )}
-          {diagram.warnings.length > 0 && (
-            <span className="diagram-warning-pill" title={diagram.warnings.join('\n')}>
-              一部省略
+          <span className="diagram-grouping">
+            枠
+            <span className="segmented small" role="group" aria-label="カードをまとめる単位">
+              {GROUPINGS.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`segmented-btn${grouping === value ? ' active' : ''}`}
+                  aria-pressed={grouping === value}
+                  onClick={() => {
+                    setGrouping(value);
+                    setViews(previous => ({
+                      overview: { ...previous.overview, foldedGroupIds: new Set(), offsets: {} },
+                      spotlight: previous.spotlight && {
+                        ...previous.spotlight,
+                        canvas: { ...previous.spotlight.canvas, foldedGroupIds: new Set(), offsets: {} },
+                      },
+                    }));
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
+          </span>
+          {!shownSpotlight && layout.frames.length > 0 && (
+            <button
+              type="button"
+              className={`ghost-btn small-btn diagram-filter-chip${allFolded ? ' active' : ''}`}
+              aria-pressed={allFolded}
+              title="枠を1枚ずつにまとめ、枠どうしの依存だけを表示します。枠をクリックすると個別に開閉できます。"
+              onClick={() => updateCanvas(() => ({ foldedGroupIds: allFolded ? new Set() : new Set(layout.frames.map(frame => frame.id)) }))}
+            >
+              全体構成
+            </button>
+          )}
+          {omissions.length > 0 && (
+            <span className="diagram-warning-pill" title={omissions.join('\n\n')}>
+              {diagram.omittedTypes.length ? `${diagram.omittedTypes.length} 型を省略` : '一部の関係が未確認'}
             </span>
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">{`左クリック: コード · 右クリック: 差分 · ${modLabel}ドラッグ: カード移動 · ;/−/0/F: ズーム`}</span>
+          <span className="diagram-hint">{`カーソル: 関係 · 左クリック: コード · ${optionLabel}クリック: ${shownSpotlight ? '集中の中心を移す' : '集中'} · 右クリック: 差分 · ${modLabel}ドラッグ: カード・枠を移動 · ;/−/0/F: ズーム`}</span>
           {hasCustomOffsets && (
             <button
               type="button"
               className="ghost-btn small-btn"
-              title="ドラッグで動かしたカードを自動配置に戻す"
+              title="ドラッグで動かしたカードと枠を自動配置に戻す"
               onClick={() => {
-                setNodeOffsets({});
-                window.requestAnimationFrame(() => fitToView('initial'));
+                updateCanvas(() => ({ offsets: {} }));
+                window.requestAnimationFrame(fitToView);
               }}
             >
               配置リセット
@@ -792,7 +822,7 @@ export function DiagramView({
               type="button"
               className="ghost-btn small-btn"
               title="全体表示 (F)"
-              onClick={() => fitToView('all')}
+              onClick={fitToView}
             >
               全体表示
             </button>
@@ -802,7 +832,7 @@ export function DiagramView({
 
       <div
         ref={viewportRef}
-        className={`diagram-canvas${draggingCanvas || draggingNodeId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
+        className={`diagram-canvas side-${side}${draggingCanvas || draggingId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -810,53 +840,47 @@ export function DiagramView({
       >
         <div
           className="diagram-stage"
-          style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
+          style={{
+            transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
+            '--diagram-scale': viewport.scale,
+          } as CSSProperties}
         >
           <ClassDiagramSvg
-            diagram={diagram}
             layout={layout}
-            hoveredId={hoveredId}
-            focusedId={focusedNodeId}
-            draggingNodeId={draggingNodeId}
-            onHover={setHoveredId}
-            onNodePointerDown={handleNodePointerDown}
-            onInspect={handleInspectSafe}
-            onJumpToDiff={onJumpToDiff}
+            impliedEdges={impliedEdges}
+            emphasizedIds={emphasizedIds}
+            emphasizedCardId={hoveredId}
+            focusedId={shownCenterId ?? focusedNodeId}
+            centerId={shownCenterId}
+            draggingId={draggingId}
+            onHover={handleHover}
+            onBoxPointerDown={handleBoxPointerDown}
+            onToggleGroup={toggleGroup}
+            onToggleMembers={toggleMembers}
+            onConcentrate={toggleSpotlight}
+            onInspect={handleInspect}
+            onJumpToDiff={handleJumpToDiff}
           />
         </div>
 
-        <div className="diagram-edge-legend" aria-label="矢印の凡例">
-          <span className="diagram-edge-legend-item">
-            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="17" y2="5" className="legend-line kind-extends" />
-              <path d="M 17 1.5 L 25 5 L 17 8.5 Z" className="diagram-marker-hollow" />
-            </svg>
-            <span>継承</span>
-          </span>
-          <span className="diagram-edge-legend-item">
-            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="17" y2="5" className="legend-line kind-implements" />
-              <path d="M 17 1.5 L 25 5 L 17 8.5 Z" className="diagram-marker-hollow" />
-            </svg>
-            <span>実装</span>
-          </span>
-          {hasNestedEdges && (
-            <span className="diagram-edge-legend-item">
-              <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-                <circle cx="5.5" cy="5" r="4" className="diagram-marker-hollow" />
-                <path d="M 5.5 2.8 L 5.5 7.2 M 3.3 5 L 7.7 5" className="diagram-marker-open" />
-                <line x1="9.5" y1="5" x2="25" y2="5" className="legend-line kind-nested" />
-              </svg>
-              <span>内部型</span>
-            </span>
+        <div className="diagram-edge-legend" aria-label="線の凡例">
+          {Object.entries(RELATION_LABELS)
+            .filter(([kind]) => shownRelationKinds.has(kind as keyof typeof RELATION_LABELS))
+            .map(([kind, label]) => (
+              <span key={kind} className="diagram-edge-legend-item">
+                <svg width="28" height="10" viewBox="0 0 28 10" aria-hidden="true" className={`diagram-edge kind-${kind}`}>
+                  <line x1={kind === 'nested' ? 10 : 1} y1="5" x2={kind === 'extends' || kind === 'implements' ? 18 : 27} y2="5" className="diagram-edge-line" />
+                  {kind === 'nested' && <circle cx="5.5" cy="5" r="4" className="diagram-marker-hollow" />}
+                  {kind === 'nested' && <path d="M 5.5 2.8 V 7.2 M 3.3 5 H 7.7" className="diagram-marker-open" />}
+                  {(kind === 'extends' || kind === 'implements') && <path d="M 18 1.5 L 26 5 L 18 8.5 Z" className="diagram-marker-hollow" />}
+                  {(kind === 'holds' || kind === 'signature' || kind === 'uses') && <path d="M 21 1.8 L 27 5 L 21 8.2" className="diagram-marker-open" />}
+                </svg>
+                <span>{label}</span>
+              </span>
+            ))}
+          {hasChangedRelations && (
+            <span className={`diagram-edge-legend-item diagram-changed-relation side-${side}`}>変更行にある関係</span>
           )}
-          <span className={`diagram-edge-legend-item${!showDepends ? ' is-off' : ''}`}>
-            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="23" y2="5" className="legend-line kind-depends" />
-              <path d="M 17.5 1.8 L 24 5 L 17.5 8.2" className="diagram-marker-open" />
-            </svg>
-            <span>参照</span>
-          </span>
         </div>
       </div>
     </div>
