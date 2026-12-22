@@ -1301,7 +1301,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort) 
         signal,
       });
       if (!signal?.aborted) {
-        diagramCacheSet(cacheKey, result);
+        if (result.unansweredLookups === 0) diagramCacheSet(cacheKey, result);
         if (trace) {
           const ms = Math.round(performance.now() - t0);
           console.log(

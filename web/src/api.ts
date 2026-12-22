@@ -162,13 +162,16 @@ export interface AnalysisState {
   stage?: string;
 }
 
+export type MemberVisibility = 'public' | 'internal' | 'protected' | 'private';
+
 export interface ClassDiagramMember {
-  kind: 'property' | 'method';
+  kind: 'entry' | 'property' | 'method';
   name: string;
   signature: string;
+  visibility: MemberVisibility;
   line: number;
   character: number;
-  changed?: boolean;
+  changed: boolean;
 }
 
 export type ClassStereotype =
@@ -192,17 +195,21 @@ export interface ClassDiagramNode {
   line: number;
   character: number;
   status: DiagramDiffStatus;
-  isTest?: boolean;
-  properties: ClassDiagramMember[];
-  methods: ClassDiagramMember[];
+  isTest: boolean;
+  members: ClassDiagramMember[];
 }
+
+export type ClassDiagramEdgeKind = 'extends' | 'implements' | 'nested' | 'holds' | 'signature' | 'uses';
 
 export interface ClassDiagramEdge {
   id: string;
   from: string;
   to: string;
-  kind: 'extends' | 'implements' | 'nested' | 'depends';
-  label?: string;
+  kind: ClassDiagramEdgeKind;
+  via: string[];
+  line: number;
+  character: number;
+  changed: boolean;
 }
 
 export interface ClassDiagram {
@@ -211,8 +218,8 @@ export interface ClassDiagram {
   side: DiagramSide;
   nodes: ClassDiagramNode[];
   edges: ClassDiagramEdge[];
-  truncated: boolean;
-  warnings: string[];
+  omittedTypes: string[];
+  unansweredLookups: number;
 }
 
 export type DiagramResult = ClassDiagram;

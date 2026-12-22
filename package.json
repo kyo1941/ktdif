@@ -26,6 +26,7 @@
     "probe": "node scripts/probe.ts"
   },
   "dependencies": {
+    "elkjs": "^0.12.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

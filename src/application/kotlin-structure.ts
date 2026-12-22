@@ -146,6 +146,10 @@ export class KotlinSource {
     }
     return imports;
   }
+
+  get wildcardImports(): Set<string> {
+    return new Set([...this.code.matchAll(/^[ \t]*import[ \t]+([\p{L}\p{N}_.`]+)\.\*/gmu)].map(match => match[1]));
+  }
 }
 
 function closingBracket(code: string, open: number, limit: number): number {

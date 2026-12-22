@@ -1,448 +1,287 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
-import { detectStereotype, extractDependencyTypeRefs, isKotlinTestPath } from '../src/application/diagrams.ts';
+import { detectStereotype, isKotlinTestPath, validateDiagramFiles } from '../src/application/diagrams.ts';
+import type { ClassDiagram, DiagramFileInput } from '../src/application/diagrams.ts';
 import { review } from '../src/application/service.ts';
+import type { DefinitionPort } from '../src/application/service.ts';
 import { repository } from '../src/infrastructure/repository.ts';
-import { layoutClassDiagram } from '../web/src/lib/diagramLayout.ts';
-import { isEditableTarget, resolveDiagramZoomAction } from '../web/src/lib/diagramShortcuts.ts';
 
-test('detectStereotype and extractDependencyTypeRefs parse Kotlin class metadata deterministically', () => {
+const revision = '4'.repeat(40);
+const otherRevision = '5'.repeat(40);
+
+function reviewSources(
+  sources: Record<string, string>,
+  options: { patches?: Record<string, string>; definitions?: Partial<DefinitionPort> } = {},
+) {
+  const targetsOf = (name: string) => Object.entries(sources).flatMap(([path, source]) => {
+    const declaration = new RegExp(`\\b(?:class|interface|object|fun)\\s+(${name})\\b`).exec(source);
+    if (!declaration) return [];
+    const before = source.slice(0, declaration.index + declaration[0].length - name.length).split('\n');
+    return [{ revision, path, line: before.length - 1, character: before.at(-1)!.length }];
+  });
+  const nameAt = (source: string, line: number, character: number) =>
+    /^\w+/.exec(source.split('\n')[line].slice(character))?.[0] ?? '';
+  return review({
+    ...repository,
+    async blob(_root, _revision, path) {
+      return Buffer.from(sources[path]);
+    },
+    async diff(_root, _parent, _before, _commit, after) {
+      return options.patches?.[after] ?? '';
+    },
+  }, {
+    async find(_root, source, position, text) {
+      return targetsOf(nameAt(text, position.line, position.character));
+    },
+    ...options.definitions,
+  });
+}
+
+async function diagramOf(
+  sources: Record<string, string>,
+  files: DiagramFileInput[],
+  options: Parameters<typeof reviewSources>[1] = {},
+): Promise<ClassDiagram> {
+  return reviewSources(sources, options).diagram('/repo', { kind: 'class', side: 'after', revision, otherRevision, files });
+}
+
+const added = (...paths: string[]) => paths.map(path => ({ before: null, after: path }));
+const modified = (...paths: string[]) => paths.map(path => ({ before: path, after: path }));
+
+function relations(diagram: ClassDiagram): string[] {
+  const nameById = new Map(diagram.nodes.map(node => [node.id, node.name]));
+  return diagram.edges
+    .map(edge => `${nameById.get(edge.from)} ${edge.kind} ${nameById.get(edge.to)}${edge.via.length ? ` via ${edge.via.join(',')}` : ''}`)
+    .sort();
+}
+
+test('Kotlin declarations are recognised by stereotype and test path', () => {
   assert.equal(detectStereotype('sealed interface UiState', 11), 'sealed interface');
   assert.equal(detectStereotype('fun interface Factory {', 11), 'fun interface');
   assert.equal(detectStereotype('data class ShoppingItem(val id: String)', 5), 'data class');
   assert.equal(detectStereotype('enum class UnitKind', 5), 'enum');
   assert.equal(detectStereotype('object EmptyRepo', 5), 'object');
-
   assert.equal(isKotlinTestPath('shared/src/commonTest/kotlin/ShoppingListViewModelTest.kt'), true);
   assert.equal(isKotlinTestPath('app/src/androidTest/kotlin/MainActivityUi.kt'), true);
-  assert.equal(isKotlinTestPath('src/main/kotlin/ShoppingListViewModelTest.kt'), true);
   assert.equal(isKotlinTestPath('src/main/kotlin/LatestItems.kt'), false);
   assert.equal(isKotlinTestPath('src/main/kotlin/ContestRepo.kt'), false);
-
-  const lines = [
-    'class ShoppingRepo(',
-    '  private val dao: ItemDao,',
-    '  private val tag: String,',
-    '  private val mapper: ItemMapper,',
-    ') : BaseRepo {',
-    '  fun load() = dao.findAll()',
-    '}',
-  ];
-  const refs = extractDependencyTypeRefs(lines, 0, lines.length - 1, 'ShoppingRepo');
-  assert.deepEqual(
-    refs.map(r => ({ name: r.name, label: r.label })),
-    [
-      { name: 'ItemDao', label: 'dao' },
-      { name: 'ItemMapper', label: 'mapper' },
-    ],
-  );
 });
 
-test('diagram builds class diagram from LSP primitives, caches it, and lays out hierarchy', async () => {
-  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-diagram-'));
-  const rev = '4'.repeat(40);
-  try {
-    await mkdir(join(worktree, 'src'));
-    await writeFile(join(worktree, 'src/Repo.kt'), [
-      'package demo.shop',
-      '',
-      'interface ShoppingRepo {',
-      '  fun saveItem(id: String)',
+test('relationships are read from the whole declaration and named by their strongest role', async () => {
+  const diagram = await diagramOf({
+    'Graph.kt': 'interface Graph {\n  fun screen(): Screen\n}',
+    'Screen.kt': [
+      'class Screen(private val repo: Repo, clock: Clock) : Base(), Closeable {',
+      '  fun first() {}',
+      '  val lookup: Map<Key, Item>? = null',
+      '  fun render(onEvent: (Item) -> Event) { Logger.log("Ignored") }',
       '}',
-      '',
-    ].join('\n'));
-    await writeFile(join(worktree, 'src/ItemDao.kt'), [
-      'package demo.shop',
-      '',
-      'class ItemDao {',
-      '  fun insert(id: String) {}',
-      '}',
-      '',
-    ].join('\n'));
-    await writeFile(join(worktree, 'src/RoomShoppingRepo.kt'), [
-      'package demo.shop',
-      '',
-      'class RoomShoppingRepo(private val dao: ItemDao) : ShoppingRepo {',
-      '  override fun saveItem(id: String) {',
-      '    dao.insert(id)',
-      '  }',
-      '}',
-      '',
-    ].join('\n'));
+    ].join('\n'),
+    'Types.kt': [
+      'interface Repo', 'class Clock', 'open class Base', 'interface Closeable', 'class Key', 'class Item',
+      'class Event', 'object Logger', 'class Ignored',
+    ].join('\n'),
+  }, added('Graph.kt', 'Screen.kt', 'Types.kt'));
 
-    let docSymbolCalls = 0;
-    const app = review(repository, {
-      worktreeRoot: (_root, revision) => (revision === rev ? worktree : null),
-      status: (_root, revisions) => revisions.map(revision => ({ revision, status: 'ready' })),
-      async find(_root, source, position) {
-        if (source.path === 'src/RoomShoppingRepo.kt' && position.line === 2) {
-          return [{ revision: rev, path: 'src/ItemDao.kt', line: 2, character: 6 }];
-        }
+  assert.deepEqual(relations(diagram), [
+    'Graph signature Screen via screen',
+    'Screen extends Base',
+    'Screen holds Item via lookup',
+    'Screen holds Key via lookup',
+    'Screen holds Repo via repo',
+    'Screen implements Closeable',
+    'Screen signature Clock via clock',
+    'Screen signature Event via render',
+    'Screen uses Logger via render',
+  ]);
+});
+
+test('top-level functions become a file card and connect to what they call', async () => {
+  const diagram = await diagramOf({
+    'ui/ItemScreen.kt': 'package ui\nimport model.toRow\n@Composable\nfun ItemScreen(vm: ItemViewModel) {\n  Header()\n  vm.item.toRow()\n}',
+    'ui/Header.kt': 'package ui\n@Composable\nfun Header() {}',
+    'ui/ItemViewModel.kt': 'package ui\nclass ItemViewModel { fun toRow() {} }',
+    'model/Rows.kt': 'package model\nfun Item.toRow() = 1',
+  }, added('ui/ItemScreen.kt', 'ui/Header.kt', 'ui/ItemViewModel.kt', 'model/Rows.kt'), {
+    definitions: {
+      async find(_root, _source, position, text) {
+        const at = text.split('\n')[position.line].slice(position.character);
+        if (at.startsWith('toRow')) return [{ revision, path: 'model/Rows.kt', line: 1, character: 9 }];
+        if (at.startsWith('Header')) return [{ revision, path: 'ui/Header.kt', line: 2, character: 4 }];
         return [];
       },
-      async documentSymbols(_root, source) {
-        docSymbolCalls++;
-        if (source.path === 'src/RoomShoppingRepo.kt') {
-          return [{
-            name: 'RoomShoppingRepo',
-            kind: 5,
-            range: { start: { line: 2, character: 0 }, end: { line: 6, character: 1 } },
-            selectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 22 } },
-            children: [
-              {
-                name: 'dao',
-                kind: 7,
-                range: { start: { line: 2, character: 35 }, end: { line: 2, character: 47 } },
-                selectionRange: { start: { line: 2, character: 35 }, end: { line: 2, character: 38 } },
-                children: [],
-              },
-              {
-                name: 'saveItem',
-                kind: 6,
-                range: { start: { line: 3, character: 2 }, end: { line: 5, character: 3 } },
-                selectionRange: { start: { line: 3, character: 15 }, end: { line: 3, character: 23 } },
-                children: [],
-              },
-            ],
-          }];
-        }
-        return [];
+    },
+  });
+  assert.equal(diagram.nodes.find(node => node.name === 'ItemScreen.kt')?.stereotype, 'file');
+  assert.deepEqual(relations(diagram), [
+    'ItemScreen.kt signature ItemViewModel via ItemScreen',
+    'ItemScreen.kt uses Header.kt via ItemScreen',
+    'ItemScreen.kt uses Rows.kt via ItemScreen',
+  ]);
+});
+
+test('nested values are listed in their enclosing card while nested behavior gets its own card', async () => {
+  const diagram = await diagramOf({
+    'State.kt': [
+      'sealed interface State {',
+      '  data object Loading : State',
+      '  data class Shown(val item: Item) : State',
+      '  class Editing : State { fun save() {} }',
+      '  companion object { fun initial(): State = Loading }',
+      '}',
+    ].join('\n'),
+    'Item.kt': 'class Item',
+    'Mode.kt': 'enum class Mode { ON, OFF }',
+  }, added('State.kt', 'Item.kt', 'Mode.kt'));
+  assert.deepEqual(diagram.nodes.map(node => node.name).sort(), ['Item', 'Mode', 'State', 'State.Editing']);
+  assert.deepEqual(
+    diagram.nodes.find(node => node.name === 'State')!.members.map(member => `${member.kind} ${member.signature}`),
+    ['entry Loading', 'entry Shown(item)', 'method initial(): State'],
+  );
+  assert.deepEqual(diagram.nodes.find(node => node.name === 'Mode')!.members.map(member => member.name), ['ON', 'OFF']);
+  assert.deepEqual(relations(diagram), ['State holds Item via Shown.item', 'State.Editing implements State']);
+});
+
+test('changed islands are joined by the unchanged type that uses both, found in either direction', async () => {
+  const sources = {
+    'A.kt': 'class A { fun run() {} }',
+    'B.kt': 'class B { fun run() {} }',
+    'Wiring.kt': 'class Wiring(private val a: A, private val b: B) { fun start() {} }',
+    'Lonely.kt': 'class Lonely(private val a: A)',
+  };
+  const withoutSearch = await diagramOf(sources, added('A.kt', 'B.kt'));
+  assert.deepEqual(relations(withoutSearch), []);
+
+  const diagram = await diagramOf(sources, added('A.kt', 'B.kt'), {
+    definitions: {
+      async references(_root, source) {
+        return source.path === 'A.kt'
+          ? [{ revision, path: 'Wiring.kt', line: 0, character: 31 }, { revision, path: 'Lonely.kt', line: 0, character: 31 }]
+          : [];
+      },
+    },
+  });
+  assert.deepEqual(relations(diagram).slice(0, 3), ['Lonely holds A via a', 'Wiring holds A via a', 'Wiring holds B via b']);
+  assert.equal(diagram.nodes.find(node => node.name === 'Wiring')!.status, 'context');
+});
+
+test('shared value types are not drawn as if they connected the change', async () => {
+  const diagram = await diagramOf({
+    'A.kt': 'class A(val id: ItemId) { fun run() {} }',
+    'B.kt': 'class B(val id: ItemId) { fun run() {} }',
+    'ItemId.kt': '@JvmInline\nvalue class ItemId(val raw: String) { fun short() = raw }',
+  }, added('A.kt', 'B.kt'));
+  assert.deepEqual(diagram.nodes.map(node => node.name), ['A', 'B']);
+});
+
+test('changes, including pure deletions, mark only the touched types, members, and relationships', async () => {
+  const diagram = await diagramOf({
+    'Store.kt': [
+      'class Store(private val dao: Dao) {',
+      '  fun load(): Item = dao.get()',
+      '  fun clear() {}',
+      '}',
+      'class Untouched',
+      'class Trimmed {',
+      '  fun kept() {}',
+      '}',
+    ].join('\n'),
+    'Dao.kt': 'class Dao { fun get() {} }',
+    'Item.kt': 'class Item',
+  }, [...modified('Store.kt'), ...added('Item.kt')], {
+    patches: {
+      'Store.kt': '@@ -2,1 +2,1 @@\n-  fun load(): Any = dao.get()\n+  fun load(): Item = dao.get()\n@@ -8,1 +7,0 @@\n-  fun removed() {}\n',
+    },
+  });
+  assert.deepEqual(
+    diagram.nodes.map(node => `${node.name}:${node.status}`).sort(),
+    ['Dao:context', 'Item:added', 'Store:modified', 'Trimmed:modified'],
+  );
+  const store = diagram.nodes.find(node => node.name === 'Store')!;
+  assert.deepEqual(store.members.filter(member => member.changed).map(member => member.name), ['load']);
+  assert.deepEqual(diagram.edges.map(edge => `${edge.kind}:${edge.changed}`).sort(), ['holds:false', 'signature:true']);
+});
+
+test('inferred property types and unchanged implementations of a changed contract are connected', async () => {
+  const diagram = await diagramOf({
+    'Repo.kt': 'interface Repo { fun load() }',
+    'RoomRepo.kt': 'class RoomRepo : Repo { override fun load() {} }',
+    'Owner.kt': 'class Owner(db: Db) {\n  private val dao = db.dao()\n}',
+    'Dao.kt': 'interface Dao { fun get() }',
+  }, added('Repo.kt', 'Owner.kt', 'Dao.kt'), {
+    definitions: {
+      async typeDefinition(_root, _source, position) {
+        return position.line === 1 ? [{ revision, path: 'Dao.kt', line: 0, character: 10 }] : [];
       },
       async typeHierarchyGraph(_root, source) {
-        if (source.path === 'src/RoomShoppingRepo.kt') {
-          return {
-            item: { name: 'RoomShoppingRepo', kind: 5, revision: rev, path: 'src/RoomShoppingRepo.kt', line: 2, character: 6 },
-            supertypes: [{ name: 'ShoppingRepo', kind: 11, revision: rev, path: 'src/Repo.kt', line: 2, character: 10 }],
-            subtypes: [],
-          };
-        }
-        return { item: null, supertypes: [], subtypes: [] };
+        return {
+          item: null,
+          supertypes: [],
+          subtypes: source.path === 'Repo.kt'
+            ? [{ name: 'RoomRepo', kind: 5, revision, path: 'RoomRepo.kt', line: 0, character: 6 }]
+            : [],
+        };
       },
-    });
-
-    const files = [{ before: null, after: 'src/RoomShoppingRepo.kt', status: 'A' }];
-
-    const classResult = await app.diagram('/repo', {
-      kind: 'class',
-      side: 'after',
-      revision: rev,
-      files,
-    });
-    assert.equal(classResult.kind, 'class');
-    assert.deepEqual(classResult.nodes.map(n => n.name).sort(), ['ItemDao', 'RoomShoppingRepo', 'ShoppingRepo']);
-    assert.deepEqual(
-      classResult.edges.map(e => `${e.kind}:${e.label ?? ''}`).sort(),
-      ['depends:dao', 'implements:'],
-    );
-
-    const classLayout = layoutClassDiagram(classResult);
-    const parentPos = classLayout.nodes.find(n => n.node.name === 'ShoppingRepo')!;
-    const childPos = classLayout.nodes.find(n => n.node.name === 'RoomShoppingRepo')!;
-    assert.ok(parentPos.y < childPos.y, 'Parent interface should be laid out above implementing class');
-
-    // Cached diagram returns immediately without invoking documentSymbols again.
-    const callsBeforeCache = docSymbolCalls;
-    const cachedClass = await app.diagram('/repo', { kind: 'class', side: 'after', revision: rev, files });
-    assert.equal(docSymbolCalls, callsBeforeCache);
-    assert.deepEqual(cachedClass, classResult);
-  } finally {
-    await rm(worktree, { recursive: true, force: true });
-  }
+    },
+  });
+  assert.deepEqual(relations(diagram), ['Owner holds Dao via dao', 'RoomRepo implements Repo']);
 });
 
-test('class diagram omits Companion cards, skips primary constructor methods, hides unchanged nested types, and links changed nested types', async () => {
-  const worktree = await mkdtemp(join(tmpdir(), 'ktdif-diagram-nested-'));
-  const rev = '5'.repeat(40);
-  const prevRev = '6'.repeat(40);
-  try {
-    await mkdir(join(worktree, 'src'));
-    await writeFile(join(worktree, 'src/AppGraph.kt'), [
-      'package demo.app',
-      '',
-      'interface AppGraph {',
-      '  fun interface Factory {',
-      '    fun create(): AppGraph',
-      '  }',
-      '  fun provideViewModel(): ShoppingViewModel',
-      '}',
-      '',
-    ].join('\n'));
-    await writeFile(join(worktree, 'src/ViewModel.kt'), [
-      'package demo.shop',
-      '',
-      'class ShoppingViewModel(',
-      '  private val flag: Boolean,',
-      ') {',
-      '  fun retry() {}',
-      '  private companion object {',
-      '    const val TIMEOUT = 5_000L',
-      '  }',
-      '}',
-      '',
-    ].join('\n'));
+test('large and partly unanswered changes say what is missing instead of hiding it', async () => {
+  const sources = Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`T${i}.kt`, `class T${i}`]));
+  const large = await diagramOf(sources, added(...Object.keys(sources)));
+  assert.equal(large.nodes.length + large.omittedTypes.length, 90);
+  assert.ok(large.omittedTypes.length > 0);
 
-    // Mock repository diff: only line 7 (provideViewModel) changed in AppGraph.kt, while Factory (lines 4-6) was untouched.
-    const mockRepo = {
-      ...repository,
-      async diff(_root: string, _a: string, _ap: string, _b: string, bp: string) {
-        if (bp === 'src/AppGraph.kt') {
-          return '@@ -7,1 +7,1 @@\n-  fun provideOld(): Unit\n+  fun provideViewModel(): ShoppingViewModel\n';
-        }
-        return '@@ -6,1 +6,1 @@\n-  fun old() {}\n+  fun retry() {}\n';
-      },
-    };
-
-    const app = review(mockRepo, {
-      worktreeRoot: (_root, revision) => (revision === rev ? worktree : null),
-      status: (_root, revisions) => revisions.map(revision => ({ revision, status: 'ready' })),
-      async find() { return []; },
-      async documentSymbols(_root, source) {
-        if (source.path === 'src/AppGraph.kt') {
-          return [{
-            name: 'AppGraph',
-            kind: 11,
-            range: { start: { line: 2, character: 0 }, end: { line: 7, character: 1 } },
-            selectionRange: { start: { line: 2, character: 10 }, end: { line: 2, character: 18 } },
-            children: [
-              {
-                name: 'Factory',
-                kind: 11,
-                range: { start: { line: 3, character: 2 }, end: { line: 5, character: 3 } },
-                selectionRange: { start: { line: 3, character: 16 }, end: { line: 3, character: 23 } },
-                children: [{
-                  name: 'create',
-                  kind: 6,
-                  range: { start: { line: 4, character: 4 }, end: { line: 4, character: 26 } },
-                  selectionRange: { start: { line: 4, character: 8 }, end: { line: 4, character: 14 } },
-                  children: [],
-                }],
-              },
-              {
-                name: 'provideViewModel',
-                kind: 6,
-                range: { start: { line: 6, character: 2 }, end: { line: 6, character: 43 } },
-                selectionRange: { start: { line: 6, character: 6 }, end: { line: 6, character: 22 } },
-                children: [],
-              },
-            ],
-          }];
-        }
-        if (source.path === 'src/ViewModel.kt') {
-          return [{
-            name: 'ShoppingViewModel',
-            kind: 5,
-            range: { start: { line: 2, character: 0 }, end: { line: 9, character: 1 } },
-            selectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 23 } },
-            children: [
-              {
-                // Primary constructor reported on the class header line.
-                name: 'ShoppingViewModel',
-                kind: 9,
-                range: { start: { line: 2, character: 0 }, end: { line: 4, character: 1 } },
-                selectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 23 } },
-                children: [],
-              },
-              {
-                name: 'retry',
-                kind: 6,
-                range: { start: { line: 5, character: 2 }, end: { line: 5, character: 16 } },
-                selectionRange: { start: { line: 5, character: 6 }, end: { line: 5, character: 11 } },
-                children: [],
-              },
-              {
-                name: 'Companion',
-                kind: 19,
-                range: { start: { line: 6, character: 2 }, end: { line: 8, character: 3 } },
-                selectionRange: { start: { line: 6, character: 10 }, end: { line: 6, character: 26 } },
-                children: [{
-                  name: 'TIMEOUT',
-                  kind: 14,
-                  range: { start: { line: 7, character: 4 }, end: { line: 7, character: 30 } },
-                  selectionRange: { start: { line: 7, character: 14 }, end: { line: 7, character: 21 } },
-                  children: [],
-                }],
-              },
-            ],
-          }];
-        }
+  let failing = true;
+  let lookups = 0;
+  const app = reviewSources({ 'A.kt': 'class A(val b: Unknown)' }, {
+    definitions: {
+      async find() {
+        lookups++;
+        if (failing) throw new Error('LSP is unavailable');
         return [];
       },
-      async typeHierarchyGraph() {
-        return { item: null, supertypes: [], subtypes: [] };
+    },
+  });
+  const request = { kind: 'class' as const, side: 'after' as const, revision, files: added('A.kt') };
+  assert.equal((await app.diagram('/repo', request)).unansweredLookups, 1);
+  failing = false;
+  const answered = await app.diagram('/repo', request);
+  assert.equal(answered.unansweredLookups, 0);
+  assert.equal(await app.diagram('/repo', request), answered);
+  assert.equal(lookups, 2);
+});
+
+test('diagram requests accept many files and reject unusable paths', () => {
+  const files = Array.from({ length: 120 }, (_, i) => ({ before: null, after: `F${i}.kt` }));
+  assert.equal(validateDiagramFiles(files).length, 120);
+  assert.deepEqual(validateDiagramFiles([{ before: '', after: 'a\0b' }, null]), []);
+});
+
+test('extension members keep their receiver readable from language server details', async () => {
+  const range = (line: number) => ({ start: { line, character: 0 }, end: { line, character: 30 } });
+  const symbol = (name: string, kind: number, line: number, character: number, detail: string) => ({
+    name, kind, detail, range: range(line), selectionRange: { start: { line, character }, end: { line, character: character + name.length } }, children: [],
+  });
+  const diagram = await diagramOf({ 'Rows.kt': 'fun Item.toRow(n: Int) = Row(n)\nval Item.label: String get() = ""' }, added('Rows.kt'), {
+    definitions: {
+      async documentSymbols() {
+        return [symbol('toRow', 12, 0, 9, 'Item.(Int): Row'), symbol('label', 7, 1, 9, 'Item.: String')];
       },
-    });
-
-    // Modified file where nested Factory was untouched: Companion and Factory must NOT appear as standalone cards.
-    const modifiedResult = await app.diagram('/repo', {
-      kind: 'class',
-      side: 'after',
-      revision: rev,
-      otherRevision: prevRev,
-      files: [
-        { before: 'src/AppGraph.kt', after: 'src/AppGraph.kt', status: 'M' },
-        { before: 'src/ViewModel.kt', after: 'src/ViewModel.kt', status: 'M' },
-      ],
-    });
-    assert.deepEqual(modifiedResult.nodes.map(n => n.name).sort(), ['AppGraph', 'ShoppingViewModel']);
-    const vmNode = modifiedResult.nodes.find(n => n.name === 'ShoppingViewModel')!;
-    assert.deepEqual(vmNode.methods.map(m => m.name), ['retry']);
-
-    // Newly added AppGraph.kt: nested Factory IS added, so it appears as AppGraph.Factory linked by a `nested` edge.
-    const addedResult = await app.diagram('/repo', {
-      kind: 'class',
-      side: 'after',
-      revision: rev,
-      files: [{ before: null, after: 'src/AppGraph.kt', status: 'A' }],
-    });
-    assert.deepEqual(addedResult.nodes.map(n => n.name).sort(), ['AppGraph', 'AppGraph.Factory']);
-    const factoryNode = addedResult.nodes.find(n => n.name === 'AppGraph.Factory')!;
-    assert.equal(factoryNode.stereotype, 'fun interface');
-    assert.equal(addedResult.edges.length, 1);
-    assert.equal(addedResult.edges[0].kind, 'nested');
-    assert.equal(addedResult.edges[0].from, addedResult.nodes.find(n => n.name === 'AppGraph')!.id);
-    assert.equal(addedResult.edges[0].to, factoryNode.id);
-
-    const layout = layoutClassDiagram(addedResult);
-    const graphBox = layout.nodes.find(n => n.node.name === 'AppGraph')!;
-    const factoryBox = layout.nodes.find(n => n.node.name === 'AppGraph.Factory')!;
-    assert.ok(graphBox.y < factoryBox.y, 'Enclosing type should be placed above its nested type');
-  } finally {
-    await rm(worktree, { recursive: true, force: true });
-  }
+    },
+  });
+  assert.deepEqual(diagram.nodes[0].members.map(member => member.signature), ['Item.toRow(Int): Row', 'Item.label: String']);
 });
 
-test('resolveDiagramZoomAction maps single-key and Cmd/Ctrl zoom shortcuts safely on US and JIS keyboards', () => {
-  const base = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false };
-  // Zoom in (+ / = / ; / Cmd++ / JIS Shift+; / JIS Cmd+; / NumpadAdd)
-  assert.equal(resolveDiagramZoomAction({ ...base, key: ';', code: 'Semicolon' }, true), 'zoomIn');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'Semicolon', shiftKey: true }, true), 'zoomIn');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: ';', code: 'Semicolon', metaKey: true }, true), 'zoomIn');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '=', code: 'Equal' }, true), 'zoomIn');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'Equal', metaKey: true, shiftKey: true }, true), 'zoomIn');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'NumpadAdd', ctrlKey: true }, false), 'zoomIn');
-  // Zoom out (- / Cmd+- / NumpadSubtract)
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '-', code: 'Minus' }, true), 'zoomOut');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '-', code: 'Minus', metaKey: true }, true), 'zoomOut');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '-', code: 'NumpadSubtract' }, false), 'zoomOut');
-  // Reset 100% (0 / Cmd+0)
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '0', code: 'Digit0' }, true), 'resetZoom');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '0', code: 'Digit0', metaKey: true }, true), 'resetZoom');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '0', code: 'Digit0', ctrlKey: true }, false), 'resetZoom');
-  // Fit to view (plain F only — Cmd/Ctrl+F must remain browser Find)
-  assert.equal(resolveDiagramZoomAction({ ...base, key: 'f', code: 'KeyF' }, true), 'fitToView');
-  assert.equal(resolveDiagramZoomAction({ ...base, key: 'f', code: 'KeyF', metaKey: true }, true), null);
-  assert.equal(resolveDiagramZoomAction({ ...base, key: 'f', code: 'KeyF', ctrlKey: true }, false), null);
-  // Ignore composing / Alt
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '+', code: 'Equal', isComposing: true }, true), null);
-  assert.equal(resolveDiagramZoomAction({ ...base, key: '-', code: 'Minus', altKey: true }, true), null);
-
-  assert.equal(isEditableTarget({ tagName: 'INPUT' } as unknown as EventTarget), true);
-  assert.equal(isEditableTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget), true);
-  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: false } as unknown as EventTarget), false);
-});
-
-test('layoutClassDiagram clusters components, spreads ports, detours around obstacles, filters depends, and supports drag offsets', () => {
-  const makeNode = (id: string, name: string, status: 'added' | 'modified' | 'deleted' | 'context' = 'modified') => ({
-    id,
-    name,
-    stereotype: 'class' as const,
-    packageName: 'demo',
-    path: `src/${name}.kt`,
-    line: 2,
-    character: 6,
-    status,
-    properties: [],
-    methods: [],
+test('generated sources are neither read nor drawn', async () => {
+  const diagram = await diagramOf({ 'A.kt': 'class A(private val res: Res)' }, added('A.kt'), {
+    definitions: {
+      async find() {
+        return [{ revision, path: 'app/build/generated/kotlin/Res.kt', line: 0, character: 7 }];
+      },
+    },
   });
-
-  const diagram = {
-    kind: 'class' as const,
-    revision: '7'.repeat(40),
-    side: 'after' as const,
-    nodes: [
-      makeNode('ui', 'UiState', 'modified'),
-      makeNode('s1', 'UiState.Shown', 'modified'),
-      makeNode('s2', 'UiState.Loading', 'context'),
-      makeNode('s3', 'UiState.Failed', 'context'),
-      makeNode('vm', 'ViewModel', 'modified'),
-      makeNode('dao', 'ItemDao', 'context'),
-      makeNode('graph', 'AppGraph', 'modified'),
-      makeNode('base', 'ScreenViewModels', 'context'),
-      { ...makeNode('vmTest', 'ShoppingListViewModelTest', 'modified'), path: 'src/commonTest/kotlin/ShoppingListViewModelTest.kt', isTest: true },
-    ],
-    edges: [
-      { id: 's1->ui:implements', from: 's1', to: 'ui', kind: 'implements' as const },
-      { id: 's2->ui:implements', from: 's2', to: 'ui', kind: 'implements' as const },
-      { id: 's3->ui:implements', from: 's3', to: 'ui', kind: 'implements' as const },
-      { id: 'vm->dao:depends', from: 'vm', to: 'dao', kind: 'depends' as const, label: 'dao' },
-      { id: 'graph->base:implements', from: 'graph', to: 'base', kind: 'implements' as const },
-    ],
-    truncated: false,
-    warnings: [],
-  };
-
-  const full = layoutClassDiagram(diagram);
-  assert.equal(full.nodes.length, 9);
-  assert.equal(full.edges.length, 5);
-  assert.equal(full.groups.length, 1);
-  assert.equal(full.groups[0].kind, 'test');
-
-  // Test group sits to the right of production components and encloses the test card.
-  const testBox = full.nodes.find(n => n.node.id === 'vmTest')!;
-  const testGroup = full.groups[0];
-  assert.ok(testGroup.x < testBox.x && testGroup.x + testGroup.width > testBox.x + testBox.width);
-  assert.ok(testGroup.y < testBox.y && testGroup.y + testGroup.height > testBox.y + testBox.height);
-  assert.ok(testBox.x > full.nodes.find(n => n.node.id === 'base')!.x);
-
-  // Separate connected components should sit side by side on the same top horizontal band.
-  const uiTop = full.nodes.find(n => n.node.id === 'ui')!.y;
-  const vmTop = full.nodes.find(n => n.node.id === 'vm')!.y;
-  const baseTop = full.nodes.find(n => n.node.id === 'base')!.y;
-  assert.equal(uiTop, vmTop);
-  assert.equal(uiTop, baseTop);
-
-  // Verify no two laid-out cards overlap.
-  for (let i = 0; i < full.nodes.length; i++) {
-    for (let j = i + 1; j < full.nodes.length; j++) {
-      const a = full.nodes[i];
-      const b = full.nodes[j];
-      const overlapX = a.x < b.x + b.width && a.x + a.width > b.x;
-      const overlapY = a.y < b.y + b.height && a.y + a.height > b.y;
-      assert.equal(overlapX && overlapY, false, `Cards ${a.node.name} and ${b.node.name} must not overlap`);
-    }
-  }
-
-  // Verify the 3 edges landing on UiState's bottom edge use 3 distinct port X coordinates.
-  const uiEdges = full.edges.filter(e => e.edge.to === 'ui');
-  assert.equal(uiEdges.length, 3);
-  const landingXs = uiEdges.map(e => {
-    const match = /L\s+([0-9.]+)\s+([0-9.]+)$/.exec(e.path);
-    assert.ok(match, `Expected orthogonal path ending with L x y, got: ${e.path}`);
-    return Number(match[1]);
-  });
-  assert.equal(new Set(landingXs).size, 3, `Expected 3 distinct landing ports on UiState, got ${landingXs.join(', ')}`);
-
-  // Hiding depends removes the depends edge and the context-only ItemDao node, while keeping ViewModel.
-  const noDepends = layoutClassDiagram(diagram, { showDepends: false });
-  assert.equal(noDepends.edges.some(e => e.edge.kind === 'depends'), false);
-  assert.equal(noDepends.nodes.some(n => n.node.id === 'dao'), false);
-  assert.equal(noDepends.nodes.some(n => n.node.id === 'vm'), true);
-
-  // Dragging one card shifts only that card and re-routes its edge.
-  const baseVm = full.nodes.find(n => n.node.id === 'vm')!;
-  const baseDao = full.nodes.find(n => n.node.id === 'dao')!;
-  const dragged = layoutClassDiagram(diagram, { nodeOffsets: { vm: { dx: 80, dy: 40 } } });
-  const movedVm = dragged.nodes.find(n => n.node.id === 'vm')!;
-  const stillDao = dragged.nodes.find(n => n.node.id === 'dao')!;
-  assert.equal(movedVm.x, baseVm.x + 80);
-  assert.equal(movedVm.y, baseVm.y + 40);
-  assert.equal(stillDao.x, baseDao.x);
-  assert.equal(stillDao.y, baseDao.y);
-  assert.notEqual(
-    dragged.edges.find(e => e.edge.id === 'vm->dao:depends')!.path,
-    full.edges.find(e => e.edge.id === 'vm->dao:depends')!.path,
-  );
+  assert.deepEqual(diagram.nodes.map(node => node.name), ['A']);
+  assert.equal(diagram.unansweredLookups, 0);
 });

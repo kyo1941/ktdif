@@ -6,9 +6,13 @@ import type {
   SourcePosition,
   SourceRevision,
 } from '../api';
+import { ClassDiagramSvg, RELATION_LABELS } from './ClassDiagramSvg';
+import type { DiagramLocation } from './ClassDiagramSvg';
 import type { RevisionAnalysisState } from '../hooks/useAnalysis';
-import { layoutClassDiagram } from '../lib/diagramLayout';
-import type { ClassDiagramLayout } from '../lib/diagramLayout';
+import { connectDirectly, layoutClassDiagram, moveCards } from '../lib/diagramLayout';
+import type { CardOffset, ClassDiagramLayout } from '../lib/diagramLayout';
+import { selectVisibleDiagram } from '../lib/diagramRelations';
+import type { VisibleDiagram } from '../lib/diagramRelations';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
 
 export interface DiagramInspectTarget {
@@ -35,287 +39,10 @@ interface DiagramViewProps {
   onJumpToDiff: (target: DiagramInspectTarget) => void;
 }
 
-function truncateSvgText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return text.slice(0, Math.max(1, maxChars - 1)) + '…';
-}
-
-function statusBadgeLabel(status: 'added' | 'modified' | 'deleted' | 'context'): string | null {
-  if (status === 'added') return '追加';
-  if (status === 'modified') return '変更';
-  if (status === 'deleted') return '削除';
-  return null;
-}
-
-function ClassDiagramSvg({
-  diagram,
-  layout,
-  hoveredId,
-  focusedId,
-  draggingNodeId,
-  onHover,
-  onNodePointerDown,
-  onInspect,
-  onJumpToDiff,
-}: {
-  diagram: ClassDiagram;
-  layout: ClassDiagramLayout;
-  hoveredId: string | null;
-  focusedId: string | null;
-  draggingNodeId: string | null;
-  onHover: (id: string | null) => void;
-  onNodePointerDown: (nodeId: string, event: ReactPointerEvent<SVGGElement>) => void;
-  onInspect: (target: DiagramInspectTarget) => void;
-  onJumpToDiff: (target: DiagramInspectTarget) => void;
-}) {
-  const connectedNodes = useMemo(() => {
-    if (!hoveredId) return null;
-    const set = new Set<string>([hoveredId]);
-    for (const { edge } of layout.edges) {
-      if (edge.from === hoveredId) set.add(edge.to);
-      if (edge.to === hoveredId) set.add(edge.from);
-    }
-    return set;
-  }, [hoveredId, layout.edges]);
-
-  return (
-    <svg
-      className="diagram-svg"
-      width={layout.width}
-      height={layout.height}
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      role="img"
-      aria-label="Kotlin クラス図"
-    >
-      <defs>
-        <marker id="kt-arrow-extends" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto">
-          <path d="M 1 1 L 11 6 L 1 11 Z" className="diagram-marker-hollow" />
-        </marker>
-        <marker id="kt-arrow-implements" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto">
-          <path d="M 1 1 L 11 6 L 1 11 Z" className="diagram-marker-hollow" />
-        </marker>
-        <marker id="kt-marker-nested" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="10" markerHeight="10" orient="auto">
-          <circle cx="6" cy="6" r="4.5" className="diagram-marker-hollow" />
-          <path d="M 6 3.5 L 6 8.5 M 3.5 6 L 8.5 6" className="diagram-marker-open" />
-        </marker>
-        <marker id="kt-arrow-depends" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
-          <path d="M 1 1.5 L 9 5 L 1 8.5" className="diagram-marker-open" />
-        </marker>
-      </defs>
-
-      <g className="diagram-groups">
-        {layout.groups.map(group => (
-          <g key={group.id} className={`diagram-group kind-${group.kind}`}>
-            <rect
-              x={group.x}
-              y={group.y}
-              width={group.width}
-              height={group.height}
-              rx={14}
-              className="diagram-group-bg"
-            />
-            <text x={group.x + 14} y={group.y + 20} className="diagram-group-label">
-              {group.label}
-            </text>
-          </g>
-        ))}
-      </g>
-
-      <g className="diagram-edges">
-        {layout.edges.map(({ edge, path, labelX, labelY }) => {
-          const highlighted = hoveredId ? (edge.from === hoveredId || edge.to === hoveredId) : false;
-          const dimmed = Boolean(hoveredId && !highlighted);
-          const markerEnd = edge.kind === 'extends'
-            ? 'url(#kt-arrow-extends)'
-            : edge.kind === 'implements'
-              ? 'url(#kt-arrow-implements)'
-              : edge.kind === 'nested'
-                ? undefined
-                : 'url(#kt-arrow-depends)';
-          const markerStart = edge.kind === 'nested' ? 'url(#kt-marker-nested)' : undefined;
-          return (
-            <g
-              key={edge.id}
-              className={`diagram-edge kind-${edge.kind}${highlighted ? ' highlighted' : ''}${dimmed ? ' dimmed' : ''}`}
-            >
-              <path d={path} fill="none" markerStart={markerStart} markerEnd={markerEnd} />
-              {edge.label && (
-                <text x={labelX} y={labelY} textAnchor="middle" className="diagram-edge-label">
-                  {truncateSvgText(edge.label, 18)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </g>
-
-      <g className="diagram-nodes">
-        {layout.nodes.map(box => {
-          const { node } = box;
-          const dimmed = Boolean(connectedNodes && !connectedNodes.has(node.id));
-          const isFocused = focusedId === node.id;
-          const isDragging = draggingNodeId === node.id;
-          const badge = statusBadgeLabel(node.status);
-          const propsY = box.y + box.headerHeight;
-          const methodsY = propsY + box.propsHeight;
-          const maxMemberChars = Math.max(18, Math.floor((box.width - 28) / 6.7));
-
-          return (
-            <g
-              key={node.id}
-              className={`diagram-class-node status-${node.status}${dimmed ? ' dimmed' : ''}${isFocused ? ' focused' : ''}${isDragging ? ' dragging' : ''}`}
-              onPointerDown={event => onNodePointerDown(node.id, event)}
-              onMouseEnter={() => {
-                if (!draggingNodeId) onHover(node.id);
-              }}
-              onMouseLeave={() => {
-                if (!draggingNodeId) onHover(null);
-              }}
-              onClick={event => {
-                event.stopPropagation();
-                onInspect({
-                  source: { revision: diagram.revision, path: node.path },
-                  position: { line: node.line, character: node.character },
-                  side: diagram.side,
-                  symbol: node.name,
-                });
-              }}
-              onContextMenu={event => {
-                event.preventDefault();
-                event.stopPropagation();
-                onJumpToDiff({
-                  source: { revision: diagram.revision, path: node.path },
-                  position: { line: node.line, character: node.character },
-                  side: diagram.side,
-                  symbol: node.name,
-                });
-              }}
-            >
-              <rect
-                x={box.x}
-                y={box.y}
-                width={box.width}
-                height={box.height}
-                rx={8}
-                className="diagram-card-bg"
-              />
-              <path
-                d={`M ${box.x} ${box.y + 8} Q ${box.x} ${box.y} ${box.x + 8} ${box.y} L ${box.x + box.width - 8} ${box.y} Q ${box.x + box.width} ${box.y} ${box.x + box.width} ${box.y + 8} L ${box.x + box.width} ${box.y + box.headerHeight} L ${box.x} ${box.y + box.headerHeight} Z`}
-                className="diagram-card-header"
-              />
-              <text x={box.x + 12} y={box.y + 16} className="diagram-stereotype">
-                {`«${node.stereotype}»`}
-              </text>
-              {badge && (
-                <text x={box.x + box.width - 10} y={box.y + 16} textAnchor="end" className={`diagram-status-tag status-${node.status}`}>
-                  {badge}
-                </text>
-              )}
-              <text x={box.x + 12} y={box.y + 34} className="diagram-node-title">
-                {truncateSvgText(node.name, Math.floor((box.width - 24) / 7.8))}
-              </text>
-              {node.packageName && (
-                <text x={box.x + 12} y={box.y + 47} className="diagram-node-pkg">
-                  {truncateSvgText(node.packageName.split('.').slice(-2).join('.'), Math.floor((box.width - 24) / 6.2))}
-                </text>
-              )}
-
-              {node.properties.length > 0 && (
-                <>
-                  <line x1={box.x} y1={propsY} x2={box.x + box.width} y2={propsY} className="diagram-divider" />
-                  {node.properties.map((prop, idx) => (
-                    <g
-                      key={`p-${idx}`}
-                      className={`diagram-member${prop.changed ? ' changed' : ''}`}
-                      onClick={event => {
-                        event.stopPropagation();
-                        onInspect({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: prop.line, character: prop.character },
-                          side: diagram.side,
-                          symbol: prop.name,
-                        });
-                      }}
-                      onContextMenu={event => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onJumpToDiff({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: prop.line, character: prop.character },
-                          side: diagram.side,
-                          symbol: prop.name,
-                        });
-                      }}
-                    >
-                      <rect
-                        x={box.x + 2}
-                        y={propsY + 4 + idx * 19}
-                        width={box.width - 4}
-                        height={18}
-                        fill="transparent"
-                      />
-                      {prop.changed && (
-                        <circle cx={box.x + 9} cy={propsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
-                      )}
-                      <text x={box.x + 16} y={propsY + 18 + idx * 19} className="diagram-member-text">
-                        {truncateSvgText(prop.signature, maxMemberChars)}
-                      </text>
-                    </g>
-                  ))}
-                </>
-              )}
-
-              {node.methods.length > 0 && (
-                <>
-                  <line x1={box.x} y1={methodsY} x2={box.x + box.width} y2={methodsY} className="diagram-divider" />
-                  {node.methods.map((method, idx) => (
-                    <g
-                      key={`m-${idx}`}
-                      className={`diagram-member${method.changed ? ' changed' : ''}`}
-                      onClick={event => {
-                        event.stopPropagation();
-                        onInspect({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: method.line, character: method.character },
-                          side: diagram.side,
-                          symbol: method.name,
-                        });
-                      }}
-                      onContextMenu={event => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onJumpToDiff({
-                          source: { revision: diagram.revision, path: node.path },
-                          position: { line: method.line, character: method.character },
-                          side: diagram.side,
-                          symbol: method.name,
-                        });
-                      }}
-                    >
-                      <rect
-                        x={box.x + 2}
-                        y={methodsY + 4 + idx * 19}
-                        width={box.width - 4}
-                        height={18}
-                        fill="transparent"
-                      />
-                      {method.changed && (
-                        <circle cx={box.x + 9} cy={methodsY + 14 + idx * 19} r={2.5} className={`diagram-member-dot status-${node.status}`} />
-                      )}
-                      <text x={box.x + 16} y={methodsY + 18 + idx * 19} className="diagram-member-text">
-                        {truncateSvgText(method.signature, maxMemberChars)}
-                      </text>
-                    </g>
-                  ))}
-                </>
-              )}
-            </g>
-          );
-        })}
-      </g>
-    </svg>
-  );
-}
+const READABLE_SCALE = 0.72;
+const MIN_SCALE = 0.12;
+const MAX_SCALE = 2.5;
+const LEGEND_HEIGHT = 44;
 
 export function DiagramView({
   side,
@@ -339,8 +66,17 @@ export function DiagramView({
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [modPressed, setModPressed] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [showDepends, setShowDepends] = useState(true);
-  const [nodeOffsets, setNodeOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [showAllRelations, setShowAllRelations] = useState(false);
+  const [showTests, setShowTests] = useState(false);
+  const [framePackages, setFramePackages] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
+  const [nodeOffsets, setNodeOffsets] = useState<Record<string, CardOffset>>({});
+  const [arrangement, setArrangement] = useState<{
+    diagram: ClassDiagram;
+    visible: VisibleDiagram;
+    layout: ClassDiagramLayout;
+  } | null>(null);
+  const [layoutError, setLayoutError] = useState('');
 
   const viewportScaleRef = useRef(1);
   viewportScaleRef.current = viewport.scale;
@@ -361,23 +97,56 @@ export function DiagramView({
   );
   const modLabel = isMac ? '⌘' : 'Ctrl+';
 
-  const layout = useMemo(
-    () => (diagram ? layoutClassDiagram(diagram, { showDepends, nodeOffsets }) : null),
-    [diagram, nodeOffsets, showDepends],
+  const visible = useMemo(
+    () => (diagram ? selectVisibleDiagram(diagram, { showTests, showAllRelations }) : null),
+    [diagram, showAllRelations, showTests],
   );
-  const layoutDimsRef = useRef({ width: 640, height: 320 });
-  if (layout) {
-    layoutDimsRef.current = { width: layout.width, height: layout.height };
-  }
+  useEffect(() => {
+    if (!diagram || !visible) {
+      setArrangement(null);
+      return;
+    }
+    let current = true;
+    setLayoutError('');
+    layoutClassDiagram(visible, { framePackages, expandedIds }).then(
+      arranged => {
+        if (current) setArrangement({ diagram, visible, layout: arranged });
+      },
+      reason => {
+        if (current) setLayoutError(reason instanceof Error ? reason.message : String(reason));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [diagram, expandedIds, framePackages, visible]);
 
-  const dependsCount = useMemo(
-    () => (diagram ? diagram.edges.filter(e => e.kind === 'depends').length : 0),
-    [diagram],
+  const arranged = arrangement?.diagram === diagram ? arrangement : null;
+  const layout = useMemo(
+    () => (arranged ? moveCards(arranged.layout, nodeOffsets) : null),
+    [arranged, nodeOffsets],
   );
-  const hasNestedEdges = useMemo(
-    () => (diagram ? diagram.edges.some(e => e.kind === 'nested') : false),
-    [diagram],
+  const layoutRef = useRef<ClassDiagramLayout | null>(null);
+  layoutRef.current = layout;
+
+  const emphasizedIds = useMemo(() => {
+    if (!hoveredId || !arranged) return null;
+    const related = [...arranged.visible.edges, ...arranged.visible.impliedEdges]
+      .filter(edge => edge.from === hoveredId || edge.to === hoveredId);
+    return new Set([hoveredId, ...related.flatMap(edge => [edge.from, edge.to])]);
+  }, [arranged, hoveredId]);
+  const impliedEdges = useMemo(() => {
+    if (!hoveredId || !arranged || !layout) return [];
+    const cards = new Map(layout.cards.map(card => [card.node.id, card]));
+    return arranged.visible.impliedEdges
+      .filter(edge => edge.from === hoveredId || edge.to === hoveredId)
+      .flatMap(edge => connectDirectly(edge, cards) ?? []);
+  }, [arranged, hoveredId, layout]);
+  const shownRelationKinds = useMemo(
+    () => new Set(arranged?.visible.edges.map(edge => edge.kind)),
+    [arranged],
   );
+  const hasChangedRelations = Boolean(arranged?.visible.edges.some(edge => edge.changed));
   const hasCustomOffsets = Object.keys(nodeOffsets).length > 0;
 
   const zoomAt = useCallback((computeNextScale: (prevScale: number) => number, anchor?: { x: number; y: number }) => {
@@ -385,7 +154,7 @@ export function DiagramView({
     const ax = anchor ? anchor.x : (el ? el.clientWidth / 2 : 0);
     const ay = anchor ? anchor.y : (el ? el.clientHeight / 2 : 0);
     setViewport(prev => {
-      const nextScale = Number(Math.min(2.5, Math.max(0.35, computeNextScale(prev.scale))).toFixed(2));
+      const nextScale = Number(Math.min(MAX_SCALE, Math.max(MIN_SCALE, computeNextScale(prev.scale))).toFixed(3));
       if (nextScale === prev.scale) return prev;
       if (!el && !anchor) return { ...prev, scale: nextScale };
       const ratio = nextScale / prev.scale;
@@ -398,53 +167,82 @@ export function DiagramView({
   }, []);
 
   const zoomIn = useCallback(() => {
-    zoomAt(prev => prev + 0.15);
+    zoomAt(prev => prev * 1.2);
   }, [zoomAt]);
 
   const zoomOut = useCallback(() => {
-    zoomAt(prev => prev - 0.15);
+    zoomAt(prev => prev / 1.2);
   }, [zoomAt]);
 
-  const resetZoom = useCallback(() => {
+  const resetZoom = useCallback(() => zoomAt(() => 1), [zoomAt]);
+
+  const centerOn = useCallback((nodeId: string, minimumScale: number) => {
     const el = viewportRef.current;
-    const x = el ? Math.max(24, Math.round((el.clientWidth - layoutDimsRef.current.width) / 2)) : 24;
-    setViewport({ scale: 1, x, y: 20 });
+    const card = layoutRef.current?.cards.find(({ node }) => node.id === nodeId);
+    if (!el || !card) return;
+    setViewport(prev => {
+      const scale = Math.max(prev.scale, minimumScale);
+      return {
+        scale,
+        x: Math.round(el.clientWidth / 2 - (card.x + card.width / 2) * scale),
+        y: Math.round(el.clientHeight / 2 - (card.y + Math.min(card.height, 240) / 2) * scale),
+      };
+    });
   }, []);
 
-  const fitToView = useCallback((mode: 'initial' | 'all' = 'all') => {
+  const fitToView = useCallback(() => {
     const el = viewportRef.current;
-    if (!el) return;
-    const vw = el.clientWidth;
-    const vh = el.clientHeight;
-    if (!vw || !vh) return;
-    const dims = layoutDimsRef.current;
-    const pad = 28;
-    const rawFit = Math.min((vw - pad * 2) / dims.width, (vh - pad * 2) / dims.height);
-
-    // On initial load of a wide horizontal diagram, keep a readable zoom level from the left edge
-    // instead of shrinking cards down to unreadable thumbnails; explicit `F` / 全体表示 fits everything.
-    if (mode === 'initial' && rawFit < 0.65) {
-      const comfortableScale = Math.min(1, Math.max(0.68, (vh - pad * 2) / dims.height));
-      const y = Math.max(16, Math.round((vh - dims.height * comfortableScale) / 2));
-      setViewport({ scale: Number(comfortableScale.toFixed(2)), x: 24, y });
-      return;
-    }
-
-    const fitScale = Math.min(1, Math.max(0.25, rawFit));
-    const x = Math.round((vw - dims.width * fitScale) / 2);
-    const y = Math.max(16, Math.round((vh - dims.height * fitScale) / 2));
-    setViewport({ scale: Number(fitScale.toFixed(2)), x, y });
+    const arrangedLayout = layoutRef.current;
+    if (!el?.clientWidth || !el.clientHeight || !arrangedLayout) return;
+    const { width, height } = arrangedLayout;
+    const scale = Math.min(1, Math.max(MIN_SCALE, Math.min(el.clientWidth / width, (el.clientHeight - LEGEND_HEIGHT) / height)));
+    setViewport({
+      scale,
+      x: Math.round((el.clientWidth - width * scale) / 2),
+      y: Math.round(LEGEND_HEIGHT + (el.clientHeight - LEGEND_HEIGHT - height * scale) / 2),
+    });
   }, []);
 
   useEffect(() => {
     setHoveredId(null);
     setNodeOffsets({});
+    setExpandedIds(new Set());
     setDraggingNodeId(null);
     nodeDragRef.current = null;
-    if (!diagram) return;
-    const raf = window.requestAnimationFrame(() => fitToView('initial'));
-    return () => window.cancelAnimationFrame(raf);
-  }, [diagram, fitToView]);
+  }, [diagram]);
+
+  const centeredIdRef = useRef<string | null>(null);
+  const fittedVisibleRef = useRef<VisibleDiagram | null>(null);
+  const fittedFramesRef = useRef(framePackages);
+  useEffect(() => {
+    if (!arranged) return;
+    if (fittedVisibleRef.current === arranged.visible && fittedFramesRef.current === framePackages) return;
+    fittedVisibleRef.current = arranged.visible;
+    fittedFramesRef.current = framePackages;
+    fitToView();
+    const el = viewportRef.current;
+    const { cards, edges, width, height } = arranged.layout;
+    if (!el || Math.min(el.clientWidth / width, el.clientHeight / height) >= READABLE_SCALE) return;
+    const relationCount = ({ node }: { node: { id: string } }) =>
+      edges.filter(({ edge }) => edge.from === node.id || edge.to === node.id).length;
+    const changed = cards.filter(({ node }) => node.status !== 'context');
+    const [start] = (changed.length ? changed : cards).toSorted((a, b) => relationCount(b) - relationCount(a));
+    if (start) centerOn(start.node.id, READABLE_SCALE);
+  }, [arranged, centerOn, fitToView, framePackages]);
+
+  useEffect(() => {
+    if (!focusedNodeId || !arranged) {
+      centeredIdRef.current = null;
+      return;
+    }
+    if (centeredIdRef.current === focusedNodeId) return;
+    if (arranged.visible.nodes.some(node => node.id === focusedNodeId)) {
+      centeredIdRef.current = focusedNodeId;
+      centerOn(focusedNodeId, READABLE_SCALE);
+    } else {
+      setShowTests(true);
+    }
+  }, [arranged, centerOn, focusedNodeId]);
 
   const hasRenderableDiagram = Boolean(
     hasKotlinFiles &&
@@ -455,7 +253,7 @@ export function DiagramView({
     !error &&
     diagram &&
     layout &&
-    layout.nodes.length > 0,
+    layout.cards.length > 0,
   );
 
   useEffect(() => {
@@ -605,10 +403,33 @@ export function DiagramView({
     canvasDragRef.current = null;
   };
 
-  const handleInspectSafe = useCallback((target: DiagramInspectTarget) => {
-    if (suppressNextClickRef.current) return;
-    onInspect(target);
-  }, [onInspect]);
+  const targetOf = useCallback(({ node, line, character, symbol }: DiagramLocation): DiagramInspectTarget => ({
+    source: { revision: diagram?.revision ?? '', path: node.path },
+    position: { line, character },
+    side,
+    symbol,
+  }), [diagram, side]);
+
+  const handleInspect = useCallback((location: DiagramLocation) => {
+    if (!suppressNextClickRef.current) onInspect(targetOf(location));
+  }, [onInspect, targetOf]);
+
+  const handleJumpToDiff = useCallback(
+    (location: DiagramLocation) => onJumpToDiff(targetOf(location)),
+    [onJumpToDiff, targetOf],
+  );
+
+  const handleHover = useCallback((id: string | null) => {
+    if (!nodeDragRef.current?.moved) setHoveredId(id);
+  }, []);
+
+  const toggleMembers = useCallback((id: string) => {
+    setExpandedIds(previous => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
 
   if (!hasKotlinFiles || !revision) {
     return (
@@ -697,11 +518,11 @@ export function DiagramView({
     );
   }
 
-  if (error) {
+  if (error || layoutError) {
     return (
       <div className="diagram-empty-state">
         <h2>クラス図の生成に失敗しました</h2>
-        <p>{error}</p>
+        <p>{error || layoutError}</p>
         <button type="button" className="primary" onClick={onRetry}>
           再試行
         </button>
@@ -709,7 +530,7 @@ export function DiagramView({
     );
   }
 
-  if (!diagram || !layout) return null;
+  if (!diagram) return null;
 
   if (diagram.nodes.length === 0) {
     return (
@@ -720,6 +541,26 @@ export function DiagramView({
     );
   }
 
+  if (!layout || !arranged) {
+    return (
+      <div className="diagram-empty-state">
+        <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
+        <h2>クラス図を配置中…</h2>
+      </div>
+    );
+  }
+
+  const hasTests = diagram.nodes.some(node => node.isTest) && diagram.nodes.some(node => !node.isTest);
+  const testCount = diagram.nodes.filter(node => node.isTest).length;
+  const omissions = [
+    diagram.omittedTypes.length
+      ? `関係の少ない ${diagram.omittedTypes.length} 型を省略しました:\n${diagram.omittedTypes.join(', ')}`
+      : '',
+    diagram.unansweredLookups
+      ? `Kotlin LSP から ${diagram.unansweredLookups} 件の応答がなく、一部の関係を確認できませんでした。開き直すと再取得します。`
+      : '',
+  ].filter(Boolean);
+
   return (
     <div className="diagram-shell">
       <div className="diagram-toolbar">
@@ -729,27 +570,43 @@ export function DiagramView({
             {diagram.side === 'before' ? '変更前' : '変更後'}
           </span>
           <span className="diagram-toolbar-meta">
-            {`${layout.nodes.length} クラス · ${layout.edges.length} 関連`}
+            {`${layout.cards.length} 型 · ${layout.edges.length} 関係`}
           </span>
-          {dependsCount > 0 && (
+          <button
+            type="button"
+            className={`ghost-btn small-btn diagram-filter-chip${showAllRelations ? ' active' : ''}`}
+            aria-pressed={showAllRelations}
+            title="ほかの関係をたどれば分かる「引数・戻り値」「利用」の線も表示します。省いた線は、カードにカーソルを合わせると表示されます。"
+            onClick={() => setShowAllRelations(prev => !prev)}
+          >
+            {arranged.visible.impliedEdges.length ? `すべての関係 (+${arranged.visible.impliedEdges.length})` : 'すべての関係'}
+          </button>
+          {hasTests && (
             <button
               type="button"
-              className={`ghost-btn small-btn diagram-filter-chip${showDepends ? ' active' : ''}`}
-              aria-pressed={showDepends}
-              title="プロパティ・コンストラクタ経由の参照線を表示 / 非表示"
-              onClick={() => setShowDepends(prev => !prev)}
+              className={`ghost-btn small-btn diagram-filter-chip${showTests ? ' active' : ''}`}
+              aria-pressed={showTests}
+              onClick={() => setShowTests(prev => !prev)}
             >
-              {`参照 (${dependsCount})`}
+              {`テスト (${testCount})`}
             </button>
           )}
-          {diagram.warnings.length > 0 && (
-            <span className="diagram-warning-pill" title={diagram.warnings.join('\n')}>
-              一部省略
+          <button
+            type="button"
+            className={`ghost-btn small-btn diagram-filter-chip${framePackages ? ' active' : ''}`}
+            aria-pressed={framePackages}
+            onClick={() => setFramePackages(prev => !prev)}
+          >
+            パッケージ枠
+          </button>
+          {omissions.length > 0 && (
+            <span className="diagram-warning-pill" title={omissions.join('\n\n')}>
+              {diagram.omittedTypes.length ? `${diagram.omittedTypes.length} 型を省略` : '一部の関係が未確認'}
             </span>
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">{`左クリック: コード · 右クリック: 差分 · ${modLabel}ドラッグ: カード移動 · ;/−/0/F: ズーム`}</span>
+          <span className="diagram-hint">{`カーソル: 関係 · 左クリック: コード · 右クリック: 差分 · ${modLabel}ドラッグ: カード移動 · ;/−/0/F: ズーム`}</span>
           {hasCustomOffsets && (
             <button
               type="button"
@@ -757,7 +614,7 @@ export function DiagramView({
               title="ドラッグで動かしたカードを自動配置に戻す"
               onClick={() => {
                 setNodeOffsets({});
-                window.requestAnimationFrame(() => fitToView('initial'));
+                window.requestAnimationFrame(fitToView);
               }}
             >
               配置リセット
@@ -792,7 +649,7 @@ export function DiagramView({
               type="button"
               className="ghost-btn small-btn"
               title="全体表示 (F)"
-              onClick={() => fitToView('all')}
+              onClick={fitToView}
             >
               全体表示
             </button>
@@ -802,7 +659,7 @@ export function DiagramView({
 
       <div
         ref={viewportRef}
-        className={`diagram-canvas${draggingCanvas || draggingNodeId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
+        className={`diagram-canvas side-${side}${draggingCanvas || draggingNodeId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -813,50 +670,38 @@ export function DiagramView({
           style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
         >
           <ClassDiagramSvg
-            diagram={diagram}
             layout={layout}
-            hoveredId={hoveredId}
+            impliedEdges={impliedEdges}
+            emphasizedIds={emphasizedIds}
+            emphasizedCardId={hoveredId}
             focusedId={focusedNodeId}
-            draggingNodeId={draggingNodeId}
-            onHover={setHoveredId}
-            onNodePointerDown={handleNodePointerDown}
-            onInspect={handleInspectSafe}
-            onJumpToDiff={onJumpToDiff}
+            draggingId={draggingNodeId}
+            onHover={handleHover}
+            onCardPointerDown={handleNodePointerDown}
+            onToggleMembers={toggleMembers}
+            onInspect={handleInspect}
+            onJumpToDiff={handleJumpToDiff}
           />
         </div>
 
-        <div className="diagram-edge-legend" aria-label="矢印の凡例">
-          <span className="diagram-edge-legend-item">
-            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="17" y2="5" className="legend-line kind-extends" />
-              <path d="M 17 1.5 L 25 5 L 17 8.5 Z" className="diagram-marker-hollow" />
-            </svg>
-            <span>継承</span>
-          </span>
-          <span className="diagram-edge-legend-item">
-            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="17" y2="5" className="legend-line kind-implements" />
-              <path d="M 17 1.5 L 25 5 L 17 8.5 Z" className="diagram-marker-hollow" />
-            </svg>
-            <span>実装</span>
-          </span>
-          {hasNestedEdges && (
-            <span className="diagram-edge-legend-item">
-              <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-                <circle cx="5.5" cy="5" r="4" className="diagram-marker-hollow" />
-                <path d="M 5.5 2.8 L 5.5 7.2 M 3.3 5 L 7.7 5" className="diagram-marker-open" />
-                <line x1="9.5" y1="5" x2="25" y2="5" className="legend-line kind-nested" />
-              </svg>
-              <span>内部型</span>
-            </span>
+        <div className="diagram-edge-legend" aria-label="線の凡例">
+          {Object.entries(RELATION_LABELS)
+            .filter(([kind]) => shownRelationKinds.has(kind as keyof typeof RELATION_LABELS))
+            .map(([kind, label]) => (
+              <span key={kind} className="diagram-edge-legend-item">
+                <svg width="28" height="10" viewBox="0 0 28 10" aria-hidden="true" className={`diagram-edge kind-${kind}`}>
+                  <line x1={kind === 'nested' ? 10 : 1} y1="5" x2={kind === 'extends' || kind === 'implements' ? 18 : 27} y2="5" className="diagram-edge-line" />
+                  {kind === 'nested' && <circle cx="5.5" cy="5" r="4" className="diagram-marker-hollow" />}
+                  {kind === 'nested' && <path d="M 5.5 2.8 V 7.2 M 3.3 5 H 7.7" className="diagram-marker-open" />}
+                  {(kind === 'extends' || kind === 'implements') && <path d="M 18 1.5 L 26 5 L 18 8.5 Z" className="diagram-marker-hollow" />}
+                  {(kind === 'holds' || kind === 'signature' || kind === 'uses') && <path d="M 21 1.8 L 27 5 L 21 8.2" className="diagram-marker-open" />}
+                </svg>
+                <span>{label}</span>
+              </span>
+            ))}
+          {hasChangedRelations && (
+            <span className={`diagram-edge-legend-item diagram-changed-relation side-${side}`}>変更行にある関係</span>
           )}
-          <span className={`diagram-edge-legend-item${!showDepends ? ' is-off' : ''}`}>
-            <svg width="26" height="10" viewBox="0 0 26 10" aria-hidden="true">
-              <line x1="1" y1="5" x2="23" y2="5" className="legend-line kind-depends" />
-              <path d="M 17.5 1.8 L 24 5 L 17.5 8.2" className="diagram-marker-open" />
-            </svg>
-            <span>参照</span>
-          </span>
         </div>
       </div>
     </div>
