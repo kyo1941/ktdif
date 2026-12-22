@@ -2191,10 +2191,6 @@ export function App() {
         analysisApiError={analysis.apiError}
         warmPending={analysis.warmPending}
         statusSynced={analysis.statusSynced}
-        pullRequests={pullRequests.list}
-        shownPullRequest={mode === 'pr' ? shownPullRequest?.number ?? null : null}
-        onPullRequestsShown={pullRequests.refreshIfStale}
-        onSelectPullRequest={number => void openPullRequest(number)}
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}
@@ -2206,7 +2202,9 @@ export function App() {
         <PrHeader
           key={repo.id}
           repoId={repo.id}
+          pullRequests={pullRequests.list}
           pullRequest={shownPullRequest}
+          onPullRequestsShown={pullRequests.refreshIfStale}
           onOpenPullRequest={number => void openPullRequest(number)}
           mode={mode}
           sidebarOpen={showSidebar}

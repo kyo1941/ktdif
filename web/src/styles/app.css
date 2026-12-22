@@ -4828,14 +4828,50 @@ dialog::backdrop {
   .diff-stream { padding: 12px; }
 }
 
-.pull-menu {
+.pull-picker {
   position: relative;
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.pull-menu {
   display: inline-flex;
 }
 
-.pull-menu > .segmented-btn > .icon:last-child {
-  margin-left: 2px;
-  opacity: 0.65;
+.pull-toggle,
+.pull-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pull-toggle {
+  max-width: 340px;
+}
+
+.pull-toggle + .pull-menu {
+  border-left: 1px solid var(--border);
+}
+
+.pull-toggle:hover,
+.pull-toggle[aria-expanded="true"],
+.pull-menu-trigger:hover,
+.pull-menu-trigger[aria-expanded="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pull-toggle > .icon,
+.pull-menu-trigger > .icon {
+  flex: none;
 }
 
 .pull-menu-popover {
@@ -4918,33 +4954,6 @@ dialog::backdrop {
   border-radius: 999px;
   color: var(--text-secondary);
   font: 500 10.5px var(--sans);
-}
-
-.pull-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 360px;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.pull-toggle:hover,
-.pull-toggle[aria-expanded="true"] {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.pull-toggle > .icon {
-  flex: none;
-}
-
-.pull-toggle[aria-expanded="true"] > .icon:last-child {
-  transform: rotate(180deg);
 }
 
 .pull-toggle-number {

@@ -1,5 +1,4 @@
 import type { RepoSession, ReviewMode, ThemeChoice } from '../api';
-import type { PullRequestList } from '../hooks/usePullRequests';
 import type { KotlinTarget, RevisionAnalysisState } from '../hooks/useAnalysis';
 import { baseName, shortSha } from '../lib/diff';
 import {
@@ -12,7 +11,6 @@ import {
   RepoIcon,
   SunIcon,
 } from './Icons';
-import { PullRequestMenu } from './PullRequestMenu';
 
 interface TopbarProps {
   repo: RepoSession | null;
@@ -24,10 +22,6 @@ interface TopbarProps {
   analysisApiError: string;
   warmPending: boolean;
   statusSynced: boolean;
-  pullRequests: PullRequestList;
-  shownPullRequest: number | null;
-  onPullRequestsShown: () => void;
-  onSelectPullRequest: (number: number) => void;
   onOpenRepoPicker: () => void;
   onModeChange: (mode: ReviewMode) => void;
   onWarmNow: () => void;
@@ -45,10 +39,6 @@ export function Topbar({
   analysisApiError,
   warmPending,
   statusSynced,
-  pullRequests,
-  shownPullRequest,
-  onPullRequestsShown,
-  onSelectPullRequest,
   onOpenRepoPicker,
   onModeChange,
   onWarmNow,
@@ -203,24 +193,16 @@ export function Topbar({
 
       {repo && (
         <div className="segmented" role="tablist" aria-label="レビューモード">
-          <PullRequestMenu
-            pullRequests={pullRequests}
-            shownNumber={shownPullRequest}
-            onOpen={onPullRequestsShown}
-            onSelect={onSelectPullRequest}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'pr'}
+            className={`segmented-btn${mode === 'pr' ? ' active' : ''}`}
+            onClick={() => onModeChange('pr')}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'pr'}
-              className={`segmented-btn${mode === 'pr' ? ' active' : ''}`}
-              onClick={() => onModeChange('pr')}
-            >
-              <PullRequestIcon />
-              PR 比較
-              <CaretDownIcon />
-            </button>
-          </PullRequestMenu>
+            <PullRequestIcon />
+            PR 比較
+          </button>
           <button
             type="button"
             role="tab"

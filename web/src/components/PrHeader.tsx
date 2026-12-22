@@ -5,12 +5,16 @@ import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
 import { CaretDownIcon, CommentIcon, PullRequestIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import type { PullRequestList } from '../hooks/usePullRequests';
 import { PullRequestDescription } from './PullRequestDescription';
+import { PullRequestMenu } from './PullRequestMenu';
 import { RefPicker } from './RefPicker';
 
 interface PrHeaderProps {
   repoId: string;
+  pullRequests: PullRequestList;
   pullRequest: PullRequest | null;
+  onPullRequestsShown: () => void;
   onOpenPullRequest: (number: number) => void;
   mode: ReviewMode;
   sidebarOpen: boolean;
@@ -56,7 +60,9 @@ interface PrHeaderProps {
 
 export function PrHeader({
   repoId,
+  pullRequests,
   pullRequest,
+  onPullRequestsShown,
   onOpenPullRequest,
   mode,
   sidebarOpen,
@@ -168,6 +174,27 @@ export function PrHeader({
       {mode === 'pr' ? (
         <div className="pr-top-row">
           <div className="compare-picker">
+            <div className="pull-picker">
+              {pullRequest && (
+                <button
+                  type="button"
+                  className="pull-toggle"
+                  aria-expanded={describedPullRequest !== null}
+                  title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}`}
+                  onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
+                >
+                  <PullRequestIcon />
+                  <span className="pull-toggle-number">#{pullRequest.number}</span>
+                  <span className="pull-toggle-title">{pullRequest.title}</span>
+                </button>
+              )}
+              <PullRequestMenu
+                pullRequests={pullRequests}
+                shownNumber={pullRequest?.number ?? null}
+                onOpen={onPullRequestsShown}
+                onSelect={onOpenPullRequest}
+              />
+            </div>
             <RefPicker
               ariaLabel="比較元ブランチ"
               prefixLabel="base"
@@ -210,20 +237,6 @@ export function PrHeader({
               <code className="sha-range">
                 {shortSha(comparison.mergeBase)}…{shortSha(comparison.head.revision)}
               </code>
-            )}
-            {pullRequest && (
-              <button
-                type="button"
-                className="pull-toggle"
-                aria-expanded={describedPullRequest !== null}
-                title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}`}
-                onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
-              >
-                <PullRequestIcon />
-                <span className="pull-toggle-number">#{pullRequest.number}</span>
-                <span className="pull-toggle-title">{pullRequest.title}</span>
-                <CaretDownIcon />
-              </button>
             )}
           </div>
           <div className="diffstat-summary">

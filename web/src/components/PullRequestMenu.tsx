@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { KeyboardEvent } from 'react';
 import type { PullRequestList } from '../hooks/usePullRequests';
-import { CheckIcon } from './Icons';
+import { CaretDownIcon, CheckIcon, PullRequestIcon } from './Icons';
 
 const OPEN_DELAY_MS = 120;
 const CLOSE_DELAY_MS = 250;
@@ -9,12 +9,11 @@ const CLOSE_DELAY_MS = 250;
 interface PullRequestMenuProps {
   pullRequests: PullRequestList;
   shownNumber: number | null;
-  children: ReactNode;
   onOpen: () => void;
   onSelect: (number: number) => void;
 }
 
-export function PullRequestMenu({ pullRequests, shownNumber, children, onOpen, onSelect }: PullRequestMenuProps) {
+export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }: PullRequestMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -72,10 +71,19 @@ export function PullRequestMenu({ pullRequests, shownNumber, children, onOpen, o
       className="pull-menu"
       onMouseEnter={() => schedule(show, OPEN_DELAY_MS)}
       onMouseLeave={() => schedule(() => setOpen(false), CLOSE_DELAY_MS)}
-      onClick={show}
       onKeyDown={handleKeyDown}
     >
-      {children}
+      <button
+        type="button"
+        className="pull-menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={shownNumber === null ? undefined : '別の PR を選ぶ'}
+        onClick={show}
+      >
+        {shownNumber === null && <><PullRequestIcon />PR を選ぶ</>}
+        <CaretDownIcon />
+      </button>
       {open && (
         <div className="pull-menu-popover" role="menu" aria-label="開いている PR">
           <div className="pull-menu-heading">
@@ -91,8 +99,7 @@ export function PullRequestMenu({ pullRequests, shownNumber, children, onOpen, o
               role="menuitemradio"
               aria-checked={pullRequest.number === shownNumber}
               className="pull-menu-item"
-              onClick={event => {
-                event.stopPropagation();
+              onClick={() => {
                 setOpen(false);
                 onSelect(pullRequest.number);
               }}
