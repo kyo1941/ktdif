@@ -1,4 +1,5 @@
 import type { Position } from './review.ts';
+import type { LspDocumentSymbol } from './service.ts';
 
 export type Span = { start: number; end: number };
 
@@ -259,4 +260,114 @@ export function findMentions(code: string, span: Span, lowerCaseNames: ReadonlyS
     previous = { mention, end: offset + name.length };
   }
   return mentions;
+}
+
+export const SymbolKind = {
+  class: 5,
+  method: 6,
+  property: 7,
+  field: 8,
+  constructor: 9,
+  enum: 10,
+  interface: 11,
+  function: 12,
+  variable: 13,
+  constant: 14,
+  object: 19,
+  enumEntry: 22,
+  struct: 23,
+} as const;
+
+function declarationEnd(code: string, from: number, limit: number): number {
+  for (let i = from; i < limit; i++) {
+    if (OPENERS.includes(code[i])) {
+      i = closingBracket(code, i, limit);
+    } else if (CLOSERS.includes(code[i]) || code[i] === ';') {
+      return i;
+    } else if (code[i] === '\n') {
+      const continuesBefore = /(?:[:,=.(<&|+*/-]|->|\belse)\s*$/.test(code.slice(Math.max(from, i - 40), i));
+      const continuesAfter = /^\s*(?:[:{.=,]|\?[.:]|&&|\|\||(?:where|constructor|else|get|set)\b)/.test(code.slice(i, i + 200));
+      if (!continuesBefore && !continuesAfter) return i;
+    }
+  }
+  return limit;
+}
+
+export function outlineSymbols(source: KotlinSource, span: Span = { start: 0, end: source.code.length }): LspDocumentSymbol[] {
+  const { code } = source;
+  const symbols: LspDocumentSymbol[] = [];
+  const keyword = /[([{]|(?<![\p{L}\p{N}_:.])(?:class|interface|object|fun|val|var)(?![\p{L}\p{N}_])/gu;
+  const symbolAt = (kind: number, name: string, nameStart: number, range: Span, children: LspDocumentSymbol[] = []): LspDocumentSymbol => ({
+    name,
+    kind,
+    range: { start: source.positionAt(range.start), end: source.positionAt(range.end) },
+    selectionRange: { start: source.positionAt(nameStart), end: source.positionAt(nameStart + name.length) },
+    children,
+  });
+  keyword.lastIndex = span.start;
+  for (let match = keyword.exec(code); match && match.index < span.end; match = keyword.exec(code)) {
+    if (OPENERS.includes(match[0])) {
+      keyword.lastIndex = closingBracket(code, match.index, span.end) + 1;
+      continue;
+    }
+    const after = match.index + match[0].length;
+    if (match[0] === 'fun' && /^\s+interface\b/.test(code.slice(after, after + 40))) continue;
+    const pattern = match[0] === 'fun'
+      ? /\s*(?:<[^()]*?>\s*)?(?:[^()=:{}\n]+\.)?(`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)\s*(?=\()/uy
+      : match[0] === 'val' || match[0] === 'var'
+        ? /\s*(?:<[^()]*?>\s*)?(?:[^()=:{}\n]+\.)?(`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)/uy
+        : /\s+(`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)/uy;
+    pattern.lastIndex = after;
+    const named = pattern.exec(code);
+    const lineStart = code.lastIndexOf('\n', match.index) + 1;
+    const modifiers = code.slice(Math.max(lineStart, span.start), match.index);
+    const isCompanion = match[0] === 'object' && /\bcompanion\s*$/.test(modifiers);
+    if (!named && !isCompanion) continue;
+    const name = named?.[1] ?? 'Companion';
+    const nameStart = named ? named.index + named[0].trimEnd().length - name.length : match.index;
+    const nameEnd = named ? nameStart + name.length : after;
+    const end = declarationEnd(code, nameEnd, span.end);
+    const range = { start: Math.max(lineStart, span.start), end };
+
+    if (match[0] === 'fun') {
+      symbols.push(symbolAt(SymbolKind.function, name, nameStart, range));
+    } else if (match[0] === 'val' || match[0] === 'var') {
+      symbols.push(symbolAt(SymbolKind.property, name, nameStart, range));
+    } else {
+      const header = readTypeHeader(code, nameEnd, end);
+      const children: LspDocumentSymbol[] = [];
+      for (const parameter of header.constructorParameters ? splitTopLevel(code, header.constructorParameters) : []) {
+        const property = /\b(?:val|var)\s+(`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)/u.exec(code.slice(parameter.start, parameter.end));
+        if (property) {
+          const start = parameter.start + property.index + property[0].length - property[1].length;
+          children.push(symbolAt(SymbolKind.variable, property[1], start, parameter));
+        }
+      }
+      const isEnum = /\benum\s*$/.test(modifiers);
+      if (header.bodyStart < end) {
+        const body = { start: header.bodyStart + 1, end: closingBracket(code, header.bodyStart, end) };
+        if (isEnum) {
+          const semicolon = code.slice(body.start, body.end).indexOf(';');
+          const entries = { start: body.start, end: semicolon < 0 ? body.end : body.start + semicolon };
+          for (const entry of splitTopLevel(code, entries)) {
+            const entryName = /^\s*(`[^`\n]+`|[\p{L}_][\p{L}\p{N}_]*)/u.exec(code.slice(entry.start, entry.end));
+            if (!entryName) continue;
+            const start = entry.start + entryName[0].length - entryName[1].length;
+            children.push(symbolAt(SymbolKind.enumEntry, entryName[1], start, { start, end: entry.end }));
+          }
+          if (semicolon >= 0) body.start += semicolon + 1;
+          else body.start = body.end;
+        }
+        children.push(...outlineSymbols(source, body));
+      }
+      const kind = match[0] === 'interface'
+        ? SymbolKind.interface
+        : match[0] === 'object'
+          ? SymbolKind.object
+          : isEnum ? SymbolKind.enum : SymbolKind.class;
+      symbols.push(symbolAt(kind, name, nameStart, range, children));
+    }
+    keyword.lastIndex = Math.max(end, after);
+  }
+  return symbols;
 }
