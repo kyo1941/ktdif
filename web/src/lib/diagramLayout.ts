@@ -69,12 +69,12 @@ const MEMBER_PADDING = 6;
 const FOLDED_MEMBER_COUNT = 8;
 const CONTEXT_FOLDED_MEMBER_COUNT = 4;
 const CANVAS_PADDING = 48;
-export const FRAME_HEADER_HEIGHT = 52;
-export const FRAME_LABEL_SIZE = 26;
-export const FOLDED_FRAME_LABEL_SIZE = 20;
+export const FRAME_HEADER_HEIGHT = 44;
+export const FRAME_LABEL_SIZE = 21;
+export const FOLDED_FRAME_LABEL_SIZE = 17;
 const FRAME_LABEL_INSET = 36;
 const MONO_COLUMN_RATIO = 0.62;
-const FOLDED_FRAME_HEIGHT = 84;
+const FOLDED_FRAME_HEIGHT = 78;
 
 const LAYOUT_OPTIONS = {
   'elk.algorithm': 'layered',

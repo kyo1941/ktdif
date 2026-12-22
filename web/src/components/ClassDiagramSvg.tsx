@@ -145,8 +145,8 @@ function GroupFrame({ frame, dragging, onToggle, onPointerDown }: GroupFrameProp
       >
         <title>{folded ? '開いて型を表示' : '1枚にまとめる'}</title>
         <rect x={x} y={y} width={width} height={folded ? height : FRAME_HEADER_HEIGHT} fill="transparent" />
-        <text x={x + 18} y={y + 36} className="diagram-frame-label" style={labelStyle}>{`${folded ? '▸' : '▾'} ${frame.label}`}</text>
-        {folded && <text x={x + 18} y={y + 62} className="diagram-frame-contents">{contents}</text>}
+        <text x={x + 18} y={y + 31} className="diagram-frame-label" style={labelStyle}>{`${folded ? '▸' : '▾'} ${frame.label}`}</text>
+        {folded && <text x={x + 18} y={y + 56} className="diagram-frame-contents">{contents}</text>}
       </g>
     </g>
   );

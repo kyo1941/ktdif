@@ -4467,8 +4467,8 @@ dialog::backdrop {
 }
 
 .diagram-frame-label {
-  font: 700 26px var(--mono);
-  font-size: max(var(--label-size), min(calc(15px / var(--diagram-scale, 1)), var(--label-limit)));
+  font: 700 21px var(--mono);
+  font-size: max(var(--label-size), min(calc(12.5px / var(--diagram-scale, 1)), var(--label-limit)));
   fill: var(--text);
   paint-order: stroke;
   stroke: var(--bg);
