@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from '../api';
-import type { AnalysisState, HoverInfo, HoverTypeResult, SourcePosition, SourceRevision } from '../api';
+import type { AnalysisState, HoverInfo, HoverTypeResult, Occurrence, SourcePosition, SourceRevision } from '../api';
+import { clearOccurrences, highlightOccurrences } from '../lib/occurrences';
 import { kotlinPath, tokenizeHoverSignatureLine } from '../lib/diff';
 
 interface SymbolHoverContextValue {
@@ -225,6 +226,8 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
   const cardNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const cacheRef = useRef<Map<string, HoverInfo | null>>(new Map());
+  const occurrencesCacheRef = useRef<Map<string, Occurrence[]>>(new Map());
+  const occurrencesAbortRef = useRef<AbortController | null>(null);
   const typeCacheRef = useRef<Map<string, HoverTypeResult>>(new Map());
   const openTimerRef = useRef<number | null>(null);
   const nestedOpenTimerRef = useRef<number | null>(null);
@@ -257,8 +260,37 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
     clearPruneTimer();
   }, [clearPruneTimer]);
 
+  const stopHighlighting = useCallback(() => {
+    occurrencesAbortRef.current?.abort();
+    occurrencesAbortRef.current = null;
+    clearOccurrences();
+  }, []);
+
+  const startHighlighting = useCallback(async (source: SourceRevision, position: SourcePosition, cacheKey: string) => {
+    if (!repoId) return;
+    stopHighlighting();
+    const controller = new AbortController();
+    occurrencesAbortRef.current = controller;
+    try {
+      const known = occurrencesCacheRef.current.get(cacheKey);
+      const occurrences = known ?? (await api.variableOccurrences(repoId, source, position, controller.signal)).occurrences;
+      if (!occurrences || controller.signal.aborted) return;
+      if (!known) {
+        if (occurrencesCacheRef.current.size >= CACHE_LIMIT) {
+          const oldest = occurrencesCacheRef.current.keys().next().value;
+          if (oldest !== undefined) occurrencesCacheRef.current.delete(oldest);
+        }
+        occurrencesCacheRef.current.set(cacheKey, occurrences);
+      }
+      highlightOccurrences(source, position, occurrences);
+    } catch {
+      // Silently ignore occurrence lookup errors or cancellations.
+    }
+  }, [repoId, stopHighlighting]);
+
   const dismissHover = useCallback(() => {
     clearAllTimers();
+    stopHighlighting();
     hoverAbortRef.current?.abort();
     hoverAbortRef.current = null;
     nestedAbortRef.current?.abort();
@@ -266,10 +298,11 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
     reqIdRef.current++;
     nestedReqIdRef.current++;
     setStack([]);
-  }, [clearAllTimers]);
+  }, [clearAllTimers, stopHighlighting]);
 
   useEffect(() => {
     cacheRef.current.clear();
+    occurrencesCacheRef.current.clear();
     typeCacheRef.current.clear();
     dismissHover();
   }, [dismissHover, repoId]);
@@ -321,11 +354,12 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
 
   const onSymbolLeave = useCallback(() => {
     clearTimer(openTimerRef);
+    stopHighlighting();
     hoverAbortRef.current?.abort();
     hoverAbortRef.current = null;
     reqIdRef.current++;
     scheduleHideAll();
-  }, [scheduleHideAll]);
+  }, [scheduleHideAll, stopHighlighting]);
 
   const onSymbolEnter = useCallback((element: HTMLElement, source: SourceRevision, position: SourcePosition) => {
     if (!repoId || !kotlinPath(source.path)) return;
@@ -360,6 +394,7 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
     openTimerRef.current = window.setTimeout(async () => {
       openTimerRef.current = null;
       if (reqId !== reqIdRef.current) return;
+      void startHighlighting(source, position, cacheKey);
       if (cacheRef.current.has(cacheKey)) {
         showForElement(cacheRef.current.get(cacheKey) ?? null);
         return;
@@ -381,7 +416,7 @@ export function SymbolHoverProvider({ repoId, analysisStates, children }: Symbol
         // Silently ignore hover lookup errors or cancellations.
       }
     }, HOVER_DELAY_MS);
-  }, [clearPruneTimer, repoId]);
+  }, [clearPruneTimer, repoId, startHighlighting]);
 
   const onCardEnter = useCallback((depth: number) => {
     clearTimer(hideTimerRef);

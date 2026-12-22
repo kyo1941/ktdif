@@ -53,6 +53,7 @@
   --tok-annotation: #d2a8ff;
   --tok-type: #ffa657;
   --symbol-hover-bg: rgba(88, 166, 255, 0.22);
+  --occurrence-bg: rgba(88, 166, 255, 0.16);
   --symbol-hover-text: #ffffff;
 
   --graph-0: #58a6ff;
@@ -133,6 +134,7 @@
   --tok-annotation: #8250df;
   --tok-type: #953800;
   --symbol-hover-bg: rgba(9, 105, 218, 0.13);
+  --occurrence-bg: rgba(9, 105, 218, 0.1);
   --symbol-hover-text: #0550ae;
 
   --graph-0: #0969da;
@@ -204,6 +206,7 @@
     --tok-annotation: #8250df;
     --tok-type: #953800;
     --symbol-hover-bg: rgba(9, 105, 218, 0.13);
+    --occurrence-bg: rgba(9, 105, 218, 0.1);
     --symbol-hover-text: #0550ae;
 
     --graph-0: #0969da;
@@ -2159,6 +2162,10 @@ input[type="search"]:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
   text-decoration-color: var(--accent);
+}
+
+::highlight(variable-occurrence) {
+  background-color: var(--occurrence-bg);
 }
 
 /* ─── Kotlin Symbol Hover Tooltip (Android Studio style) ─── */

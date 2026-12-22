@@ -322,6 +322,36 @@ test('parseHoverContents extracts Kotlin signature and optional docs from LSP ho
   assert.equal(parseHoverContents({ kind: 'markdown', value: '   ' }), null);
 });
 
+test('variable occurrences keep reads and writes, and leave out functions and types', async () => {
+  const range = (line: number, start: number, end: number, endLine = line) => ({
+    start: { line, character: start }, end: { line: endLine, character: end },
+  });
+  const factory: SessionFactory = async (_repo, _commit, signal) => ({
+    root: '/tmp/fake-occurrences',
+    client: {
+      get alive() { return !signal.aborted; },
+      notify() {},
+      async request(method: string) {
+        return method === 'textDocument/documentHighlight'
+          ? [{ kind: 3, range: range(0, 4, 9) }, { kind: 2, range: range(2, 8, 13) }, { kind: 1, range: range(3, 0, 5) }, { kind: 2, range: range(4, 0, 1, 5) }]
+          : null;
+      },
+    },
+    opened: new Set(),
+    async dispose() {},
+  });
+  const defs = new KotlinDefinitions(factory);
+  const ask = () => defs.variableOccurrences('/repo', { revision: revA, path: 'src/A.kt' }, { line: 0, character: 4 }, 'val count = 1');
+  try {
+    assert.equal(await ask(), null);
+    defs.warm('/repo', [revA]);
+    while (defs.status('/repo', [revA])[0].status !== 'ready') await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(await ask(), [{ line: 0, start: 4, end: 9 }, { line: 2, start: 8, end: 13 }]);
+  } finally {
+    await defs.close();
+  }
+});
+
 test('hover returns null when revision is not ready and queries textDocument/hover once warm', async () => {
   let startCount = 0;
   const root = '/tmp/fake-hover';

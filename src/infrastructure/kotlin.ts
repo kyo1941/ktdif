@@ -10,6 +10,7 @@ import type {
   HoverInfo,
   LspDocumentSymbol,
   LspTypeNode,
+  Occurrence,
   WorkspaceSymbolTarget,
 } from '../application/service.ts';
 import type { Position, Revision, Target } from '../application/review.ts';
@@ -269,6 +270,7 @@ async function openSession(
           references: {},
           typeHierarchy: {},
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+          documentHighlight: {},
           hover: { contentFormat: ['markdown', 'plaintext'] },
         },
       },
@@ -441,6 +443,15 @@ function cleanHoverDocs(text: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+type DocumentHighlight = {
+  kind: number;
+  range: { start: Position; end: Position };
+};
+
+// LSP の種別で 2 は読み取り、3 は書き込み。
+// 関数や型の利用は 1 で返るため、変数だけを残せる。
+const VARIABLE_ACCESS_KINDS = new Set([2, 3]);
 
 export function parseHoverContents(contents: unknown): HoverInfo | null {
   if (!contents) return null;
@@ -1161,30 +1172,59 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   async hover(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null> {
+    const entry = this.entries.get(this.key(repo, source.revision));
+    if (!entry || entry.status !== 'ready') return null;
+    entry.activeHover?.abort();
+    const hoverController = new AbortController();
+    entry.activeHover = hoverController;
+    try {
+      return await this.askReadySession(
+        repo, source, text,
+        signal ? AbortSignal.any([hoverController.signal, signal]) : hoverController.signal,
+        async (session, textDocument, effectiveSignal) => {
+          const result = await session.client.request('textDocument/hover', { textDocument, position }, 5_000, effectiveSignal);
+          return parseHoverContents(result?.contents);
+        },
+      );
+    } finally {
+      if (entry.activeHover === hoverController) entry.activeHover = undefined;
+    }
+  }
+
+  async variableOccurrences(
+    repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal,
+  ): Promise<Occurrence[] | null> {
+    return this.askReadySession(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
+      const result = await session.client.request('textDocument/documentHighlight', { textDocument, position }, 5_000, effectiveSignal);
+      const highlights: DocumentHighlight[] = Array.isArray(result) ? result : [];
+      return highlights
+        .filter(({ kind, range }) => VARIABLE_ACCESS_KINDS.has(kind) && range.start.line === range.end.line)
+        .map(({ range }) => ({ line: range.start.line, start: range.start.character, end: range.end.character }));
+    });
+  }
+
+  private async askReadySession<T>(
+    repo: string,
+    source: Revision,
+    text: string,
+    signal: AbortSignal | undefined,
+    ask: (session: Session, textDocument: { uri: string }, signal: AbortSignal) => Promise<T>,
+  ): Promise<T | null> {
     if (this.shutdown.signal.aborted || signal?.aborted) return null;
     const key = this.key(repo, source.revision);
     const entry = this.entries.get(key);
-    // Only answer hover when the revision's LSP session is already warm & ready.
     if (!entry || entry.status !== 'ready') return null;
     entry.retention = { kind: 'active' };
     this.entries.delete(key);
     this.entries.set(key, entry);
     this.touch();
-
-    entry.activeHover?.abort();
-    const hoverController = new AbortController();
-    entry.activeHover = hoverController;
-    const effectiveSignal = signal
-      ? AbortSignal.any([entry.controller.signal, hoverController.signal, signal])
-      : AbortSignal.any([entry.controller.signal, hoverController.signal]);
+    const effectiveSignal = signal ? AbortSignal.any([entry.controller.signal, signal]) : entry.controller.signal;
 
     entry.users++;
-    let session: Session | undefined;
     try {
-      session = await entry.session;
+      const session = await entry.session;
       if (effectiveSignal.aborted) return null;
       const uri = pathToFileURL(join(session.root, source.path)).href;
-      const textDocument = { uri };
       if (!session.opened.has(uri)) {
         session.client.notify('textDocument/didOpen', {
           textDocument: { uri, text, version: 1, languageId: 'kotlin' },
@@ -1192,12 +1232,10 @@ export class KotlinDefinitions implements DefinitionPort {
         session.opened.add(uri);
       }
       entry.primed = true;
-      const result = await session.client.request('textDocument/hover', { textDocument, position }, 5_000, effectiveSignal);
-      return parseHoverContents(result?.contents);
+      return await ask(session, { uri }, effectiveSignal);
     } catch {
       return null;
     } finally {
-      if (entry.activeHover === hoverController) entry.activeHover = undefined;
       entry.users--;
       if (entry.users === 0) this.scheduleIdleCheck();
     }
