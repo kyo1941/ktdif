@@ -1117,8 +1117,7 @@ export class KotlinDefinitions implements DefinitionPort {
 
   async documentSymbols(repo: string, source: Revision, text: string, signal?: AbortSignal): Promise<LspDocumentSymbol[]> {
     return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
-      const raw = await session.client.request('textDocument/documentSymbol', { textDocument }, 20_000, effectiveSignal)
-        .catch(() => null);
+      const raw = await session.client.request('textDocument/documentSymbol', { textDocument }, 20_000, effectiveSignal);
       return normalizeDocumentSymbols(raw);
     });
   }
@@ -1131,14 +1130,13 @@ export class KotlinDefinitions implements DefinitionPort {
     signal?: AbortSignal,
   ): Promise<{ item: LspTypeNode | null; supertypes: LspTypeNode[]; subtypes: LspTypeNode[] }> {
     return this.withOpenedDocument(repo, source, text, signal, async (session, textDocument, effectiveSignal) => {
-      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000, effectiveSignal)
-        .catch(() => null);
+      const prepared = await session.client.request('textDocument/prepareTypeHierarchy', { textDocument, position }, 20_000, effectiveSignal);
       const items: TypeHierarchyItem[] = Array.isArray(prepared) ? prepared : [];
       if (!items.length) return { item: null, supertypes: [], subtypes: [] };
       const rootItem = items[0];
       const [superRaw, subRaw] = await Promise.all([
-        session.client.request('typeHierarchy/supertypes', { item: rootItem }, 20_000, effectiveSignal).catch(() => null),
-        session.client.request('typeHierarchy/subtypes', { item: rootItem }, 20_000, effectiveSignal).catch(() => null),
+        session.client.request('typeHierarchy/supertypes', { item: rootItem }, 20_000, effectiveSignal),
+        session.client.request('typeHierarchy/subtypes', { item: rootItem }, 20_000, effectiveSignal),
       ]);
       const supertypes = (Array.isArray(superRaw) ? superRaw as TypeHierarchyItem[] : [])
         .map(it => nodeFromHierarchyItem(session.root, source.revision, it))
