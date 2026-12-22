@@ -285,3 +285,73 @@ test('generated sources are neither read nor drawn', async () => {
   assert.deepEqual(diagram.nodes.map(node => node.name), ['A']);
   assert.equal(diagram.unansweredLookups, 0);
 });
+
+test('a factory function sharing its type name is told apart from the type', async () => {
+  const sources = {
+    'usecase/Finish.kt': 'package usecase\nfun interface Finish { fun invoke() }\nfun Finish(repo: Repo): Finish = object : Finish {\n}',
+    'usecase/Repo.kt': 'package usecase\ninterface Repo',
+    'app/Graph.kt': 'package app\nimport usecase.Finish\nimport usecase.Repo\ninterface Graph {\n  fun finish(repo: Repo): Finish = Finish(repo)\n}',
+  };
+  const diagram = await diagramOf(sources, added(...Object.keys(sources)), {
+    definitions: {
+      async find(_root, _source, position, text) {
+        const at = text.split('\n')[position.line].slice(position.character);
+        if (/^Finish\(/.test(at)) return [{ revision, path: 'usecase/Finish.kt', line: 2, character: 4 }];
+        if (/^Finish\b/.test(at)) return [{ revision, path: 'usecase/Finish.kt', line: 1, character: 14 }];
+        return [];
+      },
+    },
+  });
+  assert.deepEqual(relations(diagram), [
+    'Finish.kt signature Finish via Finish',
+    'Finish.kt signature Repo via Finish',
+    'Graph signature Finish via finish',
+    'Graph signature Repo via finish',
+    'Graph uses Finish.kt via finish',
+  ]);
+});
+
+test('annotations on a type and receivers of extension properties are read with their own role', async () => {
+  const sources = {
+    'Record.kt': '@Entity(foreignKeys = [ForeignKey(entity = Session::class)])\ndata class Record(val id: String)',
+    'Session.kt': 'data class Session(val key: String)',
+    'Labels.kt': 'val Session.label: String get() = key',
+  };
+  assert.deepEqual(relations(await diagramOf(sources, added(...Object.keys(sources)))), [
+    'Labels.kt signature Session via label',
+    'Record uses Session',
+  ]);
+});
+
+test('members used through values whose type is never written connect to the owning type', async () => {
+  const sources = {
+    'Finish.kt': 'class Finish(private val repo: Repo) {\n  fun run() {\n    val session = repo.find()\n    repo.delete(session.key)\n    other.key\n  }\n}',
+    'Repo.kt': 'interface Repo {\n  fun find()\n  fun delete()\n}',
+    'Session.kt': 'data class Session(val key: String)',
+  };
+  const asked: string[] = [];
+  const diagram = await diagramOf(sources, added(...Object.keys(sources)), {
+    definitions: {
+      async find(_root, _source, position, text) {
+        const line = text.split('\n')[position.line];
+        asked.push(line.slice(Math.max(0, position.character - 8)));
+        if (line.slice(0, position.character).endsWith('session.')) return [{ revision, path: 'Session.kt', line: 0, character: 23 }];
+        if (line.slice(position.character).startsWith('Repo')) return [{ revision, path: 'Repo.kt', line: 0, character: 10 }];
+        return [];
+      },
+    },
+  });
+  assert.deepEqual(relations(diagram), ['Finish holds Repo via repo', 'Finish uses Session via run']);
+  assert.equal(asked.some(text => text.includes('delete(')), false);
+});
+
+test('unchanged cards shown together are connected to each other', async () => {
+  const sources = {
+    'Dao.kt': 'interface Dao {\n  fun get()\n}',
+    'Database.kt': 'abstract class Database {\n  abstract fun dao(): Dao\n}',
+    'Store.kt': 'class Store(private val database: Database, private val dao: Dao) {\n  fun load() {}\n}',
+    'Screen.kt': 'class Screen(private val store: Store, private val database: Database)',
+  };
+  const diagram = await diagramOf(sources, added('Dao.kt', 'Screen.kt'));
+  assert.ok(relations(diagram).includes('Store holds Database via database'), relations(diagram).join('\n'));
+});

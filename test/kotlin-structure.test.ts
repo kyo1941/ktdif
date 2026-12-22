@@ -102,3 +102,25 @@ test('the source outline covers nested types, multi-line members, enum entries, 
     'toRow:20-22',
   ]);
 });
+
+test('an outlined declaration starts at its own annotations', () => {
+  const source = new KotlinSource([
+    '@file:Suppress("X")',
+    'package demo',
+    'import a.B',
+    '@Entity(',
+    '  keys = [Key(entity = Session::class)],',
+    ')',
+    '@Serializable',
+    'internal data class Record(val id: String) {',
+    '  init { call(@Inline { 1 }) }',
+    '  @Provides',
+    '  fun load() {}',
+    '  fun plain() {}',
+    '}',
+    'class Next',
+  ].join('\n'));
+  const [record, next] = outlineSymbols(source);
+  assert.deepEqual([record.range.start, next.range.start.line], [{ line: 3, character: 0 }, 13]);
+  assert.deepEqual(record.children.slice(1).map(child => child.range.start.line), [9, 11]);
+});

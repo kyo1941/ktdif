@@ -9,6 +9,8 @@ export type TypeHeader = {
   bodyStart: number;
 };
 
+export type MemberAccess = { name: string; receiver: string | null; offset: number };
+
 export type Mention = {
   chain: Array<{ name: string; offset: number }>;
 };
@@ -266,6 +268,19 @@ export function findMentions(code: string, span: Span, lowerCaseNames: ReadonlyS
   return mentions;
 }
 
+export function findMemberAccesses(code: string, span: Span, names: ReadonlySet<string>): MemberAccess[] {
+  const accesses: MemberAccess[] = [];
+  IDENTIFIER.lastIndex = span.start;
+  for (let match = IDENTIFIER.exec(code); match && match.index < span.end; match = IDENTIFIER.exec(code)) {
+    if (!names.has(match[0])) continue;
+    const access = /([\p{L}\p{N}_`]*)\s*(?:!!)?\s*(?:\?\.|\.|::)\s*$/u.exec(code.slice(Math.max(span.start, match.index - 80), match.index));
+    if (!access || startsUpperCase(access[1])) continue;
+    const isNamed = access[1] !== '' && access[1] !== 'it';
+    accesses.push({ name: match[0], receiver: isNamed ? access[1] : null, offset: match.index });
+  }
+  return accesses;
+}
+
 export const SymbolKind = {
   class: 5,
   method: 6,
@@ -297,6 +312,28 @@ function declarationEnd(code: string, from: number, limit: number): number {
   return limit;
 }
 
+function annotationsStart(code: string, from: number, declarationStart: number): number {
+  const annotation = /\s*@(?:[\p{L}]+:)?[\p{L}_][\p{L}\p{N}_.]*/uy;
+  let start = declarationStart;
+  let cursor = from;
+  while (cursor < declarationStart) {
+    annotation.lastIndex = cursor;
+    const match = annotation.exec(code);
+    if (match) {
+      start = Math.min(start, match.index + match[0].indexOf('@'));
+      cursor = annotation.lastIndex;
+      if (code[cursor] === '(') cursor = closingBracket(code, cursor, declarationStart) + 1;
+    } else {
+      if (code.slice(cursor, declarationStart).trim()) start = declarationStart;
+      const next = code.indexOf('@', cursor + 1);
+      cursor = OPENERS.includes(code[cursor])
+        ? closingBracket(code, cursor, declarationStart) + 1
+        : next < 0 ? declarationStart : Math.min(next, ...[...OPENERS].map(opener => code.indexOf(opener, cursor + 1)).filter(at => at >= 0));
+    }
+  }
+  return start;
+}
+
 export function outlineSymbols(source: KotlinSource, span: Span = { start: 0, end: source.code.length }): LspDocumentSymbol[] {
   const { code } = source;
   const symbols: LspDocumentSymbol[] = [];
@@ -309,6 +346,7 @@ export function outlineSymbols(source: KotlinSource, span: Span = { start: 0, en
     children,
   });
   keyword.lastIndex = span.start;
+  let previousEnd = span.start;
   for (let match = keyword.exec(code); match && match.index < span.end; match = keyword.exec(code)) {
     if (OPENERS.includes(match[0])) {
       keyword.lastIndex = closingBracket(code, match.index, span.end) + 1;
@@ -331,7 +369,7 @@ export function outlineSymbols(source: KotlinSource, span: Span = { start: 0, en
     const nameStart = named ? named.index + named[0].trimEnd().length - name.length : match.index;
     const nameEnd = named ? nameStart + name.length : after;
     const end = declarationEnd(code, nameEnd, span.end);
-    const range = { start: Math.max(lineStart, span.start), end };
+    const range = { start: annotationsStart(code, previousEnd, Math.max(lineStart, span.start)), end };
 
     if (match[0] === 'fun') {
       symbols.push(symbolAt(SymbolKind.function, name, nameStart, range));
@@ -371,6 +409,7 @@ export function outlineSymbols(source: KotlinSource, span: Span = { start: 0, en
           : isEnum ? SymbolKind.enum : SymbolKind.class;
       symbols.push(symbolAt(kind, name, nameStart, range, children));
     }
+    previousEnd = end;
     keyword.lastIndex = Math.max(end, after);
   }
   return symbols;

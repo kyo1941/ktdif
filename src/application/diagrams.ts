@@ -1,5 +1,6 @@
 import { parseHunks } from './diff.ts';
 import {
+  findMemberAccesses,
   findMentions,
   functionBodyStart,
   KotlinSource,
@@ -10,7 +11,7 @@ import {
   supertypeNameSpans,
   SymbolKind,
 } from './kotlin-structure.ts';
-import type { Mention, Span } from './kotlin-structure.ts';
+import type { MemberAccess, Mention, Span } from './kotlin-structure.ts';
 import { requirePath, requireRevision } from './review.ts';
 import type { Position, Target } from './review.ts';
 import type {
@@ -352,6 +353,7 @@ function relationRegions(declaration: Declaration): Region[] {
     const name = nameSpan(source, declaration.symbol);
     const header = readTypeHeader(code, name.end, declaration.span.end);
     constructorParameters = header.constructorParameters;
+    regions.push({ span: { start: declaration.span.start, end: name.start }, role: 'uses', via: '' });
     for (const parameter of constructorParameters ? splitTopLevel(code, constructorParameters) : []) {
       const text = code.slice(parameter.start, parameter.end);
       const defaultValue = /=(?!=)/.exec(text);
@@ -384,7 +386,8 @@ function relationRegions(declaration: Declaration): Region[] {
       const body = propertyBodyStart(code, name.end, span.end);
       const assignment = /=(?!=)/.exec(code.slice(name.end, body));
       const typeEnd = assignment ? name.end + assignment.index : body;
-      regions.push({ span: { start: span.start, end: typeEnd }, role: 'holds', via: member.name });
+      const isExtension = code.slice(span.start, name.start).trimEnd().endsWith('.');
+      regions.push({ span: { start: span.start, end: typeEnd }, role: isExtension ? 'signature' : 'holds', via: member.name });
       regions.push({ span: { start: typeEnd, end: span.end }, role: 'uses', via: member.name });
     } else if (member.kind === SymbolKind.constructor && constructorParameters && span.start <= constructorParameters.start && span.end >= constructorParameters.end) {
       continue;
@@ -585,7 +588,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
   };
 
   const definitionsByScope = new Map<string, Promise<Declaration | null>>();
-  const findDeclaration = (file: KotlinFile, part: { name: string; offset: number }, scope: string): Promise<Declaration | null> => {
+  const findDeclaration = (file: KotlinFile, part: { offset: number }, scope: string): Promise<Declaration | null> => {
     const known = definitionsByScope.get(scope);
     if (known) return known;
     const finding = ask(() => definitions.find(
@@ -619,9 +622,11 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
       return findDeclaration(file, head, `${file.path}@${head.offset}`);
     }
     const imported = file.imports.get(head.name);
+    const isCall = !qualified.length && /^\s*[({]/.test(code.slice(head.offset + head.name.length));
+    if (isCall && visibleTopLevelNames(file).has(head.name)) return findDeclaration(file, head, `${file.path}@${head.offset}`);
     if (!imported && !qualified.length && KOTLIN_BUILT_INS.has(head.name)) return null;
     const isNestedName = file.types.some(type => type.parent && type.symbol?.name === head.name);
-    const scope = imported ?? `${file.path}:${isNestedName ? card.id : ''}:${head.name}`;
+    const scope = `${imported ?? `${file.path}:${isNestedName ? card.id : ''}:${head.name}`}${isCall ? '()' : ''}`;
     const declaration = uniquelyDeclared(imported)
       ?? await findDeclaration(file, head, scope)
       ?? (imported || isNestedName ? null : uniquelyDeclared([file.packageName, head.name].filter(Boolean).join('.')));
@@ -677,6 +682,37 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
     await readRelations(card);
     await readInferredProperties(card);
   });
+
+  const ownersByMember = new Map<string, Set<Declaration>>();
+  for (const type of subjects.flatMap(card => (card.symbol ? [card, ...foldedChildren(card)] : []))) {
+    for (const { name } of type.members) {
+      ownersByMember.set(name, (ownersByMember.get(name) ?? new Set()).add(cardFor(type)));
+    }
+  }
+  const memberNames = new Set(ownersByMember.keys());
+  const readUnnamedUses = async (card: Declaration): Promise<void> => {
+    const { file } = card;
+    const { source } = file;
+    const known = new Set(relations.filter(({ from }) => from === card).map(({ to }) => to));
+    const isKnown = ({ name }: MemberAccess) => [...ownersByMember.get(name)!].every(owner => owner === card || known.has(owner));
+    const accesses = new Map<string, { access: MemberAccess; region: Region }>();
+    for (const region of relationRegions(card)) {
+      for (const access of findMemberAccesses(source.code, region.span, memberNames)) {
+        const key = `${region.via}:${access.receiver ?? access.offset}.${access.name}`;
+        if (!isKnown(access) && !accesses.has(key)) accesses.set(key, { access, region });
+      }
+    }
+    await inParallel([...accesses.values()], async ({ access, region }) => {
+      if (isKnown(access)) return;
+      const target = await findDeclaration(file, access, `${file.path}@${access.offset}`);
+      const owner = target && cardFor(target);
+      if (owner && isSubject.has(owner)) {
+        known.add(owner);
+        relations.push({ from: card, to: owner, role: 'uses', via: region.via, position: source.positionAt(access.offset) });
+      }
+    });
+  };
+  await inParallel(subjects, readUnnamedUses);
 
   const subjectNames = new Set(subjects.flatMap(card => [
     ...(card.symbol ? [card.symbol.name] : card.members.map(member => member.name)),
@@ -807,6 +843,11 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
     ? [...subjects].sort((a, b) => Number(isTest(a)) - Number(isTest(b)) || (degree.get(b) ?? 0) - (degree.get(a) ?? 0))
     : subjects;
   const cards = new Set([...ranked.slice(0, MAX_CHANGED_CARDS), ...connectors, ...collaborators]);
+
+  const shownContext = [...connectors, ...collaborators];
+  const shownContextNames = new Set(shownContext.flatMap(card => (card.symbol ? [card.symbol.name] : card.members.map(member => member.name))));
+  await inParallel(shownContext, card => readRelations(card, shownContextNames));
+  orderRelations();
 
   const edges = new Map<string, ClassDiagramEdge>();
   const relationsByPair = new Map<string, Relation[]>();
