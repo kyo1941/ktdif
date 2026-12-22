@@ -253,6 +253,36 @@ test('large and partly unanswered changes say what is missing instead of hiding 
   assert.equal(lookups, 2);
 });
 
+test('a definition jump goes ahead of the lookups a diagram has not sent yet', async () => {
+  const jump = Promise.withResolvers<void>();
+  const jumping = Promise.withResolvers<void>();
+  let diagramLookups = 0;
+  const app = reviewSources({ 'A.kt': 'class A(val b: Unknown)', 'Jump.kt': 'class Jump(val c: Other)' }, {
+    definitions: {
+      async find(_root, source) {
+        if (source.path === 'A.kt') {
+          diagramLookups++;
+          return [];
+        }
+        jumping.resolve();
+        await jump.promise;
+        return [];
+      },
+    },
+  });
+
+  const definition = app.definition('/repo', { revision, path: 'Jump.kt' }, { line: 0, character: 18 });
+  await jumping.promise;
+  const diagram = app.diagram('/repo', { kind: 'class', side: 'after', revision, files: added('A.kt') });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(diagramLookups, 0);
+
+  jump.resolve();
+  await definition;
+  await diagram;
+  assert.equal(diagramLookups, 1);
+});
+
 test('diagram requests accept many files and reject unusable paths', () => {
   const files = Array.from({ length: 120 }, (_, i) => ({ before: null, after: `F${i}.kt` }));
   assert.equal(validateDiagramFiles(files).length, 120);

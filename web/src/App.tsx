@@ -1710,7 +1710,7 @@ export function App() {
   useEffect(() => {
     diagramAbortRef.current?.abort();
     diagramAbortRef.current = null;
-    if (prTab !== 'diagram' || !repo || !diagramRevision || !diagramHasKotlinFiles || !diagramReady) {
+    if (!repo || !diagramRevision || !diagramHasKotlinFiles || !diagramReady) {
       setDiagramLoading(false);
       return;
     }
@@ -1757,9 +1757,14 @@ export function App() {
     diagramReloadNonce,
     diagramRevision,
     diagramSide,
-    prTab,
     repo,
   ]);
+
+  const diagramIncompleteRef = useRef(false);
+  diagramIncompleteRef.current = Boolean(diagramError || diagramData?.unansweredLookups);
+  useEffect(() => {
+    if (prTab === 'diagram' && diagramIncompleteRef.current) setDiagramReloadNonce(nonce => nonce + 1);
+  }, [prTab]);
 
   const inspectFromDiagram = useCallback(async (target: DiagramInspectTarget) => {
     if (!repo) return;

@@ -105,6 +105,7 @@ export interface DiagramContext {
   repository: RepositoryPort;
   definitions: DefinitionPort;
   readFile: ReadFileFn;
+  waitForReader?: () => Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -488,6 +489,7 @@ export async function buildClassDiagram(ctx: DiagramContext): Promise<ClassDiagr
   const relations: Relation[] = [];
 
   const ask = async <T>(lookup: () => Promise<T>, unanswered: T): Promise<T> => {
+    await ctx.waitForReader?.();
     ctx.signal?.throwIfAborted();
     try {
       return await lookup();
