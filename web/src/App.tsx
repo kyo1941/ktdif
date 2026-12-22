@@ -31,6 +31,7 @@ import { Sidebar } from './components/Sidebar';
 import { SymbolHoverProvider } from './components/SymbolHoverProvider';
 import { Topbar } from './components/Topbar';
 import { useAnalysis } from './hooks/useAnalysis';
+import { usePullRequests } from './hooks/usePullRequests';
 import { usePaneSizes } from './hooks/usePaneSizes';
 import { useRepoWatcher } from './hooks/useRepoWatcher';
 import { useTheme } from './hooks/useTheme';
@@ -62,6 +63,7 @@ import {
   routeStateEquals,
 } from './lib/navigationHistory';
 import type { AppRouteState, BrowserHistoryPayload } from './lib/navigationHistory';
+import { fetchedPullRequestNumber, pullRequestOf } from './lib/pullRequests';
 import {
   loadDiffLayout,
   loadLastReview,
@@ -529,6 +531,30 @@ export function App() {
       showStatus(error instanceof Error ? error.message : String(error), true);
     }
   }, [commit?.revision, commitRange?.from.revision, commitRange?.to.revision, historyRef, resetScope, showStatus]);
+
+  const pullRequests = usePullRequests(repo?.id ?? null);
+  const shownPullRequest = useMemo(
+    () => pullRequestOf(pullRequests.list.items, baseRef, headRef),
+    [baseRef, headRef, pullRequests.list.items],
+  );
+
+  const openPullRequest = useCallback(async (number: number) => {
+    if (!repo) return;
+    const req = ++reviewReqRef.current;
+    showStatus(`PR #${number} を GitHub から取得中…`);
+    try {
+      const opened = await api.openPullRequest(repo.id, number);
+      const loadedRefs = await api.listRefs(repo.id);
+      if (req !== reviewReqRef.current) return;
+      setRefs(loadedRefs);
+      setMode('pr');
+      setFileFilter('');
+      await loadComparison(repo, opened.baseRef, opened.headRef);
+      void pullRequests.refresh();
+    } catch (error) {
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }, [loadComparison, pullRequests.refresh, repo, showStatus]);
 
   const openPrCommit = useCallback(async (revision: string) => {
     if (!repo) return;
@@ -1377,17 +1403,24 @@ export function App() {
     if (!repo || refreshing) return;
     setRefreshing(true);
     try {
+      void pullRequests.refresh();
+      const shownNumber = mode === 'pr' ? fetchedPullRequestNumber(headRef) : null;
+      const latest = shownNumber === null ? null : await api.openPullRequest(repo.id, shownNumber);
+      const nextHead = latest?.headRef ?? headRef;
+      const nextBase = latest && fetchedPullRequestNumber(baseRef) === shownNumber ? latest.baseRef : baseRef;
       const [loadedRefs] = await Promise.all([
         api.listRefs(repo.id).catch(() => refs),
         watcher.syncBaseline(),
       ]);
       setRefs(loadedRefs);
 
-      if (mode === 'pr' && baseRef && headRef) {
+      if (mode === 'pr' && nextBase && nextHead) {
         const prevShas = new Set((comparison?.commits ?? []).map(c => c.revision));
         const req = ++reviewReqRef.current;
-        const cmp = await api.compare(repo.id, baseRef, headRef);
+        const cmp = await api.compare(repo.id, nextBase, nextHead);
         if (req !== reviewReqRef.current) return;
+        setBaseRef(nextBase);
+        setHeadRef(nextHead);
         const added = computeNewRevisions(prevShas, cmp.commits);
         setComparison(cmp);
         setNewPrCommitRevisions(added);
@@ -1433,6 +1466,7 @@ export function App() {
     mode,
     prCommit,
     prCommitRange,
+    pullRequests.refresh,
     refreshing,
     refs,
     repo,
@@ -2157,6 +2191,10 @@ export function App() {
         analysisApiError={analysis.apiError}
         warmPending={analysis.warmPending}
         statusSynced={analysis.statusSynced}
+        pullRequests={pullRequests.list}
+        shownPullRequest={mode === 'pr' ? shownPullRequest?.number ?? null : null}
+        onPullRequestsShown={pullRequests.refreshIfStale}
+        onSelectPullRequest={number => void openPullRequest(number)}
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}
@@ -2166,6 +2204,10 @@ export function App() {
 
       {repo && (
         <PrHeader
+          key={repo.id}
+          repoId={repo.id}
+          pullRequest={shownPullRequest}
+          onOpenPullRequest={number => void openPullRequest(number)}
           mode={mode}
           sidebarOpen={showSidebar}
           inspectorOpen={showInspector}

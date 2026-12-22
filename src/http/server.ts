@@ -124,7 +124,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
 
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+    response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github.githubassets.com; media-src 'self' https://github.com https://*.githubusercontent.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
     try {
       const port = request.socket.localPort;
       const hosts = ['127.0.0.1:' + port, 'localhost:' + port];
@@ -218,6 +218,13 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         result = await service.commitRange(root, string(query.get('from'), 'from commit'), string(query.get('to'), 'to commit'));
       } else if (request.method === 'GET' && url.pathname === '/api/compare') {
         result = await service.compare(root, string(query.get('base'), 'base ref'), string(query.get('head'), 'head ref'));
+      } else if (request.method === 'GET' && url.pathname === '/api/pull-requests') {
+        result = await service.pullRequests(root);
+      } else if (request.method === 'GET' && url.pathname === '/api/pull-requests/description') {
+        result = await service.pullRequestDescription(root, integer(query.get('number'), 'pull request number'));
+      } else if (request.method === 'POST' && url.pathname === '/api/pull-requests/open') {
+        const input = await body(request);
+        result = await service.openPullRequest(root, integer(String(input.number), 'pull request number'));
       } else if (request.method === 'GET' && url.pathname === '/api/diff') {
         result = await service.diff(root, string(query.get('revision'), 'commit'), integer(query.get('index'), 'file index'));
       } else if (request.method === 'GET' && url.pathname === '/api/file-diff') {

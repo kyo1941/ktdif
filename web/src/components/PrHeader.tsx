@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Change, CommitDetail, CommitRange, Comparison, DiffLayout, GitRef, PrTab, ReviewMode } from '../api';
+import type { Change, CommitDetail, CommitRange, Comparison, DiffLayout, GitRef, PrTab, PullRequest, ReviewMode } from '../api';
 import { collectPendingReviewGroups, formatLineRange } from '../lib/comments';
 import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { CaretDownIcon, CommentIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, PullRequestIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import { PullRequestDescription } from './PullRequestDescription';
 import { RefPicker } from './RefPicker';
 
 interface PrHeaderProps {
+  repoId: string;
+  pullRequest: PullRequest | null;
+  onOpenPullRequest: (number: number) => void;
   mode: ReviewMode;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
@@ -51,6 +55,9 @@ interface PrHeaderProps {
 }
 
 export function PrHeader({
+  repoId,
+  pullRequest,
+  onOpenPullRequest,
   mode,
   sidebarOpen,
   inspectorOpen,
@@ -96,6 +103,8 @@ export function PrHeader({
   const [openMenuOpen, setOpenMenuOpen] = useState(false);
   const [decision, setDecision] = useState<ReviewDecision>('comment');
   const [summary, setSummary] = useState('');
+  const [describedNumber, setDescribedNumber] = useState<number | null>(null);
+  const describedPullRequest = mode === 'pr' && pullRequest?.number === describedNumber ? pullRequest : null;
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const openPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -201,6 +210,20 @@ export function PrHeader({
               <code className="sha-range">
                 {shortSha(comparison.mergeBase)}…{shortSha(comparison.head.revision)}
               </code>
+            )}
+            {pullRequest && (
+              <button
+                type="button"
+                className="pull-toggle"
+                aria-expanded={describedPullRequest !== null}
+                title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}`}
+                onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
+              >
+                <PullRequestIcon />
+                <span className="pull-toggle-number">#{pullRequest.number}</span>
+                <span className="pull-toggle-title">{pullRequest.title}</span>
+                <CaretDownIcon />
+              </button>
             )}
           </div>
           <div className="diffstat-summary">
@@ -676,6 +699,15 @@ export function PrHeader({
             </button>
           </div>
         </div>
+      )}
+      {describedPullRequest && (
+        <PullRequestDescription
+          key={describedPullRequest.number}
+          repoId={repoId}
+          pullRequest={describedPullRequest}
+          shownRevision={comparison?.head.revision ?? null}
+          onOpenPullRequest={() => onOpenPullRequest(describedPullRequest.number)}
+        />
       )}
     </section>
   );

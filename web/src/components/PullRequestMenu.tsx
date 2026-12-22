@@ -1,0 +1,116 @@
+import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import type { PullRequestList } from '../hooks/usePullRequests';
+import { CheckIcon } from './Icons';
+
+const OPEN_DELAY_MS = 120;
+const CLOSE_DELAY_MS = 250;
+
+interface PullRequestMenuProps {
+  pullRequests: PullRequestList;
+  shownNumber: number | null;
+  children: ReactNode;
+  onOpen: () => void;
+  onSelect: (number: number) => void;
+}
+
+export function PullRequestMenu({ pullRequests, shownNumber, children, onOpen, onSelect }: PullRequestMenuProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const schedule = (action: () => void, delay: number) => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(action, delay);
+  };
+  const show = () => {
+    if (open) return;
+    onOpen();
+    setOpen(true);
+  };
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setOpen(false);
+    };
+    window.addEventListener('mousedown', closeOutside, true);
+    window.addEventListener('keydown', closeOnEscape, true);
+    return () => {
+      window.removeEventListener('mousedown', closeOutside, true);
+      window.removeEventListener('keydown', closeOnEscape, true);
+    };
+  }, [open]);
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    if (!open) {
+      show();
+      return;
+    }
+    const items = [...rootRef.current!.querySelectorAll<HTMLButtonElement>('.pull-menu-item')];
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    items[current < 0 ? 0 : (current + step + items.length) % items.length].focus();
+  };
+
+  const { items } = pullRequests;
+  return (
+    <div
+      ref={rootRef}
+      className="pull-menu"
+      onMouseEnter={() => schedule(show, OPEN_DELAY_MS)}
+      onMouseLeave={() => schedule(() => setOpen(false), CLOSE_DELAY_MS)}
+      onClick={show}
+      onKeyDown={handleKeyDown}
+    >
+      {children}
+      {open && (
+        <div className="pull-menu-popover" role="menu" aria-label="開いている PR">
+          <div className="pull-menu-heading">
+            <span>開いている PR</span>
+            {pullRequests.status === 'loading' && <span role="status">更新中…</span>}
+          </div>
+          {pullRequests.status === 'unavailable' && <div className="pull-menu-note" role="status">{pullRequests.reason}</div>}
+          {pullRequests.status === 'ready' && !items.length && <div className="pull-menu-note">開いている PR はありません</div>}
+          {items.map(pullRequest => (
+            <button
+              key={pullRequest.number}
+              type="button"
+              role="menuitemradio"
+              aria-checked={pullRequest.number === shownNumber}
+              className="pull-menu-item"
+              onClick={event => {
+                event.stopPropagation();
+                setOpen(false);
+                onSelect(pullRequest.number);
+              }}
+            >
+              <span className="pull-menu-check" aria-hidden="true">{pullRequest.number === shownNumber && <CheckIcon />}</span>
+              <span className="pull-menu-text">
+                <span className="pull-menu-title">
+                  {pullRequest.title}
+                  {pullRequest.draft && <span className="pull-draft">Draft</span>}
+                </span>
+                <span className="pull-menu-meta">
+                  #{pullRequest.number} · {pullRequest.baseBranch} ← {pullRequest.headBranch}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

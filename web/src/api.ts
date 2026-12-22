@@ -16,8 +16,21 @@ export interface RepoSession {
 export interface GitRef {
   id: string;
   name: string;
-  kind: 'local' | 'remote' | 'tag';
+  kind: 'local' | 'remote' | 'tag' | 'pull';
   current?: boolean;
+}
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  headBranch: string;
+  baseBranch: string;
+  headRevision: string;
+  fromFork: boolean;
+  draft: boolean;
+  updatedAt: string;
 }
 
 export interface CommitDecoration {
@@ -288,6 +301,15 @@ export const api = {
   },
   listRefs(repoId: string) {
     return request<GitRef[]>('refs', repoId);
+  },
+  listPullRequests(repoId: string) {
+    return request<PullRequest[]>('pull-requests', repoId);
+  },
+  openPullRequest(repoId: string, number: number) {
+    return request<{ pullRequest: PullRequest; baseRef: string; headRef: string }>('pull-requests/open', repoId, {}, { number });
+  },
+  pullRequestDescription(repoId: string, number: number) {
+    return request<{ html: string }>('pull-requests/description', repoId, { number });
   },
   getRepoState(repoId: string, active = false) {
     return request<{ fingerprint: string }>('state', repoId, { active: active ? '1' : undefined });
