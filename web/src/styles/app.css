@@ -4839,8 +4839,8 @@ dialog::backdrop {
   display: inline-flex;
 }
 
-.pull-toggle,
-.pull-menu-trigger {
+.pull-menu-trigger,
+.pull-describe {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -4853,24 +4853,23 @@ dialog::backdrop {
   font-size: 12px;
 }
 
-.pull-toggle {
-  max-width: 460px;
+.pull-menu-trigger {
+  max-width: 490px;
 }
 
-.pull-toggle ~ .pull-menu,
+.pull-describe,
 .pull-newer {
   border-left: 1px solid var(--border);
 }
 
-.pull-toggle:hover,
-.pull-toggle[aria-expanded="true"],
 .pull-menu-trigger:hover,
-.pull-menu-trigger[aria-expanded="true"] {
+.pull-menu-trigger[aria-expanded="true"],
+.pull-describe:hover,
+.pull-describe[aria-expanded="true"] {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-.pull-toggle > .icon,
 .pull-menu-trigger > .icon {
   flex: none;
 }
@@ -4971,7 +4970,7 @@ dialog::backdrop {
   font: 600 10.5px var(--sans);
 }
 
-.pull-toggle > .pull-stack {
+.pull-menu-trigger > .pull-stack {
   margin-right: 0;
 }
 
@@ -4993,12 +4992,12 @@ dialog::backdrop {
   font-size: 12px;
 }
 
-.pull-toggle-number {
+.pull-number {
   color: var(--accent);
   font-weight: 600;
 }
 
-.pull-toggle-title {
+.pull-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

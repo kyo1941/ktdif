@@ -1,21 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import type { PullRequest } from '../api';
 import type { PullRequestList } from '../hooks/usePullRequests';
 import { groupByStack } from '../lib/pullRequests';
 import { CaretDownIcon, CheckIcon, PullRequestIcon } from './Icons';
 
-const OPEN_DELAY_MS = 120;
+const OPEN_DELAY_MS = 200;
 const CLOSE_DELAY_MS = 250;
 const VIEWPORT_MARGIN_PX = 16;
 
 interface PullRequestMenuProps {
   pullRequests: PullRequestList;
-  shownNumber: number | null;
+  shown: PullRequest | null;
   onOpen: () => void;
   onSelect: (number: number) => void;
 }
 
-export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }: PullRequestMenuProps) {
+export function PullRequestMenu({ pullRequests, shown, onOpen, onSelect }: PullRequestMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -46,7 +47,7 @@ export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }:
     keepInViewport();
     window.addEventListener('resize', keepInViewport);
     return () => window.removeEventListener('resize', keepInViewport);
-  }, [open, shownNumber]);
+  }, [open, shown]);
 
   useEffect(() => {
     if (!open) return;
@@ -94,10 +95,16 @@ export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }:
         className="pull-menu-trigger"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={shownNumber === null ? undefined : '別の PR を選ぶ'}
         onClick={show}
       >
-        {shownNumber === null && <><PullRequestIcon />PR を選ぶ</>}
+        <PullRequestIcon />
+        {shown ? (
+          <>
+            <span className="pull-number">#{shown.number}</span>
+            {shown.stack && <span className="pull-stack">Stack {shown.stack.position}/{shown.stack.size}</span>}
+            <span className="pull-title">{shown.title}</span>
+          </>
+        ) : 'PR を選ぶ'}
         <CaretDownIcon />
       </button>
       {open && (
@@ -123,14 +130,14 @@ export function PullRequestMenu({ pullRequests, shownNumber, onOpen, onSelect }:
                   key={pullRequest.number}
                   type="button"
                   role="menuitemradio"
-                  aria-checked={pullRequest.number === shownNumber}
+                  aria-checked={pullRequest.number === shown?.number}
                   className="pull-menu-item"
                   onClick={() => {
                     setOpen(false);
                     onSelect(pullRequest.number);
                   }}
                 >
-                  <span className="pull-menu-check" aria-hidden="true">{pullRequest.number === shownNumber && <CheckIcon />}</span>
+                  <span className="pull-menu-check" aria-hidden="true">{pullRequest.number === shown?.number && <CheckIcon />}</span>
                   <span className="pull-menu-text">
                     <span className="pull-menu-title">
                       {pullRequest.title}

@@ -4,7 +4,7 @@ import { collectPendingReviewGroups, formatLineRange } from '../lib/comments';
 import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
-import { CaretDownIcon, CommentIcon, PullRequestIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
+import { CaretDownIcon, CommentIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
 import type { PullRequestList } from '../hooks/usePullRequests';
 import { PullRequestDescription } from './PullRequestDescription';
 import { fetchedPullRequestNumber } from '../lib/pullRequests';
@@ -223,22 +223,12 @@ export function PrHeader({
               </code>
             )}
             <div className="pull-picker">
-              {pullRequest && (
-                <button
-                  type="button"
-                  className="pull-toggle"
-                  aria-expanded={describedPullRequest !== null}
-                  title={describedPullRequest ? 'PR の説明を閉じる' : `PR の説明を表示\n${pullRequest.title}${pullRequest.stack ? `\nStack の ${pullRequest.stack.size} 件中 ${pullRequest.stack.position} 番目（1 が土台側）` : ''}`}
-                  onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
-                >
-                  <PullRequestIcon />
-                  <span className="pull-toggle-number">#{pullRequest.number}</span>
-                  {pullRequest.stack && (
-                    <span className="pull-stack">Stack {pullRequest.stack.position}/{pullRequest.stack.size}</span>
-                  )}
-                  <span className="pull-toggle-title">{pullRequest.title}</span>
-                </button>
-              )}
+              <PullRequestMenu
+                pullRequests={pullRequests}
+                shown={pullRequest}
+                onOpen={onPullRequestsShown}
+                onSelect={onOpenPullRequest}
+              />
               {newerPullRequest && (
                 <button
                   type="button"
@@ -249,12 +239,17 @@ export function PrHeader({
                   最新を開く
                 </button>
               )}
-              <PullRequestMenu
-                pullRequests={pullRequests}
-                shownNumber={pullRequest?.number ?? null}
-                onOpen={onPullRequestsShown}
-                onSelect={onOpenPullRequest}
-              />
+              {pullRequest && (
+                <button
+                  type="button"
+                  className="pull-describe"
+                  aria-expanded={describedPullRequest !== null}
+                  title={describedPullRequest ? 'PR の説明を閉じる' : 'PR の説明を表示'}
+                  onClick={() => setDescribedNumber(describedPullRequest ? null : pullRequest.number)}
+                >
+                  説明
+                </button>
+              )}
             </div>
           </div>
           <div className="diffstat-summary">
