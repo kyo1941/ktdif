@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ReviewError } from '../application/review.ts';
 import type { PullRequest, PullRequestPort } from '../application/service.ts';
-import { fetchPullRequest } from './git.ts';
+import { fetchPullRequests, pullRequestRefs, unfetchedPullRequests } from './git.ts';
 
 const exec = promisify(execFile);
 const LISTED_PULL_REQUESTS = 100;
@@ -58,14 +58,19 @@ function pullRequestFrom(raw: GitHubPullRequest): PullRequest {
   };
 }
 
-export const pullRequests: PullRequestPort = {
+interface PullRequestHost {
+  list(root: string): Promise<PullRequest[]>;
+  find(root: string, number: number): Promise<PullRequest>;
+  description(root: string, number: number): Promise<{ html: string }>;
+}
+
+const gitHub: PullRequestHost = {
   async list(root) {
     const raw: GitHubPullRequest[] = JSON.parse(await gh(root, ['pr', 'list', '--limit', String(LISTED_PULL_REQUESTS), '--json', FIELDS]));
     return raw.map(pullRequestFrom);
   },
-  async open(root, number) {
-    const pullRequest = pullRequestFrom(JSON.parse(await gh(root, ['pr', 'view', String(number), '--json', FIELDS])));
-    return { pullRequest, ...await fetchPullRequest(root, pullRequest) };
+  async find(root, number) {
+    return pullRequestFrom(JSON.parse(await gh(root, ['pr', 'view', String(number), '--json', FIELDS])));
   },
   async description(root, number) {
     const html = await gh(root, [
@@ -76,3 +81,38 @@ export const pullRequests: PullRequestPort = {
     return { html: html.trim() };
   },
 };
+
+export function pullRequestsOn(host: PullRequestHost): PullRequestPort {
+  const listed = new Map<string, PullRequest[]>();
+  const fetches = new Map<string, Promise<void>>();
+
+  const inTurn = (root: string, fetch: () => Promise<void>): Promise<void> => {
+    const turn = (fetches.get(root) ?? Promise.resolve()).then(fetch);
+    fetches.set(root, turn.catch(() => {}));
+    return turn;
+  };
+  const isFetched = async (root: string, pullRequest: PullRequest) => !(await unfetchedPullRequests(root, [pullRequest])).length;
+
+  return {
+    async list(root) {
+      const pullRequests = await host.list(root);
+      listed.set(root, pullRequests);
+      void inTurn(root, async () => fetchPullRequests(root, await unfetchedPullRequests(root, pullRequests))).catch(() => {});
+      return pullRequests;
+    },
+    async open(root, number, { latest }) {
+      const known = latest ? undefined : listed.get(root)?.find(pullRequest => pullRequest.number === number);
+      if (known) {
+        if (await isFetched(root, known)) return pullRequestRefs(known);
+        await fetches.get(root);
+        if (await isFetched(root, known)) return pullRequestRefs(known);
+      }
+      const pullRequest = await host.find(root, number);
+      await inTurn(root, () => fetchPullRequests(root, [pullRequest]));
+      return pullRequestRefs(pullRequest);
+    },
+    description: host.description,
+  };
+}
+
+export const pullRequests = pullRequestsOn(gitHub);

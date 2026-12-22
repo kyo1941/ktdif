@@ -224,7 +224,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         result = await service.pullRequestDescription(root, integer(query.get('number'), 'pull request number'));
       } else if (request.method === 'POST' && url.pathname === '/api/pull-requests/open') {
         const input = await body(request);
-        result = await service.openPullRequest(root, integer(String(input.number), 'pull request number'));
+        result = await service.openPullRequest(root, integer(String(input.number), 'pull request number'), { latest: input.latest === true });
       } else if (request.method === 'GET' && url.pathname === '/api/diff') {
         result = await service.diff(root, string(query.get('revision'), 'commit'), integer(query.get('index'), 'file index'));
       } else if (request.method === 'GET' && url.pathname === '/api/file-diff') {

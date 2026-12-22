@@ -305,8 +305,8 @@ export const api = {
   listPullRequests(repoId: string) {
     return request<PullRequest[]>('pull-requests', repoId);
   },
-  openPullRequest(repoId: string, number: number) {
-    return request<{ pullRequest: PullRequest; baseRef: string; headRef: string }>('pull-requests/open', repoId, {}, { number });
+  openPullRequest(repoId: string, number: number, options: { latest: boolean }) {
+    return request<{ baseRef: string; headRef: string }>('pull-requests/open', repoId, {}, { number, ...options });
   },
   pullRequestDescription(repoId: string, number: number) {
     return request<{ html: string }>('pull-requests/description', repoId, { number });

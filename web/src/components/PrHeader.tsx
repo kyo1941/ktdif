@@ -7,6 +7,7 @@ import { Diffstat } from './Diffstat';
 import { CaretDownIcon, CommentIcon, PullRequestIcon, RefreshIcon, RightSidebarIcon, SidebarIcon, SwapIcon, TrashIcon } from './Icons';
 import type { PullRequestList } from '../hooks/usePullRequests';
 import { PullRequestDescription } from './PullRequestDescription';
+import { fetchedPullRequestNumber } from '../lib/pullRequests';
 import { PullRequestMenu } from './PullRequestMenu';
 import { RefPicker } from './RefPicker';
 
@@ -111,6 +112,10 @@ export function PrHeader({
   const [summary, setSummary] = useState('');
   const [describedNumber, setDescribedNumber] = useState<number | null>(null);
   const describedPullRequest = mode === 'pr' && pullRequest?.number === describedNumber ? pullRequest : null;
+  const newerPullRequest = pullRequests.status === 'ready' && pullRequest && comparison?.head.ref === headRef
+    && fetchedPullRequestNumber(headRef) === pullRequest.number && comparison.head.revision !== pullRequest.headRevision
+    ? pullRequest
+    : null;
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const openPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -186,6 +191,16 @@ export function PrHeader({
                   <PullRequestIcon />
                   <span className="pull-toggle-number">#{pullRequest.number}</span>
                   <span className="pull-toggle-title">{pullRequest.title}</span>
+                </button>
+              )}
+              {newerPullRequest && (
+                <button
+                  type="button"
+                  className="pull-newer"
+                  title="この PR に新しいコミットがあります"
+                  onClick={() => onOpenPullRequest(newerPullRequest.number)}
+                >
+                  最新を開く
                 </button>
               )}
               <PullRequestMenu

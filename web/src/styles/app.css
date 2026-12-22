@@ -4857,7 +4857,8 @@ dialog::backdrop {
   max-width: 340px;
 }
 
-.pull-toggle + .pull-menu {
+.pull-toggle ~ .pull-menu,
+.pull-newer {
   border-left: 1px solid var(--border);
 }
 
@@ -4954,6 +4955,15 @@ dialog::backdrop {
   border-radius: 999px;
   color: var(--text-secondary);
   font: 500 10.5px var(--sans);
+}
+
+.pull-newer {
+  padding: 3px 8px;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  background: var(--mod-bg);
+  color: var(--accent);
+  font-size: 12px;
 }
 
 .pull-toggle-number {

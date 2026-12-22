@@ -541,9 +541,9 @@ export function App() {
   const openPullRequest = useCallback(async (number: number) => {
     if (!repo) return;
     const req = ++reviewReqRef.current;
-    showStatus(`PR #${number} を GitHub から取得中…`);
+    showStatus(`PR #${number} を開いています…`);
     try {
-      const opened = await api.openPullRequest(repo.id, number);
+      const opened = await api.openPullRequest(repo.id, number, { latest: false });
       const loadedRefs = await api.listRefs(repo.id);
       if (req !== reviewReqRef.current) return;
       setRefs(loadedRefs);
@@ -1405,7 +1405,7 @@ export function App() {
     try {
       void pullRequests.refresh();
       const shownNumber = mode === 'pr' ? fetchedPullRequestNumber(headRef) : null;
-      const latest = shownNumber === null ? null : await api.openPullRequest(repo.id, shownNumber);
+      const latest = shownNumber === null ? null : await api.openPullRequest(repo.id, shownNumber, { latest: true });
       const nextHead = latest?.headRef ?? headRef;
       const nextBase = latest && fetchedPullRequestNumber(baseRef) === shownNumber ? latest.baseRef : baseRef;
       const [loadedRefs] = await Promise.all([

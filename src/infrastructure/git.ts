@@ -150,28 +150,46 @@ async function pullRequestRemote(root: string, pullRequestUrl: string): Promise<
   return `${repositoryUrl}.git`;
 }
 
-export async function fetchPullRequest(
-  root: string,
-  { number, url, baseBranch, headBranch }: Pick<PullRequest, 'number' | 'url' | 'baseBranch' | 'headBranch'>,
-): Promise<PullRequestRefs> {
+type PullRequestSource = Pick<PullRequest, 'number' | 'url' | 'baseBranch' | 'headBranch'>;
+
+export function pullRequestRefs({ number, baseBranch, headBranch }: PullRequestSource): PullRequestRefs {
   const namespace = `${PULL_REQUEST_REFS}${number}/`;
-  const baseRef = `${namespace}base/${baseBranch}`;
-  const headRef = `${namespace}head/${headBranch}`;
-  const outdated = (await gitText(root, 'for-each-ref', '--format=%(refname)', namespace)).split('\n')
-    .filter(id => id && id !== baseRef && id !== headRef);
+  return { baseRef: `${namespace}base/${baseBranch}`, headRef: `${namespace}head/${headBranch}` };
+}
+
+export async function unfetchedPullRequests<T extends PullRequestSource & Pick<PullRequest, 'headRevision'>>(
+  root: string,
+  pullRequests: ReadonlyArray<T>,
+): Promise<T[]> {
+  const text = await gitText(root, 'for-each-ref', '--format=%(refname)%09%(objectname)', PULL_REQUEST_REFS);
+  const revisions = new Map(text.split('\n').filter(Boolean).map(line => line.split('\t') as [string, string]));
+  return pullRequests.filter(pullRequest => {
+    const { baseRef, headRef } = pullRequestRefs(pullRequest);
+    return !revisions.has(baseRef) || revisions.get(headRef) !== pullRequest.headRevision;
+  });
+}
+
+export async function fetchPullRequests(root: string, pullRequests: ReadonlyArray<PullRequestSource>): Promise<void> {
+  if (!pullRequests.length) return;
+  const wanted = new Set(pullRequests.flatMap(pullRequest => Object.values(pullRequestRefs(pullRequest))));
+  const namespaces = pullRequests.map(({ number }) => `${PULL_REQUEST_REFS}${number}/`);
+  const outdated = (await gitText(root, 'for-each-ref', '--format=%(refname)', ...namespaces)).split('\n')
+    .filter(id => id && !wanted.has(id));
   for (const id of outdated) await git(root, ['update-ref', '-d', id]);
   try {
     // 既定の fetch は origin/* と FETCH_HEAD も更新するため、利用者の参照を動かさない指定で取り込む。
     await git(root, [
-      'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=',
-      '--', await pullRequestRemote(root, url),
-      `+refs/pull/${number}/head:${headRef}`, `+refs/heads/${baseBranch}:${baseRef}`,
+      'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--no-recurse-submodules', '--refmap=',
+      '--', await pullRequestRemote(root, pullRequests[0].url),
+      ...pullRequests.flatMap(pullRequest => {
+        const { baseRef, headRef } = pullRequestRefs(pullRequest);
+        return [`+refs/pull/${pullRequest.number}/head:${headRef}`, `+refs/heads/${pullRequest.baseBranch}:${baseRef}`];
+      }),
     ], undefined, 120_000);
   } catch (error) {
     const reason = String((error as { stderr?: Buffer }).stderr ?? '').trim().split('\n')[0];
     throw new ReviewError(['PR のコミットを取得できませんでした。', reason].filter(Boolean).join(' '), 502);
   }
-  return { baseRef, headRef };
 }
 
 type BranchCandidate = {

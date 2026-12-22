@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fetchPullRequest, git, listCommits, listSelectableRefs, repoDefaults, repositoryPath } from '../src/infrastructure/git.ts';
-import { explainGitHubFailure } from '../src/infrastructure/github.ts';
+import { fetchPullRequests, git, listCommits, listSelectableRefs, pullRequestRefs, repoDefaults, repositoryPath } from '../src/infrastructure/git.ts';
+import { explainGitHubFailure, pullRequestsOn } from '../src/infrastructure/github.ts';
 import type { PullRequest } from '../web/src/api.ts';
 import { pullRequestOf } from '../web/src/lib/pullRequests.ts';
 
@@ -34,7 +34,8 @@ test('a pull request is fetched without moving any ref the user owns', async t =
   const pullRequest = { number: 7, url: `file://${upstream}/pull/7`, baseBranch: 'main', headBranch: 'feature/pay' };
   await git(local, ['config', 'remote.origin.url', `file://${upstream}`]);
 
-  const refs = await fetchPullRequest(local, pullRequest);
+  await fetchPullRequests(local, [pullRequest]);
+  const refs = pullRequestRefs(pullRequest);
   assert.deepEqual(refs, { baseRef: 'refs/ktdif/pull/7/base/main', headRef: 'refs/ktdif/pull/7/head/feature/pay' });
   assert.equal((await git(local, ['rev-parse', refs.headRef])).toString().trim(), head);
   assert.equal((await git(local, ['rev-parse', refs.baseRef])).toString().trim(), base);
@@ -45,7 +46,7 @@ test('a pull request is fetched without moving any ref the user owns', async t =
   assert.deepEqual((await listCommits(local, 0)).entries.map(entry => entry.subject), ['first']);
   assert.equal((await repoDefaults(local)).currentRef, 'refs/heads/main');
 
-  await fetchPullRequest(local, { ...pullRequest, baseBranch: 'release' });
+  await fetchPullRequests(local, [{ ...pullRequest, baseBranch: 'release' }]);
   assert.deepEqual(await names(), ['release (#7)', 'feature/pay (#7)']);
 });
 
@@ -76,4 +77,52 @@ test('a comparison finds its pull request from a local, remote-tracking, or fetc
   assert.equal(numberOf('refs/ktdif/pull/1/base/main', 'refs/ktdif/pull/1/head/main'), 1);
   assert.equal(numberOf('refs/heads/feature/pay', 'refs/heads/main'), undefined);
   assert.equal(numberOf('refs/heads/main', 'refs/tags/feature/pay'), undefined);
+});
+
+test('listed pull requests open without asking the host again until the latest is requested', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ktdif-pull-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const upstream = join(directory, 'acme', 'shop');
+  const local = join(directory, 'local');
+  await mkdir(upstream, { recursive: true });
+  await git(upstream, ['init', '--quiet', '--initial-branch=main']);
+  const push = async (number: number, message: string) => {
+    await git(upstream, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', message]);
+    const revision = (await git(upstream, ['rev-parse', 'HEAD'])).toString().trim();
+    await git(upstream, ['update-ref', `refs/pull/${number}/head`, revision]);
+    return revision;
+  };
+  const pull = (number: number, headRevision: string): PullRequest => ({
+    number, headRevision, headBranch: `feature/${number}`, baseBranch: 'main', url: `file://${upstream}/pull/${number}`,
+    title: '', author: '', fromFork: false, draft: false, updatedAt: '',
+  });
+  const open = new Map([[1, pull(1, await push(1, 'one'))], [2, pull(2, await push(2, 'two'))]]);
+  await git(directory, ['clone', '--quiet', upstream, local]);
+  await git(local, ['config', 'remote.origin.url', `file://${upstream}`]);
+  const asked: number[] = [];
+  const pullRequests = pullRequestsOn({
+    list: async () => [...open.values()],
+    find: async (_root, number) => { asked.push(number); return open.get(number)!; },
+    description: async () => ({ html: '' }),
+  });
+  const headOf = async (number: number, latest = false) => {
+    const { headRef } = await pullRequests.open(local, number, { latest });
+    return (await git(local, ['rev-parse', headRef])).toString().trim();
+  };
+
+  await pullRequests.list(local);
+  const listed = open.get(2)!.headRevision;
+  assert.deepEqual([await headOf(1), await headOf(2)], [open.get(1)!.headRevision, listed]);
+  assert.deepEqual(asked, []);
+
+  open.set(2, pull(2, await push(2, 'two again')));
+  assert.equal(await headOf(2), listed);
+  assert.equal(await headOf(2, true), open.get(2)!.headRevision);
+  assert.deepEqual(asked, [2]);
+
+  open.set(3, { ...pull(3, await push(3, 'three')), baseBranch: 'deleted' });
+  await pullRequests.list(local);
+  open.set(3, { ...open.get(3)!, baseBranch: 'main' });
+  assert.equal(await headOf(3), open.get(3)!.headRevision);
+  assert.deepEqual(asked, [2, 3]);
 });

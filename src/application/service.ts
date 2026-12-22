@@ -96,7 +96,7 @@ export type PullRequestRefs = { baseRef: string; headRef: string };
 
 export interface PullRequestPort {
   list(root: string): Promise<PullRequest[]>;
-  open(root: string, number: number): Promise<{ pullRequest: PullRequest } & PullRequestRefs>;
+  open(root: string, number: number, options: { latest: boolean }): Promise<PullRequestRefs>;
   description(root: string, number: number): Promise<{ html: string }>;
 }
 
@@ -1379,7 +1379,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
     },
     compare: repository.compare,
     pullRequests: async (root: string) => requirePullRequests().list(root),
-    openPullRequest: async (root: string, number: number) => requirePullRequests().open(root, number),
+    openPullRequest: async (root: string, number: number, options: { latest: boolean }) => requirePullRequests().open(root, number, options),
     pullRequestDescription: async (root: string, number: number) => requirePullRequests().description(root, number),
     file,
     fileDiff,
