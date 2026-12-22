@@ -4,9 +4,10 @@ import type { VisibleDiagram } from './diagramRelations.ts';
 
 export type Point = { x: number; y: number };
 type Box = Point & { width: number; height: number };
-export type CardOffset = { dx: number; dy: number };
+export type Offset = { dx: number; dy: number };
 
 export interface PositionedCard {
+  frameId: string | null;
   node: ClassDiagramNode;
   members: ClassDiagramMember[];
   foldedMembers: number;
@@ -16,6 +17,8 @@ export interface PositionedCard {
   width: number;
   height: number;
 }
+
+type MeasuredCard = Omit<PositionedCard, 'frameId' | 'x' | 'y'>;
 
 export interface PositionedEdge {
   edge: ClassDiagramEdge;
@@ -66,7 +69,12 @@ const MEMBER_PADDING = 6;
 const FOLDED_MEMBER_COUNT = 8;
 const CONTEXT_FOLDED_MEMBER_COUNT = 4;
 const CANVAS_PADDING = 48;
-const FOLDED_FRAME_HEIGHT = 72;
+export const FRAME_HEADER_HEIGHT = 52;
+export const FRAME_LABEL_SIZE = 26;
+export const FOLDED_FRAME_LABEL_SIZE = 20;
+const FRAME_LABEL_INSET = 36;
+const MONO_COLUMN_RATIO = 0.62;
+const FOLDED_FRAME_HEIGHT = 84;
 
 const LAYOUT_OPTIONS = {
   'elk.algorithm': 'layered',
@@ -132,7 +140,7 @@ export function foldMembers(node: ClassDiagramNode, expanded: boolean): Pick<Pos
   };
 }
 
-function measureCard(node: ClassDiagramNode, expanded: boolean): Omit<PositionedCard, 'x' | 'y'> {
+function measureCard(node: ClassDiagramNode, expanded: boolean): MeasuredCard {
   const folded = foldMembers(node, expanded);
   const memberWidth = Math.max(0, ...folded.members.map(member => textColumns(member.signature) * 6.7 + 40));
   const titleWidth = Math.max(textColumns(node.name) * 7.9 + 28, node.stereotype.length * 6 + 84);
@@ -154,12 +162,16 @@ export function groupOf(node: ClassDiagramNode, grouping: CardGrouping): { id: s
   return { id: `group:${node.isTest ? 'test' : 'main'}:${name}`, label: node.isTest ? `${name} · test` : name };
 }
 
+export function largestLabelSize({ label, width }: Pick<PositionedFrame, 'label' | 'width'>): number {
+  return Math.floor((width - FRAME_LABEL_INSET) / (textColumns(`▾ ${label}`) * MONO_COLUMN_RATIO));
+}
+
 export async function layoutClassDiagram(
   diagram: VisibleDiagram,
   { grouping, expandedIds, foldedGroupIds }: ClassDiagramLayoutOptions,
 ): Promise<ClassDiagramLayout> {
   const measured = new Map(diagram.nodes.map(node => [node.id, measureCard(node, expandedIds.has(node.id))]));
-  const groups = new Map<string, { label: string; isTest: boolean; cards: Omit<PositionedCard, 'x' | 'y'>[] }>();
+  const groups = new Map<string, { label: string; isTest: boolean; cards: MeasuredCard[] }>();
   for (const card of measured.values()) {
     const { id, label } = groupOf(card.node, grouping);
     const group = groups.get(id) ?? { label, isTest: card.node.isTest, cards: [] };
@@ -169,17 +181,17 @@ export async function layoutClassDiagram(
   const isFramed = grouping !== 'none' && groups.size > 1;
   const isFolded = (groupId: string) => isFramed && foldedGroupIds.has(groupId);
   const children: ElkNode[] = [...groups].flatMap(([id, { label, cards }]): ElkNode[] => {
-    const labelWidth = Math.round(textColumns(label) * 7.9 + 48);
-    if (isFolded(id)) return [{ id, width: Math.max(220, labelWidth), height: FOLDED_FRAME_HEIGHT }];
+    const labelWidth = (size: number) => Math.ceil(textColumns(`▾ ${label}`) * MONO_COLUMN_RATIO * size + FRAME_LABEL_INSET);
+    if (isFolded(id)) return [{ id, width: Math.max(240, labelWidth(FOLDED_FRAME_LABEL_SIZE)), height: FOLDED_FRAME_HEIGHT }];
     const items = cards.map(({ node, width, height }) => ({ id: node.id, width, height }));
     if (!isFramed) return items;
     return [{
       id,
       children: items,
       layoutOptions: {
-        'elk.padding': '[top=42,left=18,bottom=18,right=18]',
+        'elk.padding': `[top=${FRAME_HEADER_HEIGHT + 8},left=18,bottom=18,right=18]`,
         'elk.nodeSize.constraints': 'MINIMUM_SIZE',
-        'elk.nodeSize.minimum': `(${labelWidth},0)`,
+        'elk.nodeSize.minimum': `(${labelWidth(FRAME_LABEL_SIZE)},0)`,
       },
     }];
   });
@@ -226,13 +238,13 @@ export async function layoutClassDiagram(
   const cards: PositionedCard[] = [];
   const frames: PositionedFrame[] = [];
   const origins = new Map<string, Point>([[root.id, { x: 0, y: 0 }]]);
-  const place = (item: ElkNode, origin: Point) => {
+  const place = (item: ElkNode, origin: Point, frameId: string | null) => {
     const x = origin.x + (item.x ?? 0);
     const y = origin.y + (item.y ?? 0);
     origins.set(item.id, { x, y });
     const card = measured.get(item.id);
     const group = groups.get(item.id);
-    if (card) cards.push({ ...card, x, y });
+    if (card) cards.push({ ...card, frameId, x, y });
     else if (group) {
       frames.push({
         id: item.id,
@@ -247,9 +259,9 @@ export async function layoutClassDiagram(
         height: item.height ?? 0,
       });
     }
-    for (const child of item.children ?? []) place(child, { x, y });
+    for (const child of item.children ?? []) place(child, { x, y }, item.id);
   };
-  for (const child of root.children ?? []) place(child, { x: 0, y: 0 });
+  for (const child of root.children ?? []) place(child, { x: 0, y: 0 }, null);
 
   const routed = new Map(((root.edges ?? []) as Array<ElkExtendedEdge & { container?: string }>).map(edge => [edge.id, edge]));
   const routeOf = (id: string): Point[] | null => {
@@ -295,22 +307,101 @@ export function connectDirectly({ from, to }: { from: string; to: string }, boxe
   return start && end ? [borderPoint(start, centerOf(end)), borderPoint(end, centerOf(start))] : null;
 }
 
-export function moveCards(layout: ClassDiagramLayout, offsets: Readonly<Record<string, CardOffset>>): ClassDiagramLayout {
-  if (!Object.keys(offsets).length) return layout;
-  const cards = layout.cards.map(card => {
-    const offset = offsets[card.node.id];
-    return offset ? { ...card, x: card.x + offset.dx, y: card.y + offset.dy } : card;
+export function boundsOf({ width, height, frames, cards }: ClassDiagramLayout): Box {
+  const boxes = [...frames, ...cards];
+  const left = Math.min(0, ...boxes.map(box => box.x - CANVAS_PADDING));
+  const top = Math.min(0, ...boxes.map(box => box.y - CANVAS_PADDING));
+  const right = Math.max(width, ...boxes.map(box => box.x + box.width + CANVAS_PADDING));
+  const bottom = Math.max(height, ...boxes.map(box => box.y + box.height + CANVAS_PADDING));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+const STILL: Offset = { dx: 0, dy: 0 };
+const shift = <T extends Point>(item: T, { dx, dy }: Offset): T => ({ ...item, x: item.x + dx, y: item.y + dy });
+const contains = (box: Box, { x, y }: Point) =>
+  x >= box.x - 0.5 && x <= box.x + box.width + 0.5 && y >= box.y - 0.5 && y <= box.y + box.height + 0.5;
+
+const runsVertically = (from: Point, to: Point) => Math.abs(to.x - from.x) <= Math.abs(to.y - from.y);
+
+function borderCrossing(box: Box, inside: Point, outside: Point): Point {
+  return runsVertically(inside, outside)
+    ? { x: inside.x, y: Math.min(box.y + box.height, Math.max(box.y, outside.y)) }
+    : { x: Math.min(box.x + box.width, Math.max(box.x, outside.x)), y: inside.y };
+}
+
+type MovedFrame = { frame: Box; offset: Offset };
+type RouteStop = { point: Point; region: MovedFrame | undefined };
+
+function stopsAlong(points: Point[], moved: ReadonlyArray<MovedFrame>): RouteStop[] {
+  const regionOf = (point: Point) => moved.find(({ frame }) => contains(frame, point));
+  return points.flatMap((point, index) => {
+    const region = regionOf(point);
+    const next = points[index + 1];
+    const nextRegion = next && regionOf(next);
+    if (!next || region === nextRegion) return [{ point, region }];
+    return [
+      { point, region },
+      ...(region ? [{ point: borderCrossing(region.frame, point, next), region }] : []),
+      ...(nextRegion ? [{ point: borderCrossing(nextRegion.frame, next, point), region: nextRegion }] : []),
+    ];
   });
-  const boxes = boxesOf({ cards, frames: layout.frames });
-  const reroute = <T extends { points: Point[] }>(line: T, ends: { from: string; to: string }): T => {
-    if (!offsets[ends.from] && !offsets[ends.to]) return line;
-    return { ...line, points: connectDirectly(ends, boxes) ?? line.points };
+}
+
+function connectStops(stops: RouteStop[], lane: number): Point[] | null {
+  const route: Point[] = [];
+  for (const [index, { point, region }] of stops.entries()) {
+    const end = shift(point, region?.offset ?? STILL);
+    const previous = stops[index - 1];
+    if (previous && previous.region !== region) {
+      const start = shift(previous.point, previous.region?.offset ?? STILL);
+      const spansFrames = Boolean(previous.region && region);
+      const along = spansFrames || runsVertically(previous.point, point) ? 'y' : 'x';
+      const turnsBack = (end[along] - start[along]) * (point[along] - previous.point[along]) < 0;
+      if (turnsBack) return null;
+      const turn = start[along] + (end[along] - start[along]) * lane;
+      route.push({ ...start, [along]: turn }, { ...end, [along]: turn });
+    }
+    route.push(end);
+  }
+  return route.filter((point, index) => index === 0 || Math.hypot(point.x - route[index - 1].x, point.y - route[index - 1].y) > 0.01);
+}
+
+function followFrames(points: Point[], moved: ReadonlyArray<MovedFrame>, lane: number): Point[] | null {
+  const stops = stopsAlong(points, moved);
+  return connectStops(stops, lane) ?? connectStops(stops.filter(stop => stop.region), lane);
+}
+
+export function moveBoxes(layout: ClassDiagramLayout, offsets: Readonly<Record<string, Offset>>): ClassDiagramLayout {
+  if (!Object.keys(offsets).length) return layout;
+  const offsetOf = (id: string | null) => (id === null ? STILL : offsets[id] ?? STILL);
+  const frames = layout.frames.map(frame => shift(frame, offsetOf(frame.id)));
+  const cards = layout.cards.map(card => shift(shift(card, offsetOf(card.frameId)), offsetOf(card.node.id)));
+  const boxes = boxesOf({ cards, frames });
+  const originalFrames = new Map(layout.frames.map(frame => [frame.id, frame]));
+  const frameIdOf = new Map<string, string | null>([
+    ...layout.cards.map(card => [card.node.id, card.frameId] as const),
+    ...layout.frames.map(frame => [frame.id, frame.id] as const),
+  ]);
+  const movedCardIds = new Set(layout.cards.filter(card => offsets[card.node.id]).map(card => card.node.id));
+  const reroute = <T extends { points: Point[] }>(line: T, ends: { from: string; to: string }, index: number): T => {
+    if (movedCardIds.has(ends.from) || movedCardIds.has(ends.to)) {
+      return { ...line, points: connectDirectly(ends, boxes) ?? line.points };
+    }
+    const frameIds = [...new Set([frameIdOf.get(ends.from), frameIdOf.get(ends.to)])].filter(id => id != null);
+    if (!frameIds.some(id => offsets[id])) return line;
+    if (frameIds.length === 1 && frameIdOf.get(ends.from) === frameIdOf.get(ends.to)) {
+      return { ...line, points: line.points.map(point => shift(point, offsetOf(frameIds[0]))) };
+    }
+    const moved = frameIds.map(id => ({ frame: originalFrames.get(id)!, offset: offsetOf(id) }));
+    const points = followFrames(line.points, moved, 0.25 + 0.5 * ((index * 0.618) % 1)) ?? connectDirectly(ends, boxes);
+    return { ...line, points: points ?? line.points };
   };
   return {
     ...layout,
+    frames,
     cards,
-    edges: layout.edges.map(line => reroute(line, line.edge)),
-    bundles: layout.bundles.map(line => reroute(line, line)),
+    edges: layout.edges.map((line, index) => reroute(line, line.edge, index)),
+    bundles: layout.bundles.map((line, index) => reroute(line, line, index)),
   };
 }
 

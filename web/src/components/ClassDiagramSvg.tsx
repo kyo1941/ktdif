@@ -1,10 +1,14 @@
 import { memo } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import type { ClassDiagramEdge, ClassDiagramEdgeKind, ClassDiagramMember, ClassDiagramNode, MemberVisibility } from '../api';
 import {
   CARD_HEADER_HEIGHT,
-  labelPoint,
+  FOLDED_FRAME_LABEL_SIZE,
+  FRAME_HEADER_HEIGHT,
+  FRAME_LABEL_SIZE,
   MEMBER_HEIGHT,
+  labelPoint,
+  largestLabelSize,
   roundedPath,
   truncateToColumns,
 } from '../lib/diagramLayout';
@@ -47,7 +51,7 @@ interface ClassDiagramSvgProps {
   focusedId: string | null;
   draggingId: string | null;
   onHover: (id: string | null) => void;
-  onCardPointerDown: (id: string, event: ReactPointerEvent<SVGGElement>) => void;
+  onBoxPointerDown: (id: string, event: ReactPointerEvent<SVGGElement>) => void;
   onToggleGroup: (id: string) => void;
   onToggleMembers: (id: string) => void;
   onInspect: (location: DiagramLocation) => void;
@@ -107,14 +111,28 @@ function DiagramEdge({
   );
 }
 
-function GroupFrame({ frame, onToggle }: { frame: PositionedFrame; onToggle: (id: string) => void }) {
+interface GroupFrameProps {
+  frame: PositionedFrame;
+  dragging: boolean;
+  onToggle: (id: string) => void;
+  onPointerDown: (id: string, event: ReactPointerEvent<SVGGElement>) => void;
+}
+
+function GroupFrame({ frame, dragging, onToggle, onPointerDown }: GroupFrameProps) {
   const { x, y, width, height, folded } = frame;
   const contents = [
     frame.changedCards && `変更 ${frame.changedCards} 型`,
     frame.contextCards && `関連 ${frame.contextCards} 型`,
   ].filter(Boolean).join(' · ');
+  const labelStyle = {
+    '--label-size': `${folded ? FOLDED_FRAME_LABEL_SIZE : FRAME_LABEL_SIZE}px`,
+    '--label-limit': `${largestLabelSize(frame)}px`,
+  } as CSSProperties;
   return (
-    <g className={`diagram-frame${frame.isTest ? ' is-test' : ''}${folded ? ' folded' : ''}`}>
+    <g
+      className={`diagram-frame${frame.isTest ? ' is-test' : ''}${folded ? ' folded' : ''}${dragging ? ' dragging' : ''}`}
+      onPointerDown={event => onPointerDown(frame.id, event)}
+    >
       <rect x={x} y={y} width={width} height={height} rx={12} className="diagram-frame-bg" />
       <g
         className="diagram-frame-toggle"
@@ -126,9 +144,9 @@ function GroupFrame({ frame, onToggle }: { frame: PositionedFrame; onToggle: (id
         }}
       >
         <title>{folded ? '開いて型を表示' : '1枚にまとめる'}</title>
-        <rect x={x} y={y} width={width} height={folded ? height : 34} fill="transparent" />
-        <text x={x + 16} y={y + (folded ? 32 : 23)} className="diagram-frame-label">{`${folded ? '▸' : '▾'} ${frame.label}`}</text>
-        {folded && <text x={x + 16} y={y + 52} className="diagram-frame-contents">{contents}</text>}
+        <rect x={x} y={y} width={width} height={folded ? height : FRAME_HEADER_HEIGHT} fill="transparent" />
+        <text x={x + 18} y={y + 36} className="diagram-frame-label" style={labelStyle}>{`${folded ? '▸' : '▾'} ${frame.label}`}</text>
+        {folded && <text x={x + 18} y={y + 62} className="diagram-frame-contents">{contents}</text>}
       </g>
     </g>
   );
@@ -256,7 +274,7 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
   focusedId,
   draggingId,
   onHover,
-  onCardPointerDown,
+  onBoxPointerDown,
   onToggleGroup,
   onToggleMembers,
   onInspect,
@@ -287,7 +305,15 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
         </marker>
       </defs>
 
-      {layout.frames.map(frame => <GroupFrame key={frame.id} frame={frame} onToggle={onToggleGroup} />)}
+      {layout.frames.map(frame => (
+        <GroupFrame
+          key={frame.id}
+          frame={frame}
+          dragging={draggingId === frame.id}
+          onToggle={onToggleGroup}
+          onPointerDown={onBoxPointerDown}
+        />
+      ))}
 
       {layout.bundles.map(bundle => <RelationBundle key={bundle.id} bundle={bundle} />)}
 
@@ -331,7 +357,7 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
               focusedId === node.id && 'focused',
               draggingId === node.id && 'dragging',
             ].filter(Boolean).join(' ')}
-            onPointerDown={event => onCardPointerDown(node.id, event)}
+            onPointerDown={event => onBoxPointerDown(node.id, event)}
             onMouseEnter={() => onHover(node.id)}
             onMouseLeave={() => onHover(null)}
             onClick={event => {

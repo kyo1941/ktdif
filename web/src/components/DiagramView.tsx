@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import type {
   ClassDiagram,
   DiagramSide,
@@ -9,8 +9,8 @@ import type {
 import { ClassDiagramSvg, RELATION_LABELS } from './ClassDiagramSvg';
 import type { DiagramLocation } from './ClassDiagramSvg';
 import type { RevisionAnalysisState } from '../hooks/useAnalysis';
-import { boxesOf, connectDirectly, groupOf, layoutClassDiagram, moveCards } from '../lib/diagramLayout';
-import type { CardGrouping, CardOffset, ClassDiagramLayout } from '../lib/diagramLayout';
+import { boundsOf, boxesOf, connectDirectly, groupOf, layoutClassDiagram, moveBoxes } from '../lib/diagramLayout';
+import type { CardGrouping, Offset, ClassDiagramLayout } from '../lib/diagramLayout';
 import { selectVisibleDiagram } from '../lib/diagramRelations';
 import type { VisibleDiagram } from '../lib/diagramRelations';
 import { isEditableTarget, resolveDiagramZoomAction } from '../lib/diagramShortcuts';
@@ -69,7 +69,7 @@ export function DiagramView({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ scale: 1, x: 0, y: 0 });
   const [draggingCanvas, setDraggingCanvas] = useState(false);
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [modPressed, setModPressed] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [showAllRelations, setShowAllRelations] = useState(false);
@@ -77,7 +77,7 @@ export function DiagramView({
   const [grouping, setGrouping] = useState<CardGrouping>('module');
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
   const [foldedGroupIds, setFoldedGroupIds] = useState<ReadonlySet<string>>(new Set());
-  const [nodeOffsets, setNodeOffsets] = useState<Record<string, CardOffset>>({});
+  const [offsets, setOffsets] = useState<Record<string, Offset>>({});
   const [arrangement, setArrangement] = useState<{
     diagram: ClassDiagram;
     visible: VisibleDiagram;
@@ -88,8 +88,8 @@ export function DiagramView({
   const viewportScaleRef = useRef(1);
   viewportScaleRef.current = viewport.scale;
   const canvasDragRef = useRef<{ clientX: number; clientY: number; ox: number; oy: number; moved: boolean } | null>(null);
-  const nodeDragRef = useRef<{
-    nodeId: string;
+  const boxDragRef = useRef<{
+    boxId: string;
     startX: number;
     startY: number;
     baseDx: number;
@@ -130,8 +130,8 @@ export function DiagramView({
 
   const arranged = arrangement?.diagram === diagram ? arrangement : null;
   const layout = useMemo(
-    () => (arranged ? moveCards(arranged.layout, nodeOffsets) : null),
-    [arranged, nodeOffsets],
+    () => (arranged ? moveBoxes(arranged.layout, offsets) : null),
+    [arranged, offsets],
   );
   const layoutRef = useRef<ClassDiagramLayout | null>(null);
   layoutRef.current = layout;
@@ -157,7 +157,7 @@ export function DiagramView({
     [arranged],
   );
   const hasChangedRelations = Boolean(arranged?.visible.edges.some(edge => edge.changed));
-  const hasCustomOffsets = Object.keys(nodeOffsets).length > 0;
+  const hasCustomOffsets = Object.keys(offsets).length > 0;
 
   const zoomAt = useCallback((computeNextScale: (prevScale: number) => number, anchor?: { x: number; y: number }) => {
     const el = viewportRef.current;
@@ -204,22 +204,22 @@ export function DiagramView({
     const el = viewportRef.current;
     const arrangedLayout = layoutRef.current;
     if (!el?.clientWidth || !el.clientHeight || !arrangedLayout) return;
-    const { width, height } = arrangedLayout;
+    const { x, y, width, height } = boundsOf(arrangedLayout);
     const scale = Math.min(1, Math.max(MIN_SCALE, Math.min(el.clientWidth / width, (el.clientHeight - LEGEND_HEIGHT) / height)));
     setViewport({
       scale,
-      x: Math.round((el.clientWidth - width * scale) / 2),
-      y: Math.round(LEGEND_HEIGHT + (el.clientHeight - LEGEND_HEIGHT - height * scale) / 2),
+      x: Math.round((el.clientWidth - width * scale) / 2 - x * scale),
+      y: Math.round(LEGEND_HEIGHT + (el.clientHeight - LEGEND_HEIGHT - height * scale) / 2 - y * scale),
     });
   }, []);
 
   useEffect(() => {
     setHoveredId(null);
-    setNodeOffsets({});
+    setOffsets({});
     setExpandedIds(new Set());
     setFoldedGroupIds(new Set());
-    setDraggingNodeId(null);
-    nodeDragRef.current = null;
+    setDraggingId(null);
+    boxDragRef.current = null;
   }, [diagram]);
 
   const centeredIdRef = useRef<string | null>(null);
@@ -315,8 +315,8 @@ export function DiagramView({
 
   useEffect(() => {
     const onWindowPointerUp = () => {
-      if (nodeDragRef.current && !nodeDragRef.current.moved) {
-        nodeDragRef.current = null;
+      if (boxDragRef.current && !boxDragRef.current.moved) {
+        boxDragRef.current = null;
       }
       if (canvasDragRef.current && !canvasDragRef.current.moved) {
         canvasDragRef.current = null;
@@ -341,13 +341,13 @@ export function DiagramView({
     };
   }, [isMac]);
 
-  const handleNodePointerDown = useCallback((nodeId: string, event: ReactPointerEvent<SVGGElement>) => {
+  const handleBoxPointerDown = useCallback((boxId: string, event: ReactPointerEvent<SVGGElement>) => {
     const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (event.button !== 0 || !mod) return;
     event.stopPropagation();
-    const existing = nodeOffsets[nodeId] ?? { dx: 0, dy: 0 };
-    nodeDragRef.current = {
-      nodeId,
+    const existing = offsets[boxId] ?? { dx: 0, dy: 0 };
+    boxDragRef.current = {
+      boxId,
       startX: event.clientX,
       startY: event.clientY,
       baseDx: existing.dx,
@@ -355,7 +355,7 @@ export function DiagramView({
       moved: false,
     };
     // Defer setPointerCapture until actual movement (>= 4px) so Cmd+click without drag doesn't hijack events.
-  }, [isMac, nodeOffsets]);
+  }, [isMac, offsets]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || event.ctrlKey) return;
@@ -373,23 +373,23 @@ export function DiagramView({
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const nodeDrag = nodeDragRef.current;
-    if (nodeDrag) {
-      const dxScreen = event.clientX - nodeDrag.startX;
-      const dyScreen = event.clientY - nodeDrag.startY;
-      if (!nodeDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
-      if (!nodeDrag.moved) {
-        nodeDrag.moved = true;
+    const boxDrag = boxDragRef.current;
+    if (boxDrag) {
+      const dxScreen = event.clientX - boxDrag.startX;
+      const dyScreen = event.clientY - boxDrag.startY;
+      if (!boxDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
+      if (!boxDrag.moved) {
+        boxDrag.moved = true;
         viewportRef.current?.setPointerCapture(event.pointerId);
-        setDraggingNodeId(nodeDrag.nodeId);
-        setHoveredId(nodeDrag.nodeId);
+        setDraggingId(boxDrag.boxId);
+        if (layoutRef.current?.cards.some(({ node }) => node.id === boxDrag.boxId)) setHoveredId(boxDrag.boxId);
       }
       const scale = viewportScaleRef.current || 1;
-      const nextDx = Math.round(nodeDrag.baseDx + dxScreen / scale);
-      const nextDy = Math.round(nodeDrag.baseDy + dyScreen / scale);
-      setNodeOffsets(prev => ({
+      const nextDx = Math.round(boxDrag.baseDx + dxScreen / scale);
+      const nextDy = Math.round(boxDrag.baseDy + dyScreen / scale);
+      setOffsets(prev => ({
         ...prev,
-        [nodeDrag.nodeId]: { dx: nextDx, dy: nextDy },
+        [boxDrag.boxId]: { dx: nextDx, dy: nextDy },
       }));
       return;
     }
@@ -413,15 +413,15 @@ export function DiagramView({
     if (viewportRef.current?.hasPointerCapture(event.pointerId)) {
       viewportRef.current.releasePointerCapture(event.pointerId);
     }
-    if (nodeDragRef.current) {
-      if (nodeDragRef.current.moved) {
+    if (boxDragRef.current) {
+      if (boxDragRef.current.moved) {
         suppressNextClickRef.current = true;
         window.requestAnimationFrame(() => {
           suppressNextClickRef.current = false;
         });
       }
-      nodeDragRef.current = null;
-      setDraggingNodeId(null);
+      boxDragRef.current = null;
+      setDraggingId(null);
     }
     setDraggingCanvas(false);
     canvasDragRef.current = null;
@@ -444,10 +444,11 @@ export function DiagramView({
   );
 
   const handleHover = useCallback((id: string | null) => {
-    if (!nodeDragRef.current?.moved) setHoveredId(id);
+    if (!boxDragRef.current?.moved) setHoveredId(id);
   }, []);
 
   const toggleGroup = useCallback((id: string) => {
+    if (suppressNextClickRef.current) return;
     setFoldedGroupIds(previous => {
       const next = new Set(previous);
       if (!next.delete(id)) next.add(id);
@@ -636,6 +637,7 @@ export function DiagramView({
                   onClick={() => {
                     setGrouping(value);
                     setFoldedGroupIds(new Set());
+                    setOffsets({});
                   }}
                 >
                   {label}
@@ -661,14 +663,14 @@ export function DiagramView({
           )}
         </div>
         <div className="diagram-toolbar-right">
-          <span className="diagram-hint">{`カーソル: 関係 · 左クリック: コード · 右クリック: 差分 · ${modLabel}ドラッグ: カード移動 · ;/−/0/F: ズーム`}</span>
+          <span className="diagram-hint">{`カーソル: 関係 · 左クリック: コード · 右クリック: 差分 · ${modLabel}ドラッグ: カード・枠を移動 · ;/−/0/F: ズーム`}</span>
           {hasCustomOffsets && (
             <button
               type="button"
               className="ghost-btn small-btn"
-              title="ドラッグで動かしたカードを自動配置に戻す"
+              title="ドラッグで動かしたカードと枠を自動配置に戻す"
               onClick={() => {
-                setNodeOffsets({});
+                setOffsets({});
                 window.requestAnimationFrame(fitToView);
               }}
             >
@@ -714,7 +716,7 @@ export function DiagramView({
 
       <div
         ref={viewportRef}
-        className={`diagram-canvas side-${side}${draggingCanvas || draggingNodeId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
+        className={`diagram-canvas side-${side}${draggingCanvas || draggingId ? ' dragging' : ''}${modPressed ? ' mod-drag-ready' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -722,7 +724,10 @@ export function DiagramView({
       >
         <div
           className="diagram-stage"
-          style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
+          style={{
+            transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
+            '--diagram-scale': viewport.scale,
+          } as CSSProperties}
         >
           <ClassDiagramSvg
             layout={layout}
@@ -730,9 +735,9 @@ export function DiagramView({
             emphasizedIds={emphasizedIds}
             emphasizedCardId={hoveredId}
             focusedId={focusedNodeId}
-            draggingId={draggingNodeId}
+            draggingId={draggingId}
             onHover={handleHover}
-            onCardPointerDown={handleNodePointerDown}
+            onBoxPointerDown={handleBoxPointerDown}
             onToggleGroup={toggleGroup}
             onToggleMembers={toggleMembers}
             onInspect={handleInspect}

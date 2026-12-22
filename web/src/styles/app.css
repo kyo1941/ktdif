@@ -4467,8 +4467,28 @@ dialog::backdrop {
 }
 
 .diagram-frame-label {
-  font: 600 11px var(--mono);
-  fill: var(--text-secondary);
+  font: 700 26px var(--mono);
+  font-size: max(var(--label-size), min(calc(15px / var(--diagram-scale, 1)), var(--label-limit)));
+  fill: var(--text);
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 0.2em;
+  stroke-linejoin: round;
+}
+
+.diagram-frame.dragging .diagram-frame-bg {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.diagram-canvas.mod-drag-ready .diagram-frame,
+.diagram-canvas.mod-drag-ready .diagram-frame-toggle {
+  cursor: grab;
+}
+
+.diagram-canvas.dragging .diagram-frame,
+.diagram-canvas.dragging .diagram-frame-toggle {
+  cursor: grabbing;
 }
 
 .diagram-frame.folded .diagram-frame-bg {
@@ -4478,12 +4498,11 @@ dialog::backdrop {
 }
 
 .diagram-frame.folded .diagram-frame-label {
-  font-size: 13px;
-  fill: var(--text);
+  stroke: var(--surface);
 }
 
 .diagram-frame-contents {
-  font: 400 11px var(--sans);
+  font: 400 13px var(--sans);
   fill: var(--text-muted);
 }
 
