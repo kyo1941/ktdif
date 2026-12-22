@@ -4506,6 +4506,30 @@ dialog::backdrop {
   fill: var(--text-muted);
 }
 
+.diagram-concentrate {
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.diagram-class-node:hover .diagram-concentrate {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.diagram-concentrate rect {
+  fill: var(--accent);
+}
+
+.diagram-concentrate text {
+  font: 600 10px var(--sans);
+  fill: var(--bg);
+}
+
+.diagram-spotlight-name {
+  font: 600 12px var(--mono);
+}
+
 .diagram-frame-toggle {
   cursor: pointer;
 }

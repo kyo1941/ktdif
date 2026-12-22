@@ -13,7 +13,7 @@ import {
   textColumns,
   truncateToColumns,
 } from '../web/src/lib/diagramLayout.ts';
-import { selectKeyRelations, selectVisibleDiagram } from '../web/src/lib/diagramRelations.ts';
+import { selectKeyRelations, selectNeighborhood, selectVisibleDiagram } from '../web/src/lib/diagramRelations.ts';
 
 const node = (id: string, overrides: Partial<ClassDiagramNode> = {}): ClassDiagramNode => ({
   id,
@@ -250,4 +250,28 @@ test('a module dragged past its dependency is connected directly instead of doub
   });
   const moved = moveBoxes(layout, { 'group:main:ui': { dx: 400, dy: 400 } });
   assert.deepEqual(moved.bundles[0].points, connectDirectly(moved.bundles[0], boxesOf(moved)));
+});
+
+test('concentrating keeps the chosen type, its neighbors in either direction, and every relationship among them', () => {
+  const change = diagram(
+    [node('Graph'), node('ViewModel'), node('Repo'), node('Dao'), node('Alone'), node('RepoTest', { isTest: true })],
+    [
+      edge('Graph', 'holds', 'ViewModel'), edge('ViewModel', 'holds', 'Repo'), edge('Graph', 'uses', 'Repo'),
+      edge('Repo', 'holds', 'Dao'), edge('RepoTest', 'holds', 'Repo'),
+    ],
+  );
+  const around = (centerId: string, reach: 1 | 2, showTests = false) => {
+    const { nodes, edges, impliedEdges } = selectNeighborhood(change, { centerId, reach, showTests });
+    assert.deepEqual(impliedEdges, []);
+    return [ids(nodes), ids(edges)];
+  };
+  assert.deepEqual(around('ViewModel', 1), [
+    ['Graph', 'Repo', 'ViewModel'],
+    ['Graph->Repo:uses', 'Graph->ViewModel:holds', 'ViewModel->Repo:holds'],
+  ]);
+  assert.deepEqual(around('ViewModel', 2)[0], ['Dao', 'Graph', 'Repo', 'ViewModel']);
+  assert.deepEqual(around('Dao', 1, true)[0], ['Dao', 'Repo']);
+  assert.deepEqual(around('Repo', 1, true)[0], ['Dao', 'Graph', 'Repo', 'RepoTest', 'ViewModel']);
+  assert.deepEqual(around('RepoTest', 1)[0], ['Repo', 'RepoTest']);
+  assert.deepEqual(around('Alone', 2), [['Alone'], []]);
 });

@@ -60,3 +60,27 @@ export function selectVisibleDiagram(
     hiddenTests: diagram.nodes.length - candidates.length,
   };
 }
+
+export type NeighborReach = 1 | 2;
+
+export function selectNeighborhood(
+  diagram: ClassDiagram,
+  { centerId, reach, showTests }: { centerId: string; reach: NeighborReach; showTests: boolean },
+): VisibleDiagram {
+  const startsFromTest = diagram.nodes.some(node => node.id === centerId && node.isTest);
+  const { nodes, edges, hiddenTests } = selectVisibleDiagram(diagram, {
+    showTests: showTests || startsFromTest,
+    showAllRelations: true,
+  });
+  const reached = new Set([centerId]);
+  for (let step = 0; step < reach; step++) {
+    const touching = edges.filter(edge => reached.has(edge.from) || reached.has(edge.to));
+    for (const { from, to } of touching) reached.add(from).add(to);
+  }
+  return {
+    nodes: nodes.filter(node => reached.has(node.id)),
+    edges: edges.filter(edge => reached.has(edge.from) && reached.has(edge.to)),
+    impliedEdges: [],
+    hiddenTests,
+  };
+}

@@ -49,11 +49,13 @@ interface ClassDiagramSvgProps {
   emphasizedIds: ReadonlySet<string> | null;
   emphasizedCardId: string | null;
   focusedId: string | null;
+  centerId: string | null;
   draggingId: string | null;
   onHover: (id: string | null) => void;
   onBoxPointerDown: (id: string, event: ReactPointerEvent<SVGGElement>) => void;
   onToggleGroup: (id: string) => void;
   onToggleMembers: (id: string) => void;
+  onConcentrate: (id: string) => void;
   onInspect: (location: DiagramLocation) => void;
   onJumpToDiff: (location: DiagramLocation) => void;
 }
@@ -266,17 +268,38 @@ function CardDetails({ card, onToggleMembers, onInspect, onJumpToDiff }: {
   );
 }
 
+function ConcentrateButton({ card, onConcentrate }: { card: PositionedCard; onConcentrate: (id: string) => void }) {
+  const x = card.x + card.width - 48;
+  const y = card.y + 34;
+  return (
+    <g
+      className="diagram-concentrate"
+      role="button"
+      onClick={event => {
+        event.stopPropagation();
+        onConcentrate(card.node.id);
+      }}
+    >
+      <title>この型と隣の型だけを表示 (⌥クリック / Alt+クリックでも可)</title>
+      <rect x={x} y={y} width={40} height={17} rx={8.5} />
+      <text x={x + 20} y={y + 12.5} textAnchor="middle">集中</text>
+    </g>
+  );
+}
+
 export const ClassDiagramSvg = memo(function ClassDiagramSvg({
   layout,
   impliedEdges,
   emphasizedIds,
   emphasizedCardId,
   focusedId,
+  centerId,
   draggingId,
   onHover,
   onBoxPointerDown,
   onToggleGroup,
   onToggleMembers,
+  onConcentrate,
   onInspect,
   onJumpToDiff,
 }: ClassDiagramSvgProps) {
@@ -349,6 +372,7 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
         return (
           <g
             key={node.id}
+            data-node-id={node.id}
             className={[
               'diagram-class-node',
               `status-${node.status}`,
@@ -360,6 +384,11 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
             onPointerDown={event => onBoxPointerDown(node.id, event)}
             onMouseEnter={() => onHover(node.id)}
             onMouseLeave={() => onHover(null)}
+            onClickCapture={event => {
+              if (!event.altKey) return;
+              event.stopPropagation();
+              onConcentrate(node.id);
+            }}
             onClick={event => {
               event.stopPropagation();
               onInspect(location);
@@ -377,6 +406,7 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
               className="diagram-card-header"
             />
             <CardDetails card={card} onToggleMembers={onToggleMembers} onInspect={onInspect} onJumpToDiff={onJumpToDiff} />
+            {node.id !== centerId && <ConcentrateButton card={card} onConcentrate={onConcentrate} />}
           </g>
         );
       })}

@@ -1834,6 +1834,7 @@ export function App() {
       }
       if (event.key !== 'Escape') return;
       if (inspectorStateRef.current.open) {
+        event.preventDefault();
         handleCloseInspector();
       } else {
         showStatus('');
