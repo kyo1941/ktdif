@@ -128,6 +128,12 @@ export interface HoverInfo {
   docs?: string;
 }
 
+export interface Occurrence {
+  line: number;
+  start: number;
+  end: number;
+}
+
 export interface HoverTypeResult {
   hover: HoverInfo | null;
   target?: DefinitionTarget;
@@ -358,6 +364,9 @@ export const api = {
   },
   hover(repoId: string, source: SourceRevision, position: SourcePosition, signal?: AbortSignal) {
     return request<{ hover: HoverInfo | null }>('hover', repoId, {}, { ...source, position }, signal);
+  },
+  variableOccurrences(repoId: string, source: SourceRevision, position: SourcePosition, signal?: AbortSignal) {
+    return request<{ occurrences: Occurrence[] | null }>('occurrences', repoId, {}, { ...source, position }, signal);
   },
   hoverType(
     repoId: string,

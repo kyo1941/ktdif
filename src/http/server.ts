@@ -295,6 +295,28 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         } finally {
           response.off('close', onClose);
         }
+      } else if (request.method === 'POST' && url.pathname === '/api/occurrences') {
+        const input = await body(request);
+        const abortController = new AbortController();
+        const onClose = () => {
+          if (!response.writableEnded) abortController.abort();
+        };
+        response.on('close', onClose);
+        try {
+          result = {
+            occurrences: await service.variableOccurrences(
+              root,
+              {
+                revision: string(input.revision, 'commit'),
+                path: string(input.path, 'file path'),
+              },
+              input.position,
+              abortController.signal,
+            ),
+          };
+        } finally {
+          response.off('close', onClose);
+        }
       } else if (request.method === 'POST' && url.pathname === '/api/hover/type') {
         const input = await body(request);
         const rawOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)

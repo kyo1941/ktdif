@@ -135,6 +135,8 @@ export type HoverInfo = {
   docs?: string;
 };
 
+export type Occurrence = { line: number; start: number; end: number };
+
 export type HoverTypeResult = {
   hover: HoverInfo | null;
   target?: Target;
@@ -172,6 +174,7 @@ export interface DefinitionPort {
   supertypes?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   typeDefinition?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Target[]>;
   hover?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null>;
+  variableOccurrences?(root: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<Occurrence[] | null>;
   workspaceSymbols?(root: string, revision: string, query: string, signal?: AbortSignal): Promise<WorkspaceSymbolTarget[]>;
   documentSymbols?(root: string, source: Revision, text: string, signal?: AbortSignal): Promise<LspDocumentSymbol[]>;
   typeHierarchyGraph?(
@@ -1069,6 +1072,12 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
     }
   }
 
+  async function variableOccurrences(root: string, source: Revision, input: unknown, signal?: AbortSignal): Promise<Occurrence[] | null> {
+    if (!definitions.variableOccurrences) return null;
+    const { position, text } = await validateKotlinSource(root, source, input);
+    return definitions.variableOccurrences(root, source, position, text, signal);
+  }
+
   function escapeRegex(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -1417,6 +1426,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
     references: (...request: Parameters<typeof references>) => servingReader(() => references(...request)),
     navigate: (...request: Parameters<typeof navigate>) => servingReader(() => navigate(...request)),
     hover: (...request: Parameters<typeof hover>) => servingReader(() => hover(...request)),
+    variableOccurrences: (...request: Parameters<typeof variableOccurrences>) => servingReader(() => variableOccurrences(...request)),
     hoverType: (...request: Parameters<typeof hoverType>) => servingReader(() => hoverType(...request)),
     diagram,
   };

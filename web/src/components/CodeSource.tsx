@@ -2,6 +2,7 @@ import { memo } from 'react';
 import type { ReactNode } from 'react';
 import type { NavigateMode, SourcePosition, SourceRevision } from '../api';
 import { kotlinPath, tokenizeKotlinLine } from '../lib/diff';
+import { sourceKey } from '../lib/occurrences';
 import { useSymbolHover } from './SymbolHoverProvider';
 
 export interface SymbolMeta {
@@ -69,7 +70,7 @@ export const CodeSource = memo(function CodeSource({
   const effectiveRanges = ranges && ranges.length ? ranges : (range ? [range] : null);
 
   return (
-    <code className="line-code">
+    <code className="line-code" data-source={source ? sourceKey(source) : undefined} data-line={lineNumber - 1}>
       {tokens.map((token, idx) => {
         const content = renderWithMarks(token.text, token.start, effectiveRanges, markClass);
         if (token.kind === 'plain') return <span key={idx}>{content}</span>;
