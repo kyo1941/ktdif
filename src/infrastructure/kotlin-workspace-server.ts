@@ -131,10 +131,15 @@ export class KotlinWorkspaceServer {
     return next;
   }
 
+  // 起動に失敗したプロセスは pid がなく、kill すると ktdif 自身を含むプロセスグループへ届く。
+  private signal(signal: NodeJS.Signals) {
+    if (this.process.pid) this.process.kill(signal);
+  }
+
   private stop(): Promise<void> {
     return this.stopping ??= (async () => {
-      this.process.kill('SIGTERM');
-      const force = setTimeout(() => this.process.kill('SIGKILL'), 3_000);
+      this.signal('SIGTERM');
+      const force = setTimeout(() => this.signal('SIGKILL'), 3_000);
       try {
         await this.exited;
       } finally {
