@@ -377,7 +377,8 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
               'diagram-class-node',
               `status-${node.status}`,
               node.isTest && 'is-test',
-              emphasizedIds && !emphasizedIds.has(node.id) && 'dimmed',
+              emphasizedIds && !emphasizedIds.has(node.id) && node.id !== centerId && 'dimmed',
+              node.id === centerId && 'is-center',
               focusedId === node.id && 'focused',
               draggingId === node.id && 'dragging',
             ].filter(Boolean).join(' ')}
@@ -400,6 +401,9 @@ export const ClassDiagramSvg = memo(function ClassDiagramSvg({
             }}
           >
             <title>{node.name}</title>
+            {node.id === centerId && (
+              <rect x={card.x} y={card.y} width={card.width} height={card.height} rx={8} className="diagram-center-ring" />
+            )}
             <rect x={card.x} y={card.y} width={card.width} height={card.height} rx={8} className="diagram-card-bg" />
             <path
               d={`M ${card.x} ${card.y + CARD_HEADER_HEIGHT} v ${8 - CARD_HEADER_HEIGHT} q 0 -8 8 -8 h ${card.width - 16} q 8 0 8 8 v ${CARD_HEADER_HEIGHT - 8} Z`}

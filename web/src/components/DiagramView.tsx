@@ -36,6 +36,7 @@ interface DiagramViewProps {
   focusedNodeId: string | null;
   onWarmNow: () => void;
   onRetry: () => void;
+  onFocusNode: (nodeId: string) => void;
   onInspect: (target: DiagramInspectTarget) => void;
   onJumpToDiff: (target: DiagramInspectTarget) => void;
 }
@@ -95,6 +96,7 @@ export function DiagramView({
   focusedNodeId,
   onWarmNow,
   onRetry,
+  onFocusNode,
   onInspect,
   onJumpToDiff,
 }: DiagramViewProps) {
@@ -284,6 +286,8 @@ export function DiagramView({
   }, [arranged, centerOn, fitToView, grouping, shownCenterId]);
 
   const concentrateOn = useCallback((nodeId: string) => {
+    centeredIdRef.current = nodeId;
+    onFocusNode(nodeId);
     setHoveredId(null);
     awaitsPointerMoveRef.current = true;
     setViews(previous => ({
@@ -294,7 +298,7 @@ export function DiagramView({
         canvas: { ...UNTOUCHED_CANVAS, viewport: (previous.spotlight?.canvas ?? previous.overview).viewport },
       },
     }));
-  }, []);
+  }, [onFocusNode]);
 
   const returnToOverview = useCallback(() => {
     setHoveredId(null);
@@ -314,7 +318,6 @@ export function DiagramView({
     }
     if (centeredIdRef.current === focusedNodeId) return;
     if (centerId !== null) {
-      centeredIdRef.current = focusedNodeId;
       concentrateOn(focusedNodeId);
       return;
     }
@@ -686,7 +689,15 @@ export function DiagramView({
               <button type="button" className="ghost-btn small-btn" title="全体の図に戻る (Esc)" onClick={returnToOverview}>
                 ← 全体に戻る
               </button>
-              <strong className="diagram-spotlight-name">{centerName}</strong>
+              <button
+                type="button"
+                className="diagram-spotlight-name"
+                title="集中しているクラスを画面の中央に表示"
+                onClick={() => centerOn(shownSpotlight.centerId, 0)}
+              >
+                <span className="diagram-spotlight-label">集中</span>
+                {centerName}
+              </button>
               <span className="segmented small" role="group" aria-label="集中する範囲">
                 {REACHES.map(({ value, label }) => (
                   <button

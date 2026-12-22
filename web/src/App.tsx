@@ -2304,6 +2304,7 @@ export function App() {
               error={diagramError}
               diagram={diagramData}
               focusedNodeId={focusedDiagramNodeId}
+              onFocusNode={setFocusedDiagramNodeId}
               onWarmNow={() => void analysis.warmNow()}
               onRetry={() => setDiagramReloadNonce(prev => prev + 1)}
               onInspect={target => void inspectFromDiagram(target)}
