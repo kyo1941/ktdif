@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, NoticeError } from './api';
 import type {
   Change,
   ClassDiagram,
@@ -413,6 +413,13 @@ export function App() {
     }
   }, []);
 
+  const showError = useCallback((error: unknown) => {
+    showStatus(
+      error instanceof Error ? error.message : String(error),
+      error instanceof NoticeError ? error.severity : 'error',
+    );
+  }, [showStatus]);
+
   useEffect(() => () => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
   }, []);
@@ -538,9 +545,9 @@ export function App() {
       if (req !== reviewReqRef.current) return;
       setComparison(null);
       resetScope(activeRepo.root, '', []);
-      showStatus(error instanceof Error ? error.message : String(error), 'error');
+      showError(error);
     }
-  }, [commit?.revision, commitRange?.from.revision, commitRange?.to.revision, historyRef, resetScope, showStatus]);
+  }, [commit?.revision, commitRange?.from.revision, commitRange?.to.revision, historyRef, resetScope, showError, showStatus]);
 
   const pullRequests = usePullRequests(repo?.id ?? null);
   const shownPullRequest = useMemo(
@@ -562,9 +569,9 @@ export function App() {
       await loadComparison(repo, opened.baseRef, opened.headRef);
       void pullRequests.refresh();
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
+      if (req === reviewReqRef.current) showError(error);
     }
-  }, [loadComparison, pullRequests.refresh, repo, showStatus]);
+  }, [loadComparison, pullRequests.refresh, repo, showError, showStatus]);
 
   const openPrCommit = useCallback(async (revision: string) => {
     if (!repo) return;
@@ -580,9 +587,9 @@ export function App() {
       resetScope(repo.root, `commit:${detail.revision}`, detail.files);
       showStatus('');
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
+      if (req === reviewReqRef.current) showError(error);
     }
-  }, [repo, resetScope, showStatus]);
+  }, [repo, resetScope, showError, showStatus]);
 
   const openPrCommitRange = useCallback(async (fromRev: string, toRev: string) => {
     if (!repo) return;
@@ -602,9 +609,9 @@ export function App() {
       resetScope(repo.root, rangeCommentScopeKey(range), range.files);
       showStatus('');
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
+      if (req === reviewReqRef.current) showError(error);
     }
-  }, [openPrCommit, repo, resetScope, showStatus]);
+  }, [openPrCommit, repo, resetScope, showError, showStatus]);
 
   const selectStandaloneCommit = useCallback(async (activeRepo: RepoSession, ref: string, currentHistoryRef: string) => {
     const req = ++reviewReqRef.current;
@@ -628,10 +635,10 @@ export function App() {
       showStatus('');
       return true;
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
+      if (req === reviewReqRef.current) showError(error);
       return false;
     }
-  }, [baseRef, headRef, resetScope, showStatus]);
+  }, [baseRef, headRef, resetScope, showError, showStatus]);
 
   const selectStandaloneCommitRange = useCallback(async (
     activeRepo: RepoSession,
@@ -666,10 +673,10 @@ export function App() {
       showStatus('');
       return true;
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
+      if (req === reviewReqRef.current) showError(error);
       return false;
     }
-  }, [baseRef, headRef, resetScope, selectStandaloneCommit, showStatus]);
+  }, [baseRef, headRef, resetScope, selectStandaloneCommit, showError, showStatus]);
 
   const changeHistory = useCallback(async (
     activeRepo: RepoSession,
@@ -722,10 +729,10 @@ export function App() {
       if (req === historyReqRef.current) {
         historyLoadingRef.current = false;
         setLoadingHistory(false);
-        showStatus(error instanceof Error ? error.message : String(error), 'error');
+        showError(error);
       }
     }
-  }, [baseRef, headRef, resetScope, selectStandaloneCommit, selectStandaloneCommitRange, showStatus]);
+  }, [baseRef, headRef, resetScope, selectStandaloneCommit, selectStandaloneCommitRange, showError, showStatus]);
 
   const loadMoreHistory = useCallback(async () => {
     if (!repo || historyLoadingRef.current) return;
@@ -738,14 +745,14 @@ export function App() {
       setHistory(prev => [...prev, ...entries]);
       setMoreHistory(more);
     } catch (error) {
-      if (req === historyReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
+      if (req === historyReqRef.current) showError(error);
     } finally {
       if (req === historyReqRef.current) {
         historyLoadingRef.current = false;
         setLoadingHistory(false);
       }
     }
-  }, [history.length, historyRef, repo, showStatus]);
+  }, [history.length, historyRef, repo, showError]);
 
   const openRepository = useCallback(async (
     path: string,
@@ -856,7 +863,7 @@ export function App() {
           prCommitRev: fromUrl.prCommitRev ?? null,
         });
       } catch (error) {
-        if (!cancelled) showStatus(error instanceof Error ? error.message : String(error), 'error');
+        if (!cancelled) showError(error);
       }
     })();
     return () => {
@@ -1461,7 +1468,7 @@ export function App() {
           : '最新の状態に更新しました。');
       }
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : String(error), 'error');
+      showError(error);
     } finally {
       setRefreshing(false);
     }
@@ -1482,6 +1489,7 @@ export function App() {
     repo,
     resetScope,
     selectStandaloneCommit,
+    showError,
     showStatus,
     watcher,
   ]);
@@ -1536,7 +1544,7 @@ export function App() {
           typeDefinition: 'このリビジョン内で型定義を解決できませんでした。',
           definition: 'このリビジョン内で定義を解決できませんでした。',
         };
-        showStatus(messages[result.kind]);
+        showStatus(messages[result.kind], result.kind === 'definition' || result.kind === 'typeDefinition' ? 'warning' : 'info');
         return;
       }
       const initialIdx = result.kind === 'references' ? firstPreferredReferenceIndex(result.targets) : 0;
@@ -1556,7 +1564,7 @@ export function App() {
       if (!lines) {
         const file = await api.getFile(repo.id, first.revision, first.path);
         if (req !== inspectorReqRef.current) return;
-        if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
+        if (file.text === null) throw new NoticeError('対象ファイルをテキストとして表示できません。', 'warning');
         lines = file.text.split(/\r?\n/);
       }
       fileLinesCacheRef.current.delete(cacheKey);
@@ -1588,9 +1596,9 @@ export function App() {
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
       stopInspectorLoading();
-      showStatus(error instanceof Error ? error.message : String(error), 'error');
+      showError(error);
     }
-  }, [analysis, clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
+  }, [analysis, clearInspectorTimer, repo, showError, showStatus, stopInspectorLoading]);
 
   const openDefinition = useCallback((
     source: SourceRevision,
@@ -1634,7 +1642,7 @@ export function App() {
       if (!lines) {
         const file = await api.getFile(repo.id, target.revision, target.path);
         if (req !== inspectorReqRef.current) return;
-        if (file.text === null) throw new Error('定義ファイルをテキストとして表示できません。');
+        if (file.text === null) throw new NoticeError('定義ファイルをテキストとして表示できません。', 'warning');
         lines = file.text.split(/\r?\n/);
       }
       fileLinesCacheRef.current.delete(cacheKey);
@@ -1659,9 +1667,9 @@ export function App() {
     } catch (error) {
       if (req !== inspectorReqRef.current) return;
       stopInspectorLoading();
-      showStatus(error instanceof Error ? error.message : String(error), 'error');
+      showError(error);
     }
-  }, [clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
+  }, [clearInspectorTimer, repo, showError, stopInspectorLoading]);
 
   const handleCloseInspector = useCallback(() => {
     navigateAbortRef.current?.abort();
@@ -1842,7 +1850,7 @@ export function App() {
       if (!lines) {
         const file = await api.getFile(repo.id, target.source.revision, target.source.path);
         if (req !== inspectorReqRef.current) return;
-        if (file.text === null) throw new Error('対象ファイルをテキストとして表示できません。');
+        if (file.text === null) throw new NoticeError('対象ファイルをテキストとして表示できません。', 'warning');
         lines = file.text.split(/\r?\n/);
         fileLinesCacheRef.current.delete(cacheKey);
         fileLinesCacheRef.current.set(cacheKey, lines);
@@ -1873,10 +1881,10 @@ export function App() {
       setInspectorOpen(true);
     } catch (error) {
       if (req === inspectorReqRef.current) {
-        showStatus(error instanceof Error ? error.message : String(error), 'error');
+        showError(error);
       }
     }
-  }, [clearInspectorTimer, repo, showStatus]);
+  }, [clearInspectorTimer, repo, showError]);
 
   useEffect(() => {
     const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
@@ -2365,7 +2373,7 @@ export function App() {
             <EmptyState
               recentPaths={recentPaths}
               onOpenPicker={() => setPickerOpen(true)}
-              onSelectRepo={path => void openRepository(path).catch(error => showStatus(error instanceof Error ? error.message : String(error), 'error'))}
+              onSelectRepo={path => void openRepository(path).catch(showError)}
             />
           ) : prTab === 'diagram' ? (
             <DiagramView

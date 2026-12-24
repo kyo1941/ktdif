@@ -305,8 +305,17 @@ async function request<T>(
     }
     : (signal ? { signal } : undefined));
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Request failed');
+  if (!response.ok) throw new NoticeError(data.error || 'Request failed', data.severity);
   return data as T;
+}
+
+export class NoticeError extends Error {
+  severity: 'warning' | 'error';
+
+  constructor(message: string, severity: 'warning' | 'error' = 'error') {
+    super(message);
+    this.severity = severity;
+  }
 }
 
 export const api = {

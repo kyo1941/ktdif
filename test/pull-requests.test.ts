@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fetchPullRequests, git, listCommits, listSelectableRefs, pullRequestRefs, repoDefaults, repositoryPath } from '../src/infrastructure/git.ts';
-import { explainGitHubFailure, pullRequestsOn } from '../src/infrastructure/github.ts';
+import { gitHubFailure, pullRequestsOn } from '../src/infrastructure/github.ts';
 import type { PullRequest } from '../web/src/api.ts';
 import { groupByStack, pullRequestOf } from '../web/src/lib/pullRequests.ts';
 
@@ -59,9 +59,11 @@ test('remotes of the same repository match across URL styles', () => {
 });
 
 test('GitHub failures tell the user what to do next', () => {
-  assert.match(explainGitHubFailure({ code: 'ENOENT' }), /GitHub CLI/);
-  assert.match(explainGitHubFailure({ code: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }), /ログイン/);
-  assert.match(explainGitHubFailure({ code: 1, stderr: 'no git remotes found' }), /リモート/);
+  assert.match(gitHubFailure({ code: 'ENOENT' }).message, /GitHub CLI/);
+  assert.match(gitHubFailure({ code: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }).message, /ログイン/);
+  assert.match(gitHubFailure({ code: 1, stderr: 'no git remotes found' }).message, /リモート/);
+  assert.equal(gitHubFailure({ code: 1, stderr: 'no git remotes found' }).severity, 'warning');
+  assert.equal(gitHubFailure({ code: 'ENOENT' }).severity, 'error');
 });
 
 test('a comparison finds its pull request from a local, remote-tracking, or fetched head', () => {

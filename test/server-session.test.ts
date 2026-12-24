@@ -125,3 +125,20 @@ test('auto-exit is disabled when autoExitDelayMs is 0 (keep-alive mode)', async 
     server.close();
   }
 });
+
+test('a failed request says whether the user can carry on another way', async t => {
+  const server = createReviewServer(review(repository), { autoExitDelayMs: 0 });
+  t.after(() => server.close());
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  const open = async (path: unknown) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    return (await response.json() as { severity: string }).severity;
+  };
+  assert.equal(await open('/nonexistent/repository'), 'warning');
+  assert.equal(await open(null), 'error');
+});

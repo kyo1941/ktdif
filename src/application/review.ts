@@ -2,12 +2,16 @@ export type Revision = { revision: string; path: string };
 export type Position = { line: number; character: number };
 export type Target = Revision & Position;
 
+export type Severity = 'warning' | 'error';
+
 export class ReviewError extends Error {
   status: number;
+  severity: Severity;
 
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, severity: Severity = 'error') {
     super(message);
     this.status = status;
+    this.severity = severity;
   }
 }
 

@@ -683,13 +683,13 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
 
   async function validateKotlinSource(root: string, source: Revision, input: unknown) {
     if (!source.path.endsWith('.kt') && !source.path.endsWith('.kts')) {
-      throw new ReviewError('Definition navigation is available for Kotlin files.');
+      throw new ReviewError('Definition navigation is available for Kotlin files.', 400, 'warning');
     }
     const position = requirePosition(input);
     const { text, lines } = await readRevisionFile(root, source.revision, source.path);
     const resolvedLines = lines ?? [];
     if (resolvedLines[position.line] === undefined || position.character >= resolvedLines[position.line].length) {
-      throw new ReviewError('The selected position is outside the Kotlin file.');
+      throw new ReviewError('The selected position is outside the Kotlin file.', 400, 'warning');
     }
     return { position, text: text!, lines: resolvedLines };
   }

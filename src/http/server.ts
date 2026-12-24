@@ -425,7 +425,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
       if (response.writableEnded || response.destroyed) return;
       if (error instanceof ReviewError) {
         if (error.status === 499) return;
-        json(response, error.status, { error: error.message });
+        json(response, error.status, { error: error.message, severity: error.severity });
       } else {
         console.error(error);
         json(response, 500, { error: 'The local operation failed. Check the server output for details.' });

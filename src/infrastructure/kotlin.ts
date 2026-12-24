@@ -782,8 +782,8 @@ export class KotlinDefinitions implements DefinitionPort {
     const result = gate.then(async () => {
       try {
         if (retirement) await retirement;
-        if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
-        if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+        if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503, 'warning');
+        if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503, 'warning');
         const onProgress = (info: SessionProgress) => {
           const current = entry.progress;
           if (current.status !== 'preparing') return;
@@ -816,7 +816,7 @@ export class KotlinDefinitions implements DefinitionPort {
           });
         });
         try {
-          if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+          if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503, 'warning');
           entry.root = session.root;
           entry.progress = { status: 'ready', step: TOTAL_PREPARE_STEPS, totalSteps: TOTAL_PREPARE_STEPS };
           this.scheduleIdleCheck();
@@ -1047,7 +1047,7 @@ export class KotlinDefinitions implements DefinitionPort {
     signal: AbortSignal | undefined,
     run: (session: Session, textDocument: { uri: string }, effectiveSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
+    if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503, 'warning');
     if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
     const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
@@ -1057,7 +1057,7 @@ export class KotlinDefinitions implements DefinitionPort {
     }
     if (!entry) {
       if (this.entries.size >= this.maxSessions && !this.evictOne()) {
-        throw new ReviewError(`${this.maxSessions} revisions are already being analyzed. Try again shortly.`, 503);
+        throw new ReviewError(`${this.maxSessions} revisions are already being analyzed. Try again shortly.`, 503, 'warning');
       }
       entry = this.createEntry(repo, source.revision, false, 'primary');
     } else {
@@ -1355,7 +1355,7 @@ export class KotlinDefinitions implements DefinitionPort {
 
   private async closeSessions() {
     this.clearIdleTimer();
-    this.shutdown.abort(new ReviewError('Kotlin analysis is shutting down.', 503));
+    this.shutdown.abort(new ReviewError('Kotlin analysis is shutting down.', 503, 'warning'));
     for (const entry of this.entries.values()) {
       this.retire(entry);
     }

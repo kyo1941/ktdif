@@ -124,7 +124,7 @@ export class RpcClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         cleanup();
-        reject(new ReviewError('Kotlin LSP timed out during ' + method + '.', 504));
+        reject(new ReviewError('Kotlin LSP timed out during ' + method + '.', 504, 'warning'));
         if (this.alive) this.notify('$/cancelRequest', { id });
       }, timeout);
       if (signal) {
