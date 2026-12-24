@@ -41,7 +41,7 @@ interface HoverCardItem {
 
 interface SymbolHoverProviderProps {
   repoId: string | null;
-  analysisStates: Record<string, { status: AnalysisState['status']; detail: string }>;
+  analysisStates: Record<string, { status: AnalysisState['status'] }>;
   children: ReactNode;
 }
 

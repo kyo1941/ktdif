@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import type {
+  AnalysisProgress,
   ClassDiagram,
   DiagramSide,
   SourcePosition,
@@ -8,7 +9,7 @@ import type {
 } from '../api';
 import { ClassDiagramSvg, RELATION_LABELS } from './ClassDiagramSvg';
 import type { DiagramLocation } from './ClassDiagramSvg';
-import type { RevisionAnalysisState } from '../hooks/useAnalysis';
+import { LinkedText } from './LinkedText';
 import { useDiagramArrangement } from '../hooks/useDiagramArrangement';
 import { boundsOf, boxesOf, connectDirectly, groupOf, moveBoxes } from '../lib/diagramLayout';
 import type { CardGrouping, Offset, ClassDiagramLayout } from '../lib/diagramLayout';
@@ -27,7 +28,7 @@ interface DiagramViewProps {
   side: DiagramSide;
   revision: string | null;
   hasKotlinFiles: boolean;
-  analysisState?: RevisionAnalysisState;
+  analysisState?: AnalysisProgress;
   statusSynced: boolean;
   warmPending: boolean;
   loading: boolean;
@@ -35,6 +36,7 @@ interface DiagramViewProps {
   diagram: ClassDiagram | null;
   focusedNodeId: string | null;
   onWarmNow: () => void;
+  onShowLspUpdate: () => void;
   onRetry: () => void;
   onFocusNode: (nodeId: string) => void;
   onInspect: (target: DiagramInspectTarget) => void;
@@ -95,6 +97,7 @@ export function DiagramView({
   diagram,
   focusedNodeId,
   onWarmNow,
+  onShowLspUpdate,
   onRetry,
   onFocusNode,
   onInspect,
@@ -550,8 +553,8 @@ export function DiagramView({
     );
   }
 
-  const status = analysisState?.status ?? 'idle';
-  if (!statusSynced || (status === 'idle' && warmPending)) {
+  const progress: AnalysisProgress = analysisState ?? { status: 'idle' };
+  if (!statusSynced || (progress.status === 'idle' && warmPending)) {
     return (
       <div className="diagram-empty-state">
         <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
@@ -561,7 +564,7 @@ export function DiagramView({
     );
   }
 
-  if (status === 'idle') {
+  if (progress.status === 'idle') {
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP の解析が必要です</h2>
@@ -573,11 +576,21 @@ export function DiagramView({
     );
   }
 
-  if (status === 'queued' || status === 'preparing') {
+  if (progress.status === 'updating') {
+    return (
+      <div className="diagram-empty-state">
+        <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
+        <h2>Kotlin LSP を更新中…</h2>
+        <p>{`使用期限が切れたため、最新版に更新しています。終わると自動で解析します。\n${progress.detail}`}</p>
+      </div>
+    );
+  }
+
+  if (progress.status === 'queued' || progress.status === 'preparing') {
     const stepLabels = ['worktree準備', 'LSP起動', 'Gradle取込', 'インデックス'];
-    const currentStep = status === 'preparing' ? Math.max(1, Math.min(4, analysisState?.step ?? 1)) : 0;
-    const heading = status === 'preparing'
-      ? `Kotlin LSP を解析中 (${currentStep}/${stepLabels.length} ${analysisState?.stage || stepLabels[currentStep - 1]})`
+    const currentStep = progress.status === 'preparing' ? Math.max(1, Math.min(4, progress.step)) : 0;
+    const heading = progress.status === 'preparing'
+      ? `Kotlin LSP を解析中 (${currentStep}/${stepLabels.length} ${progress.stage})`
       : 'Kotlin LSP の解析順番を待機中…';
     return (
       <div className="diagram-empty-state">
@@ -601,16 +614,28 @@ export function DiagramView({
             );
           })}
         </ol>
-        <p>{analysisState?.detail || '完了すると自動でクラス図を生成します。'}</p>
+        <p>{progress.detail}</p>
       </div>
     );
   }
 
-  if (status === 'error') {
+  if (progress.status === 'error' && progress.failure.kind === 'lsp-expired') {
+    return (
+      <div className="diagram-empty-state">
+        <h2>Kotlin LSP の更新が必要です</h2>
+        <p>{progress.failure.message}</p>
+        <button type="button" className="primary" onClick={onShowLspUpdate}>
+          対処方法を見る
+        </button>
+      </div>
+    );
+  }
+
+  if (progress.status === 'error') {
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP の解析に失敗しました</h2>
-        <p>{analysisState?.detail || 'プロジェクトの取り込み中にエラーが発生しました。'}</p>
+        <p><LinkedText text={progress.failure.message} /></p>
         <button type="button" className="primary" onClick={onWarmNow}>
           解析を再試行
         </button>

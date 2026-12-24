@@ -5,6 +5,8 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
+  AnalysisFailure,
+  AnalysisProgress,
   AnalysisState,
   DefinitionPort,
   HoverInfo,
@@ -19,9 +21,10 @@ import { AnalysisWorktrees } from './analysis-worktrees.ts';
 import { git } from './git.ts';
 import { copyGeneratedInputs, KotlinIndexes, projectModelKey } from './kotlin-indexes.ts';
 import type { StoredIndex } from './kotlin-indexes.ts';
+import { installedServer, updateCommand, updateKotlinLsp } from './kotlin-lsp-install.ts';
 import { KotlinWorkspaceServer } from './kotlin-workspace-server.ts';
 import type { KotlinWorkspace } from './kotlin-workspace-server.ts';
-import { RpcClient } from './rpc.ts';
+import { LspExpiredError, LspUpdateFailedError, RpcClient } from './rpc.ts';
 
 export type Session = {
   root: string;
@@ -46,7 +49,6 @@ export type SessionFactory = (
   onImportFinished?: () => void,
 ) => Promise<Session>;
 
-type EntryStatus = 'queued' | 'preparing' | 'ready' | 'error';
 type SessionRole = 'primary' | 'secondary';
 type SessionRetention =
   | { kind: 'active' }
@@ -65,25 +67,38 @@ type Entry = {
   role: SessionRole;
   retention: SessionRetention;
   controller: AbortController;
-  status: EntryStatus;
-  detail: string;
-  step: number;
-  totalSteps: number;
-  stage: string;
+  progress: Exclude<AnalysisProgress, { status: 'idle' }>;
 };
 type ImportPhase = 'IN_PROGRESS' | 'FINISHED' | 'FAILED' | 'CANCELLED';
 type WorkspaceImportState = { phase?: ImportPhase; folders?: { status?: string; message?: string }[] };
 type LiveLaunch = { kind: 'source' } | { kind: 'fork'; source: KotlinWorkspace };
 type AnalysisLaunch = LiveLaunch | { kind: 'fresh' } | { kind: 'stored' };
+type LspUpdate = { progress: Extract<AnalysisProgress, { status: 'updating' }>; finished: Promise<void> };
+export type LspUpdater = (report: (detail: string) => void, signal: AbortSignal) => Promise<unknown>;
 type LiveComparison = { compatible: Promise<boolean>; after?: Promise<Session> };
 
 const TOTAL_PREPARE_STEPS = 4;
 
-const bundled = fileURLToPath(new URL('../../.local/kotlin-lsp/bin/intellij-server', import.meta.url));
+function isRunning({ status }: AnalysisProgress) {
+  return status === 'queued' || status === 'preparing' || status === 'updating';
+}
+
+function analysisFailure(error: unknown): AnalysisFailure {
+  if (error instanceof LspExpiredError) {
+    return {
+      kind: 'lsp-expired',
+      message: error.message,
+      server: error.server,
+      updateCommand,
+      cause: error instanceof LspUpdateFailedError ? { kind: 'update-failed', detail: error.detail } : { kind: 'pinned' },
+    };
+  }
+  return { kind: 'other', message: error instanceof Error ? error.message : String(error) };
+}
 
 async function executable() {
   if (process.env.KTDIF_KOTLIN_LSP) return process.env.KTDIF_KOTLIN_LSP;
-  return await access(bundled).then(() => bundled, () => 'kotlin-lsp');
+  return await access(installedServer).then(() => installedServer, () => 'kotlin-lsp');
 }
 
 async function androidSdk() {
@@ -572,6 +587,9 @@ export class KotlinDefinitions implements DefinitionPort {
   private preparation = Promise.resolve();
   private importGate = Promise.resolve();
   private sessionFactory?: SessionFactory;
+  private updateLsp: LspUpdater;
+  private lspUpdate?: LspUpdate;
+  private lspUpdateFailure = '';
   private idleTimeoutMs: number;
   private standbyIdleTimeoutMs: number;
   private maxSessions: number;
@@ -587,9 +605,11 @@ export class KotlinDefinitions implements DefinitionPort {
       maxSessions?: number;
       warmMode?: WarmMode;
       indexes?: KotlinIndexes;
+      updateLsp?: LspUpdater;
     } = {},
   ) {
     this.sessionFactory = startSession;
+    this.updateLsp = options.updateLsp ?? updateKotlinLsp;
     this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs();
     this.standbyIdleTimeoutMs = options.standbyIdleTimeoutMs ?? parseStandbyIdleTimeoutMs();
     this.maxSessions = options.maxSessions !== undefined
@@ -620,7 +640,7 @@ export class KotlinDefinitions implements DefinitionPort {
     if (this.standbyIdleTimeoutMs > 0) {
       for (const entry of this.entries.values()) {
         if (entry.users > 0 || entry.retention.kind !== 'standby') continue;
-        if (entry.status !== 'ready' && entry.status !== 'error') continue;
+        if (entry.progress.status !== 'ready' && entry.progress.status !== 'error') continue;
         const due = entry.retention.since + this.standbyIdleTimeoutMs;
         if (earliest === null || due < earliest) {
           earliest = due;
@@ -671,7 +691,7 @@ export class KotlinDefinitions implements DefinitionPort {
       let released = 0;
       for (const [key, entry] of [...this.entries]) {
         if (entry.users > 0 || entry.retention.kind !== 'standby') continue;
-        if (entry.status !== 'ready' && entry.status !== 'error') continue;
+        if (entry.progress.status !== 'ready' && entry.progress.status !== 'error') continue;
         if (now - entry.retention.since < this.standbyIdleTimeoutMs) continue;
         this.entries.delete(key);
         this.retire(entry);
@@ -688,6 +708,36 @@ export class KotlinDefinitions implements DefinitionPort {
 
   private key(repo: string, revision: string) {
     return JSON.stringify([repo, revision]);
+  }
+
+  private async renewLsp(expired: LspExpiredError, entry: Entry, signal: AbortSignal) {
+    if (expired.server === process.env.KTDIF_KOTLIN_LSP) throw expired;
+    if (this.lspUpdateFailure) throw new LspUpdateFailedError(expired.server, this.lspUpdateFailure);
+    const update = this.lspUpdate ??= this.startLspUpdate();
+    entry.progress = update.progress;
+    let cancel = () => {};
+    const cancelled = new Promise<never>((_, reject) => { cancel = () => reject(signal.reason); });
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await Promise.race([update.finished, cancelled]);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw new LspUpdateFailedError(expired.server, this.lspUpdateFailure);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  private startLspUpdate(): LspUpdate {
+    const progress: LspUpdate['progress'] = { status: 'updating', detail: '最新版を確認中…' };
+    const finished = this.updateLsp(detail => { progress.detail = detail; }, this.shutdown.signal)
+      .then(() => {}, error => {
+        this.lspUpdateFailure = error instanceof Error ? error.message : String(error);
+        throw error;
+      })
+      .finally(() => { this.lspUpdate = undefined; });
+    finished.catch(() => {});
+    return { progress, finished };
   }
 
   private async comparisonLaunch(comparison: LiveComparison | undefined, signal: AbortSignal): Promise<LiveLaunch | undefined> {
@@ -734,32 +784,41 @@ export class KotlinDefinitions implements DefinitionPort {
         if (retirement) await retirement;
         if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
         if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
-        entry.status = 'preparing';
-        entry.step = 1;
-        entry.totalSteps = TOTAL_PREPARE_STEPS;
-        entry.stage = 'worktree準備';
-        entry.detail = '一時 worktree を準備中…';
         const onProgress = (info: SessionProgress) => {
-          if (entry.status === 'preparing') {
-            if (info.step >= entry.step) {
-              entry.step = Math.min(info.totalSteps || TOTAL_PREPARE_STEPS, info.step);
-              entry.totalSteps = info.totalSteps || TOTAL_PREPARE_STEPS;
-              entry.stage = info.stage;
-            }
-            entry.detail = info.detail;
-          }
+          const current = entry.progress;
+          if (current.status !== 'preparing') return;
+          current.detail = info.detail;
+          if (info.step < current.step) return;
+          current.totalSteps = info.totalSteps || TOTAL_PREPARE_STEPS;
+          current.step = Math.min(current.totalSteps, info.step);
+          current.stage = info.stage;
         };
-        const session = this.sessionFactory
-          ? await this.sessionFactory(entry.repo, entry.revision, combinedSignal, onProgress, releaseImport)
-          : await createSession(this.worktrees, this.indexes, entry.repo, entry.revision, combinedSignal, onProgress, releaseImport,
-            () => this.comparisonLaunch(comparison, combinedSignal));
+        const start = () => {
+          entry.progress = {
+            status: 'preparing',
+            detail: '一時 worktree を準備中…',
+            step: 1,
+            totalSteps: TOTAL_PREPARE_STEPS,
+            stage: 'worktree準備',
+          };
+          return this.sessionFactory
+            ? this.sessionFactory(entry.repo, entry.revision, combinedSignal, onProgress, releaseImport)
+            : createSession(this.worktrees, this.indexes, entry.repo, entry.revision, combinedSignal, onProgress, releaseImport,
+              () => this.comparisonLaunch(comparison, combinedSignal));
+        };
+        const session = await start().catch(async error => {
+          if (!(error instanceof LspExpiredError) || combinedSignal.aborted) throw error;
+          await this.renewLsp(error, entry, combinedSignal);
+          return start().catch(retryError => {
+            if (!(retryError instanceof LspExpiredError)) throw retryError;
+            this.lspUpdateFailure = '公開されている最新版も使用期限が切れています。新しい版の公開をお待ちください。';
+            throw new LspUpdateFailedError(retryError.server, this.lspUpdateFailure);
+          });
+        });
         try {
           if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
           entry.root = session.root;
-          entry.status = 'ready';
-          entry.step = entry.totalSteps;
-          entry.stage = '';
-          entry.detail = '';
+          entry.progress = { status: 'ready', step: TOTAL_PREPARE_STEPS, totalSteps: TOTAL_PREPARE_STEPS };
           this.scheduleIdleCheck();
           void this.preloadEntryFiles(entry);
           return session;
@@ -775,8 +834,7 @@ export class KotlinDefinitions implements DefinitionPort {
       if (combinedSignal.aborted) {
         if (this.entries.get(entryKey) === entry) this.entries.delete(entryKey);
       } else {
-        entry.status = 'error';
-        entry.detail = error instanceof Error ? error.message : String(error);
+        entry.progress = { status: 'error', failure: analysisFailure(error) };
         this.scheduleIdleCheck();
       }
       throw error;
@@ -793,7 +851,7 @@ export class KotlinDefinitions implements DefinitionPort {
     const idle = [...this.entries].filter(([key, value]) => value.users === 0 && !keepKeys?.has(key));
     if (!idle.length) return false;
     const score = (entry: Entry) => {
-      if (entry.status === 'error') return 0;
+      if (entry.progress.status === 'error') return 0;
       const retentionRank = entry.retention.kind === 'standby' ? 0 : 2;
       const roleRank = entry.role === 'secondary' ? 0 : 1;
       return 1 + retentionRank + roleRank;
@@ -825,11 +883,7 @@ export class KotlinDefinitions implements DefinitionPort {
       role,
       retention: { kind: 'active' },
       controller: new AbortController(),
-      status: 'queued',
-      detail: '解析の順番を待機中…',
-      step: 0,
-      totalSteps: TOTAL_PREPARE_STEPS,
-      stage: '',
+      progress: { status: 'queued', detail: '解析の順番を待機中…', step: 0, totalSteps: TOTAL_PREPARE_STEPS },
     };
     entry.session = this.prepare(entry, comparison);
     return entry;
@@ -846,7 +900,7 @@ export class KotlinDefinitions implements DefinitionPort {
   }
 
   private async preloadEntryFiles(entry: Entry) {
-    if (this.shutdown.signal.aborted || entry.controller.signal.aborted || entry.status !== 'ready') return;
+    if (this.shutdown.signal.aborted || entry.controller.signal.aborted || entry.progress.status !== 'ready') return;
     const pending = [...entry.preloadPaths];
     if (!pending.length) return;
     entry.preloadPaths.clear();
@@ -906,10 +960,11 @@ export class KotlinDefinitions implements DefinitionPort {
 
   worktreeRoot(repo: string, revision: string): string | null {
     const entry = this.entries.get(this.key(repo, revision));
-    return entry && entry.status === 'ready' && entry.root ? entry.root : null;
+    return entry && entry.progress.status === 'ready' && entry.root ? entry.root : null;
   }
 
-  warm(repo: string, revisions: string[], filesByRevision?: Record<string, string[]>) {
+  warm(repo: string, revisions: string[], filesByRevision?: Record<string, string[]>, retry = false) {
+    if (retry) this.lspUpdateFailure = '';
     if (this.shutdown.signal.aborted || !revisions.length) return;
     const targets = revisions.slice(0, 2);
     const wantedKeys = new Set(targets.map(rev => this.key(repo, rev)));
@@ -924,10 +979,10 @@ export class KotlinDefinitions implements DefinitionPort {
 
     // Abort stale background-only preparations so rapid PR/commit switches stay responsive.
     // Skip aborting when every requested revision is already ready (preload-only refresh).
-    const allAlreadyReady = targets.every(rev => this.entries.get(this.key(repo, rev))?.status === 'ready');
+    const allAlreadyReady = targets.every(rev => this.entries.get(this.key(repo, rev))?.progress.status === 'ready');
     if (!allAlreadyReady) {
       for (const [key, entry] of [...this.entries]) {
-        if (entry.warm && entry.users === 0 && (entry.status === 'queued' || entry.status === 'preparing') && !wantedKeys.has(key)) {
+        if (entry.warm && entry.users === 0 && isRunning(entry.progress) && !wantedKeys.has(key)) {
           this.entries.delete(key);
           this.retire(entry);
         }
@@ -946,7 +1001,7 @@ export class KotlinDefinitions implements DefinitionPort {
       const key = this.key(repo, revision);
       const existing = this.entries.get(key);
       if (existing) {
-        if (existing.status === 'error' && existing.users === 0) {
+        if (existing.progress.status === 'error' && existing.users === 0) {
           this.entries.delete(key);
         } else {
           existing.role = role;
@@ -954,7 +1009,7 @@ export class KotlinDefinitions implements DefinitionPort {
           this.entries.delete(key);
           this.entries.set(key, existing);
           this.addPreloadPaths(existing, filesByRevision?.[revision]);
-          if (existing.status === 'ready') void this.preloadEntryFiles(existing);
+          if (existing.progress.status === 'ready') void this.preloadEntryFiles(existing);
           continue;
         }
       }
@@ -971,7 +1026,7 @@ export class KotlinDefinitions implements DefinitionPort {
   cancelWarm(repo?: string) {
     for (const [key, entry] of [...this.entries]) {
       if ((!repo || entry.repo === repo) && entry.warm && entry.users === 0 &&
-          (entry.status === 'queued' || entry.status === 'preparing')) {
+          isRunning(entry.progress)) {
         this.entries.delete(key);
         this.retire(entry);
       }
@@ -981,21 +1036,7 @@ export class KotlinDefinitions implements DefinitionPort {
   status(repo: string, revisions: string[]): AnalysisState[] {
     return revisions.map(revision => {
       const entry = this.entries.get(this.key(repo, revision));
-      if (!entry) return { revision, status: 'idle' };
-      const state: AnalysisState = { revision, status: entry.status };
-      if (entry.detail) state.detail = entry.detail;
-      if (entry.status === 'preparing') {
-        state.step = entry.step;
-        state.totalSteps = entry.totalSteps;
-        if (entry.stage) state.stage = entry.stage;
-      } else if (entry.status === 'ready') {
-        state.step = entry.totalSteps;
-        state.totalSteps = entry.totalSteps;
-      } else if (entry.status === 'queued') {
-        state.step = 0;
-        state.totalSteps = entry.totalSteps;
-      }
-      return state;
+      return entry ? { revision, ...entry.progress } : { revision, status: 'idle' };
     });
   }
 
@@ -1010,7 +1051,7 @@ export class KotlinDefinitions implements DefinitionPort {
     if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
     const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
-    if (entry && entry.status === 'error' && entry.users === 0) {
+    if (entry && entry.progress.status === 'error' && entry.users === 0) {
       this.entries.delete(key);
       entry = undefined;
     }
@@ -1173,7 +1214,7 @@ export class KotlinDefinitions implements DefinitionPort {
 
   async hover(repo: string, source: Revision, position: Position, text: string, signal?: AbortSignal): Promise<HoverInfo | null> {
     const entry = this.entries.get(this.key(repo, source.revision));
-    if (!entry || entry.status !== 'ready') return null;
+    if (!entry || entry.progress.status !== 'ready') return null;
     entry.activeHover?.abort();
     const hoverController = new AbortController();
     entry.activeHover = hoverController;
@@ -1213,7 +1254,7 @@ export class KotlinDefinitions implements DefinitionPort {
     if (this.shutdown.signal.aborted || signal?.aborted) return null;
     const key = this.key(repo, source.revision);
     const entry = this.entries.get(key);
-    if (!entry || entry.status !== 'ready') return null;
+    if (!entry || entry.progress.status !== 'ready') return null;
     entry.retention = { kind: 'active' };
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -1250,7 +1291,7 @@ export class KotlinDefinitions implements DefinitionPort {
     if (this.shutdown.signal.aborted || signal?.aborted) return [];
     const key = this.key(repo, revision);
     const entry = this.entries.get(key);
-    if (!entry || entry.status !== 'ready') return [];
+    if (!entry || entry.progress.status !== 'ready') return [];
     entry.retention = { kind: 'active' };
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -1293,7 +1334,7 @@ export class KotlinDefinitions implements DefinitionPort {
     entry.activeHover?.abort();
     entry.root = undefined;
     const key = this.key(entry.repo, entry.revision);
-    const wasReady = entry.status === 'ready';
+    const wasReady = entry.progress.status === 'ready';
     if (!wasReady) entry.controller.abort();
     const disposal = entry.session.then(session => {
       const keepIndex = wasReady && session.client.alive;
@@ -1320,6 +1361,7 @@ export class KotlinDefinitions implements DefinitionPort {
     }
     this.entries.clear();
     await Promise.all(this.retired.values());
+    await this.lspUpdate?.finished.catch(() => {});
     await this.worktrees.close();
   }
 }

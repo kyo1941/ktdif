@@ -179,14 +179,24 @@ export interface FileContent {
   text: string | null;
 }
 
-export interface AnalysisState {
-  revision: string;
-  status: 'idle' | 'queued' | 'preparing' | 'ready' | 'error';
-  detail?: string;
-  step?: number;
-  totalSteps?: number;
-  stage?: string;
-}
+export type LspExpiry = {
+  kind: 'lsp-expired';
+  message: string;
+  server: string;
+  updateCommand: string;
+  cause: { kind: 'pinned' } | { kind: 'update-failed'; detail: string };
+};
+export type AnalysisFailure = LspExpiry | { kind: 'other'; message: string };
+
+export type AnalysisProgress =
+  | { status: 'idle' }
+  | { status: 'queued'; detail: string; step: number; totalSteps: number }
+  | { status: 'preparing'; detail: string; step: number; totalSteps: number; stage: string }
+  | { status: 'updating'; detail: string }
+  | { status: 'ready'; step: number; totalSteps: number }
+  | { status: 'error'; failure: AnalysisFailure };
+
+export type AnalysisState = { revision: string } & AnalysisProgress;
 
 export type MemberVisibility = 'public' | 'internal' | 'protected' | 'private';
 
@@ -393,8 +403,8 @@ export const api = {
   ) {
     return request<ClassDiagram>('diagram', repoId, {}, params, signal);
   },
-  warmAnalysis(repoId: string, revisions: string[], files?: Record<string, string[]>) {
-    return request<{ states: AnalysisState[] }>('warm', repoId, {}, files ? { revisions, files } : { revisions });
+  warmAnalysis(repoId: string, revisions: string[], files: Record<string, string[]>, retry = false) {
+    return request<{ states: AnalysisState[] }>('warm', repoId, {}, { revisions, files, retry });
   },
   cancelWarm(repoId: string) {
     return request<{ ok: boolean }>('warm/cancel', repoId, {}, {});

@@ -17,3 +17,22 @@ test('closing an LSP connection reports whether it acknowledged shutdown', async
   const disconnected = start(`process.stdin.once('data', () => process.exit(0));`);
   assert.equal(await disconnected.close(), false);
 });
+
+test('an expired LSP build asks for an update, while other exits keep the LSP output', async () => {
+  const exit = (output: string) => new RpcClient({
+    command: process.execPath,
+    args: ['-e', `process.stderr.write(${JSON.stringify(output)}, () => process.exit(7))`],
+    cwd: process.cwd(),
+    env: process.env,
+  }, () => null).request('initialize');
+
+  await assert.rejects(exit('License verification failed.\nThis build of kotlin-server has expired.\nThe IDE will now close.\n'), {
+    status: 503,
+    message: 'Kotlin LSP の使用期限が切れています。最新版に更新してください。',
+    server: process.execPath,
+  });
+  await assert.rejects(exit('Could not start.\n'), {
+    status: 503,
+    message: 'Kotlin LSP exited (7).\nCould not start.',
+  });
+});

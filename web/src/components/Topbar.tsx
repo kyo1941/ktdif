@@ -1,5 +1,5 @@
-import type { RepoSession, ReviewMode, ThemeChoice } from '../api';
-import type { KotlinTarget, RevisionAnalysisState } from '../hooks/useAnalysis';
+import type { AnalysisProgress, RepoSession, ReviewMode, ThemeChoice } from '../api';
+import type { KotlinTarget } from '../hooks/useAnalysis';
 import { baseName, shortSha } from '../lib/diff';
 import {
   CaretDownIcon,
@@ -17,7 +17,7 @@ interface TopbarProps {
   mode: ReviewMode;
   theme: ThemeChoice;
   analysisTargets: KotlinTarget[];
-  analysisStates: Record<string, RevisionAnalysisState>;
+  analysisStates: Record<string, AnalysisProgress>;
   autoWarm: boolean;
   analysisApiError: string;
   warmPending: boolean;
@@ -25,6 +25,7 @@ interface TopbarProps {
   onOpenRepoPicker: () => void;
   onModeChange: (mode: ReviewMode) => void;
   onWarmNow: () => void;
+  onShowLspUpdate: () => void;
   onToggleAutoWarm: () => void;
   onThemeChange: (theme: ThemeChoice) => void;
 }
@@ -42,6 +43,7 @@ export function Topbar({
   onOpenRepoPicker,
   onModeChange,
   onWarmNow,
+  onShowLspUpdate,
   onToggleAutoWarm,
   onThemeChange,
 }: TopbarProps) {
@@ -53,41 +55,49 @@ export function Topbar({
         label: autoWarm ? 'Kotlin 解析を準備中…' : 'Kotlin 状態を確認中…',
         steps: null,
         title: '解析ステータスを確認しています…',
-        clickable: false,
+        onClick: undefined,
       };
     }
     const items = analysisTargets.map(target => ({
       ...target,
-      ...(analysisStates[target.revision] ?? { status: 'idle' as const, detail: '', step: 0, totalSteps: 4, stage: '' }),
+      ...(analysisStates[target.revision] ?? { status: 'idle' as const }),
     }));
     const active = items.filter(i => i.status === 'preparing' || i.status === 'queued');
     const ready = items.filter(i => i.status === 'ready');
     const errored = items.filter(i => i.status === 'error');
+    const updating = items.find(i => i.status === 'updating');
+    const lspExpiry = errored.map(i => i.failure).find(failure => failure.kind === 'lsp-expired');
+    const lspExpiryLabel = lspExpiry && (lspExpiry.cause.kind === 'pinned' ? 'Kotlin LSP の期限切れ' : 'Kotlin LSP の更新に失敗');
 
-    const tooltipLines = items.map(item => {
-      const total = item.totalSteps ?? 4;
-      const preparingText = item.step
-        ? `${item.step}/${total} ${item.stage || ''}${item.detail ? ` (${item.detail})` : ''}`.trim()
-        : (item.detail || '解析中…');
-      const text = {
-        idle: '未解析',
-        queued: '待機中（前のリビジョンの Gradle 取り込み完了待ち）',
-        preparing: preparingText,
-        ready: '準備完了',
-        error: item.detail || '解析エラー',
-      }[item.status];
-      return `${item.label} (${shortSha(item.revision)}): ${text}`;
-    });
+    const progressText = (progress: AnalysisProgress) => {
+      switch (progress.status) {
+        case 'idle': return '未解析';
+        case 'queued': return '待機中（前のリビジョンの Gradle 取り込み完了待ち）';
+        case 'preparing': return `${progress.step}/${progress.totalSteps} ${progress.stage} (${progress.detail})`;
+        case 'updating': return `使用期限が切れた Kotlin LSP を最新版に更新中 (${progress.detail})`;
+        case 'ready': return '準備完了';
+        case 'error': return progress.failure.message;
+      }
+    };
+    const tooltipLines = items.map(item => `${item.label} (${shortSha(item.revision)}): ${progressText(item)}`);
 
+    if (updating) {
+      return {
+        dotClass: 'analysis-dot spinning',
+        label: `Kotlin LSP を更新中 · ${updating.detail}`,
+        steps: null,
+        title: tooltipLines.join('\n') + '\n更新が終わると自動で解析します',
+        onClick: undefined,
+      };
+    }
     if (active.length) {
       return {
         dotClass: 'analysis-dot spinning',
         label: '',
         steps: items.map(item => {
-          const total = item.totalSteps ?? 4;
           let text: string;
           if (item.status === 'preparing') {
-            text = `${item.step ?? 1}/${total} ${item.stage || '準備中'}`;
+            text = `${item.step}/${item.totalSteps} ${item.stage}`;
           } else if (item.status === 'queued') {
             text = '待機中';
           } else if (item.status === 'ready') {
@@ -105,7 +115,7 @@ export function Topbar({
           };
         }),
         title: tooltipLines.join('\n'),
-        clickable: false,
+        onClick: undefined,
       };
     }
     if (ready.length === items.length) {
@@ -114,7 +124,7 @@ export function Topbar({
         label: 'Kotlin 準備完了',
         steps: null,
         title: tooltipLines.join('\n') + '\nシンボルをクリックして定義へジャンプできます',
-        clickable: false,
+        onClick: undefined,
       };
     }
     if (ready.length > 0) {
@@ -125,24 +135,24 @@ export function Topbar({
           label: `${readyLabel} 準備完了 · もう一方を準備中…`,
           steps: null,
           title: tooltipLines.join('\n'),
-          clickable: false,
+          onClick: undefined,
         };
       }
       return {
         dotClass: 'analysis-dot ready',
-        label: `${readyLabel} 準備完了${errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
+        label: `${readyLabel} 準備完了${lspExpiry ? ` · ${lspExpiryLabel}` : errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
         steps: null,
-        title: tooltipLines.join('\n') + '\nクリックして未解析側を解析',
-        clickable: true,
+        title: tooltipLines.join('\n') + (lspExpiry ? '\nクリックして対処方法を表示' : '\nクリックして未解析側を解析'),
+        onClick: lspExpiry ? onShowLspUpdate : onWarmNow,
       };
     }
     if (errored.length) {
       return {
         dotClass: 'analysis-dot error',
-        label: 'Kotlin 解析エラー · 再試行',
+        label: lspExpiry ? `${lspExpiryLabel} · 対処方法` : 'Kotlin 解析エラー · 再試行',
         steps: null,
-        title: tooltipLines.join('\n') + '\nクリックして再試行',
-        clickable: true,
+        title: tooltipLines.join('\n') + (lspExpiry ? '\nクリックして対処方法を表示' : '\nクリックして再試行'),
+        onClick: lspExpiry ? onShowLspUpdate : onWarmNow,
       };
     }
     if (analysisApiError) {
@@ -151,7 +161,7 @@ export function Topbar({
         label: analysisApiError,
         steps: null,
         title: 'サーバーを再起動（npm run dev）すると自動解析とステータス表示が有効になります',
-        clickable: true,
+        onClick: onWarmNow,
       };
     }
     if (warmPending) {
@@ -160,7 +170,7 @@ export function Topbar({
         label: 'Kotlin 解析を準備中…',
         steps: null,
         title: tooltipLines.join('\n'),
-        clickable: false,
+        onClick: undefined,
       };
     }
     return {
@@ -168,7 +178,7 @@ export function Topbar({
       label: 'Kotlin 未解析 · 今すぐ解析',
       steps: null,
       title: tooltipLines.join('\n') + '\nクリックしてバックグラウンド解析を開始',
-      clickable: true,
+      onClick: onWarmNow,
     };
   })();
 
@@ -223,9 +233,7 @@ export function Topbar({
               type="button"
               className={`analysis-pill${analysisDisplay.steps ? ' has-steps' : ''}`}
               title={analysisDisplay.title}
-              onClick={() => {
-                if (analysisDisplay.clickable) onWarmNow();
-              }}
+              onClick={analysisDisplay.onClick}
             >
               <span className={analysisDisplay.dotClass} aria-hidden="true" />
               {analysisDisplay.steps ? (

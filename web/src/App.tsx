@@ -16,6 +16,7 @@ import type {
   ReviewMode,
   SourcePosition,
   SourceRevision,
+  LspExpiry,
 } from './api';
 import { DefinitionInspector } from './components/DefinitionInspector';
 import type { InspectorEntry, InspectorPending } from './components/DefinitionInspector';
@@ -26,6 +27,8 @@ import { EmptyState } from './components/EmptyState';
 import type { DiffCacheEntry } from './components/FileCard';
 import { PrCommitsView } from './components/PrCommitsView';
 import { PrHeader } from './components/PrHeader';
+import { AlertIcon, ErrorIcon, InfoIcon } from './components/Icons';
+import { LspUpdateDialog } from './components/LspUpdateDialog';
 import { RepositoryPicker } from './components/RepositoryPicker';
 import { Sidebar } from './components/Sidebar';
 import { SymbolHoverProvider } from './components/SymbolHoverProvider';
@@ -76,10 +79,15 @@ import {
 } from './lib/storage';
 import type { SavedReviewState } from './lib/storage';
 
+type ToastTone = 'info' | 'warning' | 'error';
+
 interface ToastState {
   message: string;
-  error: boolean;
+  tone: ToastTone;
 }
+
+const TOAST_ICONS = { info: InfoIcon, warning: AlertIcon, error: ErrorIcon };
+const TOAST_DURATION_MS = { info: 3_500, warning: 7_000 };
 
 function rangeCommentScopeKey(range: CommitRange): string {
   return range.direct
@@ -103,6 +111,7 @@ export function App() {
   const [recentPaths, setRecentPaths] = useState<string[]>(() => recentRepositories());
   const [pickerOpen, setPickerOpen] = useState(false);
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [lspUpdateOpen, setLspUpdateOpen] = useState(false);
 
   const [mode, setMode] = useState<ReviewMode>('pr');
   const [prTab, setPrTab] = useState<PrTab>('files');
@@ -145,7 +154,7 @@ export function App() {
   const [focusedDiagramNodeId, setFocusedDiagramNodeId] = useState<string | null>(null);
   const [diagramReloadNonce, setDiagramReloadNonce] = useState(0);
 
-  const [toast, setToast] = useState<ToastState>({ message: '', error: false });
+  const [toast, setToast] = useState<ToastState>({ message: '', tone: 'info' });
 
   const workspaceRef = useRef<HTMLElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
@@ -164,6 +173,7 @@ export function App() {
   const pendingThreadJumpRef = useRef<{ filePath: string; threadId: string; expectedScopeKey?: string } | null>(null);
   const pendingDiffLineJumpRef = useRef<{ fileIndex: number; side: DiagramSide; line: number } | null>(null);
   const jumpHighlightCleanupRef = useRef<(() => void) | null>(null);
+  const announcedLspPhaseRef = useRef<'available' | 'updating' | LspExpiry['cause']['kind']>('available');
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const historyInitializedRef = useRef(false);
   const lastHistoryRouteRef = useRef<AppRouteState | null>(null);
@@ -389,17 +399,17 @@ export function App() {
   const watcher = useRepoWatcher(repo?.id ?? null);
   const panes = usePaneSizes(workspaceRef, sidebarRef, Boolean(repo && sidebarOpen), Boolean(repo && inspectorOpen));
 
-  const showStatus = useCallback((message = '', error = false) => {
+  const showStatus = useCallback((message = '', tone: ToastTone = 'info') => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
-    setToast({ message, error });
-    if (message && !error && !message.endsWith('…')) {
+    setToast({ message, tone });
+    if (message && tone !== 'error' && !message.endsWith('…')) {
       toastTimerRef.current = window.setTimeout(() => {
         toastTimerRef.current = null;
-        setToast({ message: '', error: false });
-      }, 3500);
+        setToast({ message: '', tone: 'info' });
+      }, TOAST_DURATION_MS[tone]);
     }
   }, []);
 
@@ -528,7 +538,7 @@ export function App() {
       if (req !== reviewReqRef.current) return;
       setComparison(null);
       resetScope(activeRepo.root, '', []);
-      showStatus(error instanceof Error ? error.message : String(error), true);
+      showStatus(error instanceof Error ? error.message : String(error), 'error');
     }
   }, [commit?.revision, commitRange?.from.revision, commitRange?.to.revision, historyRef, resetScope, showStatus]);
 
@@ -552,7 +562,7 @@ export function App() {
       await loadComparison(repo, opened.baseRef, opened.headRef);
       void pullRequests.refresh();
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
     }
   }, [loadComparison, pullRequests.refresh, repo, showStatus]);
 
@@ -570,7 +580,7 @@ export function App() {
       resetScope(repo.root, `commit:${detail.revision}`, detail.files);
       showStatus('');
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
     }
   }, [repo, resetScope, showStatus]);
 
@@ -592,7 +602,7 @@ export function App() {
       resetScope(repo.root, rangeCommentScopeKey(range), range.files);
       showStatus('');
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
     }
   }, [openPrCommit, repo, resetScope, showStatus]);
 
@@ -618,7 +628,7 @@ export function App() {
       showStatus('');
       return true;
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
       return false;
     }
   }, [baseRef, headRef, resetScope, showStatus]);
@@ -656,7 +666,7 @@ export function App() {
       showStatus('');
       return true;
     } catch (error) {
-      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      if (req === reviewReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
       return false;
     }
   }, [baseRef, headRef, resetScope, selectStandaloneCommit, showStatus]);
@@ -712,7 +722,7 @@ export function App() {
       if (req === historyReqRef.current) {
         historyLoadingRef.current = false;
         setLoadingHistory(false);
-        showStatus(error instanceof Error ? error.message : String(error), true);
+        showStatus(error instanceof Error ? error.message : String(error), 'error');
       }
     }
   }, [baseRef, headRef, resetScope, selectStandaloneCommit, selectStandaloneCommitRange, showStatus]);
@@ -728,7 +738,7 @@ export function App() {
       setHistory(prev => [...prev, ...entries]);
       setMoreHistory(more);
     } catch (error) {
-      if (req === historyReqRef.current) showStatus(error instanceof Error ? error.message : String(error), true);
+      if (req === historyReqRef.current) showStatus(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       if (req === historyReqRef.current) {
         historyLoadingRef.current = false;
@@ -846,7 +856,7 @@ export function App() {
           prCommitRev: fromUrl.prCommitRev ?? null,
         });
       } catch (error) {
-        if (!cancelled) showStatus(error instanceof Error ? error.message : String(error), true);
+        if (!cancelled) showStatus(error instanceof Error ? error.message : String(error), 'error');
       }
     })();
     return () => {
@@ -1066,7 +1076,7 @@ export function App() {
         : f.after === target.source.path || f.before === target.source.path,
     );
     if (idx < 0) {
-      showStatus(`「${target.symbol}」は今回の diff に含まれないファイルです（左クリックでコード表示できます）。`);
+      showStatus(`「${target.symbol}」は今回の diff に含まれないファイルです（左クリックでコード表示できます）。`, 'warning');
       return;
     }
     const targetLine = target.position.line + 1;
@@ -1356,7 +1366,7 @@ export function App() {
       showStatus(`レビュー（${label}${countPart}）を確定し、AI 向け Markdown をコピーしました。`);
       return true;
     } catch {
-      showStatus('レビューを確定しましたが、クリップボードへのコピーに失敗しました。', true);
+      showStatus('レビューを確定しましたが、クリップボードへのコピーに失敗しました。', 'warning');
       return true;
     }
   }, [activeSet.scopeLabel, outdatedThreadIds, showStatus, threads, updateThreads]);
@@ -1451,7 +1461,7 @@ export function App() {
           : '最新の状態に更新しました。');
       }
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : String(error), true);
+      showStatus(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       setRefreshing(false);
     }
@@ -1503,14 +1513,14 @@ export function App() {
     }, isWarm ? 180 : 120);
 
     if (!isWarm) {
-      analysis.markRevisionStatus(source.revision, 'preparing', 'Kotlin の定義・参照を解決中…');
+      analysis.markRevisionPreparing(source.revision, 'Kotlin の定義・参照を解決中…');
     }
     analysis.refreshStatusSoon(400);
 
     try {
       const result = await api.navigate(repo.id, source, position, navMode, abortController.signal);
       if (navigateAbortRef.current === abortController) navigateAbortRef.current = null;
-      analysis.markRevisionStatus(source.revision, 'ready', '');
+      analysis.markRevisionReady(source.revision);
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
       if (!result.targets.length) {
@@ -1578,7 +1588,7 @@ export function App() {
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
       stopInspectorLoading();
-      showStatus(error instanceof Error ? error.message : String(error), true);
+      showStatus(error instanceof Error ? error.message : String(error), 'error');
     }
   }, [analysis, clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
 
@@ -1649,7 +1659,7 @@ export function App() {
     } catch (error) {
       if (req !== inspectorReqRef.current) return;
       stopInspectorLoading();
-      showStatus(error instanceof Error ? error.message : String(error), true);
+      showStatus(error instanceof Error ? error.message : String(error), 'error');
     }
   }, [clearInspectorTimer, repo, showStatus, stopInspectorLoading]);
 
@@ -1738,6 +1748,25 @@ export function App() {
   const diagramRevision = diagramSide === 'before' ? activeSet.leftRevision : activeSet.rightRevision;
   const diagramOtherRevision = diagramSide === 'before' ? activeSet.rightRevision : activeSet.leftRevision;
   const diagramHasKotlinFiles = diagramSide === 'before' ? canSelectBeforeDiagram : canSelectAfterDiagram;
+  const lspExpiry = analysis.targets
+    .map(target => analysis.states[target.revision])
+    .flatMap(state => state?.status === 'error' && state.failure.kind === 'lsp-expired' ? [state.failure] : [])[0];
+  const lspPhase = (() => {
+    const statuses = analysis.targets.map(target => analysis.states[target.revision]?.status);
+    if (statuses.includes('updating')) return 'updating';
+    if (lspExpiry) return lspExpiry.cause.kind;
+    return statuses.includes('preparing') || statuses.includes('ready') ? 'available' : 'unknown';
+  })();
+  useEffect(() => {
+    const announced = announcedLspPhaseRef.current;
+    if (lspPhase === 'unknown' || lspPhase === announced) return;
+    announcedLspPhaseRef.current = lspPhase;
+    if (lspPhase === 'updating') showStatus('Kotlin LSP の使用期限が切れたため、最新版に自動で更新しています…', 'warning');
+    else if (lspPhase === 'update-failed') showStatus('Kotlin LSP を自動で更新できませんでした。右上から対処方法を確認できます。', 'error');
+    else if (lspPhase === 'pinned') showStatus('Kotlin LSP の使用期限が切れています。右上から対処方法を確認できます。', 'error');
+    else if (announced !== 'available') showStatus('Kotlin LSP を最新版に更新しました。');
+  }, [lspPhase, showStatus]);
+  const ToastIcon = TOAST_ICONS[toast.tone];
   const diagramAnalysisState = diagramRevision ? analysis.states[diagramRevision] : undefined;
   const diagramReady = analysis.statusSynced && diagramAnalysisState?.status === 'ready';
 
@@ -1844,7 +1873,7 @@ export function App() {
       setInspectorOpen(true);
     } catch (error) {
       if (req === inspectorReqRef.current) {
-        showStatus(error instanceof Error ? error.message : String(error), true);
+        showStatus(error instanceof Error ? error.message : String(error), 'error');
       }
     }
   }, [clearInspectorTimer, repo, showStatus]);
@@ -2194,6 +2223,7 @@ export function App() {
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}
+        onShowLspUpdate={() => setLspUpdateOpen(true)}
         onToggleAutoWarm={() => void analysis.toggleAutoWarm()}
         onThemeChange={setTheme}
       />
@@ -2335,7 +2365,7 @@ export function App() {
             <EmptyState
               recentPaths={recentPaths}
               onOpenPicker={() => setPickerOpen(true)}
-              onSelectRepo={path => void openRepository(path).catch(error => showStatus(error instanceof Error ? error.message : String(error), true))}
+              onSelectRepo={path => void openRepository(path).catch(error => showStatus(error instanceof Error ? error.message : String(error), 'error'))}
             />
           ) : prTab === 'diagram' ? (
             <DiagramView
@@ -2351,6 +2381,7 @@ export function App() {
               focusedNodeId={focusedDiagramNodeId}
               onFocusNode={setFocusedDiagramNodeId}
               onWarmNow={() => void analysis.warmNow()}
+              onShowLspUpdate={() => setLspUpdateOpen(true)}
               onRetry={() => setDiagramReloadNonce(prev => prev + 1)}
               onInspect={target => void inspectFromDiagram(target)}
               onJumpToDiff={jumpToDiffFromDiagram}
@@ -2424,13 +2455,14 @@ export function App() {
 
       {toast.message && (
         <div
-          className={`status${toast.error ? ' error' : ''}`}
+          className={`status is-${toast.tone}`}
           role="status"
           aria-live="polite"
           title="クリックして閉じる"
           onClick={() => showStatus('')}
         >
-          {toast.message}
+          <ToastIcon />
+          <span>{toast.message}</span>
         </div>
       )}
 
@@ -2440,6 +2472,17 @@ export function App() {
         onClose={() => setPickerOpen(false)}
         onSelectRepository={path => openRepository(path)}
       />
+
+      {lspUpdateOpen && lspExpiry && (
+        <LspUpdateDialog
+          expiry={lspExpiry}
+          onClose={() => setLspUpdateOpen(false)}
+          onRetry={() => {
+            setLspUpdateOpen(false);
+            void analysis.warmNow();
+          }}
+        />
+      )}
 
       <dialog
         ref={leaveDialogRef}

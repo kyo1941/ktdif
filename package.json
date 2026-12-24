@@ -23,7 +23,8 @@
     "start": "KTDIF_NO_OPEN=1 KTDIF_NO_CWD_REPO=1 KTDIF_KEEP_ALIVE=1 node src/main.ts",
     "typecheck": "tsc --noEmit -p web/tsconfig.json",
     "test": "node --test",
-    "probe": "node scripts/probe.ts"
+    "probe": "node scripts/probe.ts",
+    "update-lsp": "node src/update-kotlin-lsp.ts"
   },
   "dependencies": {
     "elkjs": "^0.12.2",
