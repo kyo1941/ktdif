@@ -2908,27 +2908,42 @@ input[type="search"]:hover {
 
 /* ─── Toast Status ─── */
 .status {
+  --tone: var(--accent);
   position: fixed;
   right: 18px;
   bottom: 18px;
   z-index: 30;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   max-width: min(520px, calc(100% - 36px));
-  padding: 10px 14px;
+  padding: 12px 16px 12px 14px;
   color: var(--text);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-raised);
+  border: 1px solid color-mix(in srgb, var(--tone) 55%, var(--surface-raised));
+  border-left: 4px solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, var(--surface-raised));
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
-  font-size: 12.5px;
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  line-height: 1.5;
   white-space: pre-wrap;
   max-height: 40vh;
   overflow: auto;
   cursor: pointer;
 }
 
-.status.error {
-  border-color: var(--error-border);
-  background: var(--error-surface);
+.status.is-warning { --tone: var(--mod-text); }
+.status.is-error { --tone: var(--del-text); }
+
+.status .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--tone);
+}
+
+.status span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ─── Repository Picker Dialog ─── */
