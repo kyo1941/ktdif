@@ -576,6 +576,16 @@ export function DiagramView({
     );
   }
 
+  if (progress.status === 'updating') {
+    return (
+      <div className="diagram-empty-state">
+        <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
+        <h2>Kotlin LSP を更新中…</h2>
+        <p>{`使用期限が切れたため、最新版に更新しています。終わると自動で解析します。\n${progress.detail}`}</p>
+      </div>
+    );
+  }
+
   if (progress.status === 'queued' || progress.status === 'preparing') {
     const stepLabels = ['worktree準備', 'LSP起動', 'Gradle取込', 'インデックス'];
     const currentStep = progress.status === 'preparing' ? Math.max(1, Math.min(4, progress.step)) : 0;
@@ -615,7 +625,7 @@ export function DiagramView({
         <h2>Kotlin LSP の更新が必要です</h2>
         <p>{progress.failure.message}</p>
         <button type="button" className="primary" onClick={onShowLspUpdate}>
-          更新方法を見る
+          対処方法を見る
         </button>
       </div>
     );

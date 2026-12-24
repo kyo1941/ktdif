@@ -16,6 +16,7 @@ import type {
   ReviewMode,
   SourcePosition,
   SourceRevision,
+  LspExpiry,
 } from './api';
 import { DefinitionInspector } from './components/DefinitionInspector';
 import type { InspectorEntry, InspectorPending } from './components/DefinitionInspector';
@@ -166,6 +167,7 @@ export function App() {
   const pendingThreadJumpRef = useRef<{ filePath: string; threadId: string; expectedScopeKey?: string } | null>(null);
   const pendingDiffLineJumpRef = useRef<{ fileIndex: number; side: DiagramSide; line: number } | null>(null);
   const jumpHighlightCleanupRef = useRef<(() => void) | null>(null);
+  const announcedLspPhaseRef = useRef<'available' | 'updating' | LspExpiry['cause']['kind']>('available');
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const historyInitializedRef = useRef(false);
   const lastHistoryRouteRef = useRef<AppRouteState | null>(null);
@@ -1743,6 +1745,21 @@ export function App() {
   const lspExpiry = analysis.targets
     .map(target => analysis.states[target.revision])
     .flatMap(state => state?.status === 'error' && state.failure.kind === 'lsp-expired' ? [state.failure] : [])[0];
+  const lspPhase = (() => {
+    const statuses = analysis.targets.map(target => analysis.states[target.revision]?.status);
+    if (statuses.includes('updating')) return 'updating';
+    if (lspExpiry) return lspExpiry.cause.kind;
+    return statuses.includes('preparing') || statuses.includes('ready') ? 'available' : 'unknown';
+  })();
+  useEffect(() => {
+    const announced = announcedLspPhaseRef.current;
+    if (lspPhase === 'unknown' || lspPhase === announced) return;
+    announcedLspPhaseRef.current = lspPhase;
+    if (lspPhase === 'updating') showStatus('Kotlin LSP の使用期限が切れたため、最新版に自動で更新しています…');
+    else if (lspPhase === 'update-failed') showStatus('Kotlin LSP を自動で更新できませんでした。右上から対処方法を確認できます。', true);
+    else if (lspPhase === 'pinned') showStatus('Kotlin LSP の使用期限が切れています。右上から対処方法を確認できます。', true);
+    else if (announced !== 'available') showStatus('Kotlin LSP を最新版に更新しました。');
+  }, [lspPhase, showStatus]);
   const diagramAnalysisState = diagramRevision ? analysis.states[diagramRevision] : undefined;
   const diagramReady = analysis.statusSynced && diagramAnalysisState?.status === 'ready';
 
@@ -2452,7 +2469,7 @@ export function App() {
         <LspUpdateDialog
           expiry={lspExpiry}
           onClose={() => setLspUpdateOpen(false)}
-          onReanalyze={() => {
+          onRetry={() => {
             setLspUpdateOpen(false);
             void analysis.warmNow();
           }}

@@ -10,6 +10,10 @@ export interface KotlinTarget {
   revision: string;
 }
 
+function isRunning({ status }: AnalysisProgress) {
+  return status === 'queued' || status === 'preparing' || status === 'updating';
+}
+
 export function useAnalysis(
   repoId: string | null,
   leftRevision: string | null,
@@ -101,7 +105,7 @@ export function useAnalysis(
       const result = await api.analysisStatus(activeRepoId, revisions);
       if (gen !== generationRef.current) return;
       mergeStates(result.states);
-      if (result.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+      if (result.states.some(isRunning)) {
         pollTimerRef.current = window.setTimeout(() => void poll(gen, activeRepoId, revisions), 1_500);
       }
     } catch (error) {
@@ -117,12 +121,12 @@ export function useAnalysis(
     setWarmPending(true);
     setApiError('');
     try {
-      const result = await api.warmAnalysis(repoId, revisions, preloadFilesRef.current);
+      const result = await api.warmAnalysis(repoId, revisions, preloadFilesRef.current, true);
       if (gen !== generationRef.current) return;
       setWarmPending(false);
       setSyncedKey(currentSyncKey);
       mergeStates(result.states);
-      if (result.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+      if (result.states.some(isRunning)) {
         pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
       }
     } catch (error) {
@@ -145,7 +149,7 @@ export function useAnalysis(
       mergeStates(result.states);
       setSyncedKey(syncKey);
 
-      const hasPreparing = result.states.some(item => item.status === 'preparing');
+      const hasPreparing = result.states.some(item => item.status === 'preparing' || item.status === 'updating');
       const hasQueued = result.states.some(item => item.status === 'queued');
       const hasIdle = result.states.some(item => item.status === 'idle');
       const inFlight = hasPreparing || hasQueued;
@@ -179,7 +183,7 @@ export function useAnalysis(
             if (gen !== generationRef.current) return;
             setWarmPending(false);
             mergeStates(res.states);
-            if (pollTimerRef.current === null && res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+            if (pollTimerRef.current === null && res.states.some(isRunning)) {
               pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
             }
           }).catch(error => {
@@ -218,7 +222,7 @@ export function useAnalysis(
         if (gen !== generationRef.current) return;
         mergeStates(result.states);
         setSyncedKey(syncKey);
-        const hasPreparing = result.states.some(item => item.status === 'preparing');
+        const hasPreparing = result.states.some(item => item.status === 'preparing' || item.status === 'updating');
         const hasQueued = result.states.some(item => item.status === 'queued');
         const hasIdle = result.states.some(item => item.status === 'idle');
         const inFlight = hasPreparing || hasQueued;
@@ -228,7 +232,7 @@ export function useAnalysis(
             if (gen !== generationRef.current) return;
             setWarmPending(false);
             mergeStates(res.states);
-            if (pollTimerRef.current === null && res.states.some(item => item.status === 'queued' || item.status === 'preparing')) {
+            if (pollTimerRef.current === null && res.states.some(isRunning)) {
               pollTimerRef.current = window.setTimeout(() => void poll(gen, repoId, revisions), 1_500);
             }
           }).catch(() => {
@@ -267,6 +271,7 @@ export function useAnalysis(
   const markRevisionPreparing = useCallback((revision: string, detail: string) => {
     setStates(prev => {
       const current = prev[revision];
+      if (current?.status === 'updating') return prev;
       const started = current?.status === 'preparing' ? current : { step: 1, totalSteps: 4, stage: '準備中' };
       return { ...prev, [revision]: { ...started, status: 'preparing', detail } };
     });

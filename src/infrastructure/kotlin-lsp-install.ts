@@ -1,6 +1,6 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -27,8 +27,8 @@ export function archiveName(version: string, platform: string, arch: string): st
   return `kotlin-server-${version}${suffix}.${extension}`;
 }
 
-async function latestVersion(): Promise<string> {
-  const response = await fetch(LATEST_RELEASE);
+async function latestVersion(signal?: AbortSignal): Promise<string> {
+  const response = await fetch(LATEST_RELEASE, { signal });
   if (!response.ok) throw new Error(`最新版を確認できませんでした（HTTP ${response.status}）。`);
   const { tag_name: tag } = await response.json() as { tag_name?: string };
   const version = /^kotlin-lsp\/v([\d.]+)$/.exec(tag ?? '')?.[1];
@@ -41,28 +41,34 @@ async function installedVersion(): Promise<string | undefined> {
   return /[\d.]+$/.exec(build.trim())?.[0];
 }
 
-async function download(url: string, target: string) {
-  const curl = spawn('curl', ['--fail', '--location', '--progress-bar', '--output', target, url], { stdio: 'inherit' });
-  const code = await new Promise((resolve, reject) => curl.once('error', reject).once('close', resolve));
-  if (code !== 0) throw new Error(`ダウンロードに失敗しました: ${url}`);
-}
-
-async function verify(archive: string, url: string) {
-  const response = await fetch(url + '.sha256');
-  if (!response.ok) throw new Error(`チェックサムを取得できませんでした（HTTP ${response.status}）。`);
-  const expected = (await response.text()).trim().split(/\s/)[0];
+async function download(url: string, target: string, report: (detail: string) => void, signal?: AbortSignal) {
+  const response = await fetch(url, { signal });
+  if (!response.ok || !response.body) throw new Error(`ダウンロードに失敗しました（HTTP ${response.status}）。`);
+  const total = Number(response.headers.get('content-length'));
   const hash = createHash('sha256');
-  await pipeline(createReadStream(archive), hash);
-  if (hash.digest('hex') !== expected) throw new Error('ダウンロードしたファイルのチェックサムが一致しません。');
+  let received = 0;
+  await pipeline(response.body, async function* (chunks: AsyncIterable<Uint8Array>) {
+    for await (const chunk of chunks) {
+      hash.update(chunk);
+      received += chunk.length;
+      report(total ? `ダウンロード中 ${Math.floor(received / total * 100)}%` : 'ダウンロード中…');
+      yield chunk;
+    }
+  }, createWriteStream(target), { signal });
+  return hash.digest('hex');
 }
 
-export async function updateKotlinLsp(log: (message: string) => void) {
+async function publishedChecksum(url: string, signal?: AbortSignal) {
+  const response = await fetch(url + '.sha256', { signal });
+  if (!response.ok) throw new Error(`チェックサムを取得できませんでした（HTTP ${response.status}）。`);
+  return (await response.text()).trim().split(/\s/)[0];
+}
+
+export async function updateKotlinLsp(report: (detail: string) => void, signal?: AbortSignal): Promise<string> {
   const run = promisify(execFile);
-  const version = await latestVersion();
-  if (await installedVersion() === version) {
-    log(`Kotlin LSP はすでに最新版です（${version}）。`);
-    return;
-  }
+  report('最新版を確認中…');
+  const version = await latestVersion(signal);
+  if (await installedVersion() === version) return version;
   const name = archiveName(version, process.platform, process.arch);
   const url = `${DOWNLOADS}/${version}/${name}`;
 
@@ -70,16 +76,19 @@ export async function updateKotlinLsp(log: (message: string) => void) {
   const work = await mkdtemp(join(dirname(installation), 'kotlin-lsp-update-'));
   try {
     const archive = join(work, name);
-    log(`Kotlin LSP ${version} をダウンロードしています…`);
-    await download(url, archive);
-    await verify(archive, url);
+    const expected = await publishedChecksum(url, signal);
+    if (await download(url, archive, report, signal) !== expected) {
+      throw new Error('ダウンロードしたファイルのチェックサムが一致しません。');
+    }
 
-    log('展開しています…');
-    if (process.platform === 'darwin') await run('ditto', ['-x', '-k', archive, work]);
-    else await run('tar', ['-xzf', archive, '-C', work]);
+    report('展開中…');
+    if (process.platform === 'darwin') await run('ditto', ['-x', '-k', archive, work], { signal });
+    else await run('tar', ['-xzf', archive, '-C', work], { signal });
     const unpacked = join(work, `kotlin-server-${version}`);
-    await run(join(unpacked, SERVER), ['--version']);
+    await run(join(unpacked, SERVER), ['--version'], { signal });
 
+    // 別の ktdif が先に同じ版へ更新していたら、そちらで動き始めた LSP のファイルを消さないよう入れ替えない。
+    if (await installedVersion() === version) return version;
     const previous = join(work, 'previous');
     const replacing = await access(installation).then(() => true, () => false);
     if (replacing) await rename(installation, previous);
@@ -89,8 +98,8 @@ export async function updateKotlinLsp(log: (message: string) => void) {
       if (replacing) await rename(previous, installation);
       throw error;
     }
+    return version;
   } finally {
     await rm(work, { recursive: true, force: true, maxRetries: 3 });
   }
-  log(`Kotlin LSP を ${version} に更新しました。ktdif の画面に戻り、再解析してください。`);
 }

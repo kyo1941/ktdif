@@ -65,19 +65,31 @@ export function Topbar({
     const active = items.filter(i => i.status === 'preparing' || i.status === 'queued');
     const ready = items.filter(i => i.status === 'ready');
     const errored = items.filter(i => i.status === 'error');
-    const lspExpired = errored.some(i => i.failure.kind === 'lsp-expired');
+    const updating = items.find(i => i.status === 'updating');
+    const lspExpiry = errored.map(i => i.failure).find(failure => failure.kind === 'lsp-expired');
+    const lspExpiryLabel = lspExpiry && (lspExpiry.cause.kind === 'pinned' ? 'Kotlin LSP の期限切れ' : 'Kotlin LSP の更新に失敗');
 
     const progressText = (progress: AnalysisProgress) => {
       switch (progress.status) {
         case 'idle': return '未解析';
         case 'queued': return '待機中（前のリビジョンの Gradle 取り込み完了待ち）';
         case 'preparing': return `${progress.step}/${progress.totalSteps} ${progress.stage} (${progress.detail})`;
+        case 'updating': return `使用期限が切れた Kotlin LSP を最新版に更新中 (${progress.detail})`;
         case 'ready': return '準備完了';
         case 'error': return progress.failure.message;
       }
     };
     const tooltipLines = items.map(item => `${item.label} (${shortSha(item.revision)}): ${progressText(item)}`);
 
+    if (updating) {
+      return {
+        dotClass: 'analysis-dot spinning',
+        label: `Kotlin LSP を更新中 · ${updating.detail}`,
+        steps: null,
+        title: tooltipLines.join('\n') + '\n更新が終わると自動で解析します',
+        onClick: undefined,
+      };
+    }
     if (active.length) {
       return {
         dotClass: 'analysis-dot spinning',
@@ -128,19 +140,19 @@ export function Topbar({
       }
       return {
         dotClass: 'analysis-dot ready',
-        label: `${readyLabel} 準備完了${lspExpired ? ' · LSP の期限切れ' : errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
+        label: `${readyLabel} 準備完了${lspExpiry ? ` · ${lspExpiryLabel}` : errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
         steps: null,
-        title: tooltipLines.join('\n') + (lspExpired ? '\nクリックして更新方法を表示' : '\nクリックして未解析側を解析'),
-        onClick: lspExpired ? onShowLspUpdate : onWarmNow,
+        title: tooltipLines.join('\n') + (lspExpiry ? '\nクリックして対処方法を表示' : '\nクリックして未解析側を解析'),
+        onClick: lspExpiry ? onShowLspUpdate : onWarmNow,
       };
     }
     if (errored.length) {
       return {
         dotClass: 'analysis-dot error',
-        label: lspExpired ? 'Kotlin LSP の期限切れ · 更新方法' : 'Kotlin 解析エラー · 再試行',
+        label: lspExpiry ? `${lspExpiryLabel} · 対処方法` : 'Kotlin 解析エラー · 再試行',
         steps: null,
-        title: tooltipLines.join('\n') + (lspExpired ? '\nクリックして更新方法を表示' : '\nクリックして再試行'),
-        onClick: lspExpired ? onShowLspUpdate : onWarmNow,
+        title: tooltipLines.join('\n') + (lspExpiry ? '\nクリックして対処方法を表示' : '\nクリックして再試行'),
+        onClick: lspExpiry ? onShowLspUpdate : onWarmNow,
       };
     }
     if (analysisApiError) {

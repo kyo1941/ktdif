@@ -186,20 +186,110 @@ test('switching PR cancels stale background warms and cancelWarm respects active
   }
 });
 
-test('an analysis stopped by an expired LSP is told apart from other failures', async () => {
-  const defs = new KotlinDefinitions(async () => { throw new LspExpiredError('/opt/kotlin-lsp'); });
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+test('an expired LSP is updated once in the background and the analysis then continues', async () => {
+  let expired = true;
+  let updates = 0;
+  const update = deferred();
+  const factory: SessionFactory = async (_repo, commit, signal) => {
+    if (expired) throw new LspExpiredError('/opt/kotlin-lsp');
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal);
+  };
+  const defs = new KotlinDefinitions(factory, {
+    warmMode: 'parallel',
+    updateLsp: async report => {
+      updates++;
+      report('ダウンロード中 42%');
+      await update.promise;
+      expired = false;
+    },
+  });
+  try {
+    defs.warm('/repo', [revA, revB]);
+    await settle();
+    assert.deepEqual(defs.status('/repo', [revA, revB]), [
+      { revision: revA, status: 'updating', detail: 'ダウンロード中 42%' },
+      { revision: revB, status: 'updating', detail: 'ダウンロード中 42%' },
+    ]);
+
+    update.resolve();
+    await settle();
+    assert.deepEqual(defs.status('/repo', [revA, revB]).map(state => state.status), ['ready', 'ready']);
+    assert.equal(updates, 1);
+  } finally {
+    await defs.close();
+  }
+});
+
+test('a failed LSP update is not repeated until the user retries', async () => {
+  let expired = true;
+  let updates = 0;
+  const factory: SessionFactory = async (_repo, commit, signal) => {
+    if (expired) throw new LspExpiredError('/opt/kotlin-lsp');
+    return fakeSession('/tmp/fake-' + commit.slice(0, 4), Promise.resolve(), signal);
+  };
+  const defs = new KotlinDefinitions(factory, {
+    updateLsp: async () => {
+      if (++updates === 1) throw new Error('offline');
+      expired = false;
+    },
+  });
   try {
     defs.warm('/repo', [revA]);
-    await new Promise(resolve => setImmediate(resolve));
-    await new Promise(resolve => setImmediate(resolve));
+    await settle();
+    defs.warm('/repo', [revB]);
+    await settle();
+    for (const state of defs.status('/repo', [revA, revB])) {
+      assert.equal(state.status, 'error');
+      assert.equal(state.failure.server, '/opt/kotlin-lsp');
+      assert.deepEqual(state.failure.cause, { kind: 'update-failed', detail: 'offline' });
+    }
+    assert.equal(updates, 1);
 
+    defs.warm('/repo', [revB], undefined, true);
+    await settle();
+    assert.equal(defs.status('/repo', [revB])[0].status, 'ready');
+    assert.equal(updates, 2);
+  } finally {
+    await defs.close();
+  }
+});
+
+test('an update that leaves the LSP expired ends as a failure instead of looping', async () => {
+  let updates = 0;
+  const defs = new KotlinDefinitions(async () => { throw new LspExpiredError('/opt/kotlin-lsp'); }, {
+    updateLsp: async () => { updates++; },
+  });
+  try {
+    defs.warm('/repo', [revA]);
+    await settle();
     const [state] = defs.status('/repo', [revA]);
     assert.equal(state.status, 'error');
-    assert.equal(state.failure.kind, 'lsp-expired');
-    assert.equal(state.failure.server, '/opt/kotlin-lsp');
-    assert.equal(state.failure.pinned, false);
-    assert.match(state.failure.updateCommand, /update-kotlin-lsp/);
+    assert.equal(state.failure.cause.kind, 'update-failed');
+    assert.equal(updates, 1);
   } finally {
+    await defs.close();
+  }
+});
+
+test('an expired LSP chosen by the user is left for the user to change', async () => {
+  const chosen = process.env.KTDIF_KOTLIN_LSP;
+  process.env.KTDIF_KOTLIN_LSP = '/opt/kotlin-lsp';
+  let updates = 0;
+  const defs = new KotlinDefinitions(async () => { throw new LspExpiredError('/opt/kotlin-lsp'); }, {
+    updateLsp: async () => { updates++; },
+  });
+  try {
+    defs.warm('/repo', [revA]);
+    await settle();
+    const [state] = defs.status('/repo', [revA]);
+    assert.equal(state.status, 'error');
+    assert.deepEqual(state.failure.cause, { kind: 'pinned' });
+    assert.equal(updates, 0);
+  } finally {
+    if (chosen === undefined) delete process.env.KTDIF_KOTLIN_LSP;
+    else process.env.KTDIF_KOTLIN_LSP = chosen;
     await defs.close();
   }
 });

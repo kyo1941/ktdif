@@ -23,6 +23,15 @@ export class LspExpiredError extends ReviewError {
   }
 }
 
+export class LspUpdateFailedError extends LspExpiredError {
+  detail: string;
+
+  constructor(server: string, detail: string) {
+    super(server);
+    this.detail = detail;
+  }
+}
+
 export class RpcClient {
   private input: Writable;
   private terminate: (signal: NodeJS.Signals) => void;

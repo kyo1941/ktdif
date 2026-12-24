@@ -390,7 +390,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
             if (validPaths.length) filesByRevision[string(rev, 'commit')] = validPaths;
           }
         }
-        result = { states: service.warm(root, revisions, filesByRevision) };
+        result = { states: service.warm(root, revisions, filesByRevision, input.retry === true) };
       } else if (request.method === 'POST' && url.pathname === '/api/warm/cancel') {
         await body(request);
         service.cancelWarm(root);

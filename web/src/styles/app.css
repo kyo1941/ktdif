@@ -3165,6 +3165,11 @@ dialog::backdrop {
 
 .lsp-update-box p { margin: 0; }
 
+.lsp-update-box .lsp-update-error {
+  color: var(--del-text);
+  overflow-wrap: anywhere;
+}
+
 .lsp-update-box ol {
   display: flex;
   flex-direction: column;

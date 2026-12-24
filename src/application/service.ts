@@ -103,13 +103,20 @@ export interface PullRequestPort {
   description(root: string, number: number): Promise<{ html: string }>;
 }
 
-export type LspExpiry = { kind: 'lsp-expired'; message: string; server: string; pinned: boolean; updateCommand: string };
+export type LspExpiry = {
+  kind: 'lsp-expired';
+  message: string;
+  server: string;
+  updateCommand: string;
+  cause: { kind: 'pinned' } | { kind: 'update-failed'; detail: string };
+};
 export type AnalysisFailure = LspExpiry | { kind: 'other'; message: string };
 
 export type AnalysisProgress =
   | { status: 'idle' }
   | { status: 'queued'; detail: string; step: number; totalSteps: number }
   | { status: 'preparing'; detail: string; step: number; totalSteps: number; stage: string }
+  | { status: 'updating'; detail: string }
   | { status: 'ready'; step: number; totalSteps: number }
   | { status: 'error'; failure: AnalysisFailure };
 
@@ -187,7 +194,7 @@ export interface DefinitionPort {
     text: string,
     signal?: AbortSignal,
   ): Promise<{ item: LspTypeNode | null; supertypes: LspTypeNode[]; subtypes: LspTypeNode[] }>;
-  warm?(root: string, revisions: string[], filesByRevision?: Record<string, string[]>): void;
+  warm?(root: string, revisions: string[], filesByRevision?: Record<string, string[]>, retry?: boolean): void;
   status?(root: string, revisions: string[]): AnalysisState[];
   cancelWarm?(root?: string): void;
   worktreeRoot?(root: string, revision: string): string | null;
@@ -1398,9 +1405,9 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
     pullRequestDescription: async (root: string, number: number) => requirePullRequests().description(root, number),
     file,
     fileDiff,
-    warm(root: string, revisions: string[], filesByRevision?: Record<string, string[]>) {
+    warm(root: string, revisions: string[], filesByRevision?: Record<string, string[]>, retry = false) {
       const unique = normalizeRevisions(revisions);
-      if (unique.length) definitions.warm?.(root, unique, filesByRevision);
+      if (unique.length) definitions.warm?.(root, unique, filesByRevision, retry);
       return analysisStatus(root, unique);
     },
     analysisStatus,
