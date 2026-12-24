@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
-import type { AnalysisState, Change } from '../api';
+import type { AnalysisProgress, AnalysisState, Change } from '../api';
 import { kotlinPath } from '../lib/diff';
 import { loadAutoWarm, saveAutoWarm } from '../lib/storage';
 
@@ -10,14 +10,6 @@ export interface KotlinTarget {
   revision: string;
 }
 
-export interface RevisionAnalysisState {
-  status: AnalysisState['status'];
-  detail: string;
-  step?: number;
-  totalSteps?: number;
-  stage?: string;
-}
-
 export function useAnalysis(
   repoId: string | null,
   leftRevision: string | null,
@@ -25,7 +17,7 @@ export function useAnalysis(
   files: Change[],
 ) {
   const [autoWarm, setAutoWarmState] = useState<boolean>(() => loadAutoWarm());
-  const [states, setStates] = useState<Record<string, RevisionAnalysisState>>({});
+  const [states, setStates] = useState<Record<string, AnalysisProgress>>({});
   const [apiError, setApiError] = useState('');
   const [warmPending, setWarmPending] = useState(false);
   const [syncedKey, setSyncedKey] = useState('');
@@ -92,18 +84,7 @@ export function useAnalysis(
     setApiError('');
     setStates(prev => {
       const next = { ...prev };
-      for (const item of items) {
-        const totalSteps = item.totalSteps ?? 4;
-        const step = typeof item.step === 'number'
-          ? item.step
-          : item.status === 'ready'
-            ? totalSteps
-            : item.status === 'preparing'
-              ? (prev[item.revision]?.step ?? 1)
-              : 0;
-        const stage = item.stage ?? (item.status === 'preparing' ? prev[item.revision]?.stage : '');
-        next[item.revision] = { status: item.status, detail: item.detail ?? '', step, totalSteps, stage };
-      }
+      for (const { revision, ...progress } of items) next[revision] = progress;
       return next;
     });
   }, []);
@@ -283,17 +264,16 @@ export function useAnalysis(
     }
   }, [autoWarm, clearTimers, mergeStates, repoId, targets]);
 
-  const markRevisionStatus = useCallback((revision: string, status: AnalysisState['status'], detail = '') => {
-    setStates(prev => ({
-      ...prev,
-      [revision]: {
-        status,
-        detail,
-        step: status === 'ready' ? 4 : status === 'preparing' ? Math.max(prev[revision]?.step ?? 1, 1) : 0,
-        totalSteps: 4,
-        stage: status === 'preparing' ? (prev[revision]?.stage || '準備中') : '',
-      },
-    }));
+  const markRevisionPreparing = useCallback((revision: string, detail: string) => {
+    setStates(prev => {
+      const current = prev[revision];
+      const started = current?.status === 'preparing' ? current : { step: 1, totalSteps: 4, stage: '準備中' };
+      return { ...prev, [revision]: { ...started, status: 'preparing', detail } };
+    });
+  }, []);
+
+  const markRevisionReady = useCallback((revision: string) => {
+    setStates(prev => ({ ...prev, [revision]: { status: 'ready', step: 4, totalSteps: 4 } }));
   }, []);
 
   const refreshStatusSoon = useCallback((delayMs = 0) => {
@@ -342,7 +322,8 @@ export function useAnalysis(
     statusSynced,
     warmNow,
     toggleAutoWarm,
-    markRevisionStatus,
+    markRevisionPreparing,
+    markRevisionReady,
     refreshStatusSoon,
     resetForRepo,
   };

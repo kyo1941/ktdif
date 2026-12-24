@@ -1,5 +1,5 @@
-import type { RepoSession, ReviewMode, ThemeChoice } from '../api';
-import type { KotlinTarget, RevisionAnalysisState } from '../hooks/useAnalysis';
+import type { AnalysisProgress, RepoSession, ReviewMode, ThemeChoice } from '../api';
+import type { KotlinTarget } from '../hooks/useAnalysis';
 import { baseName, shortSha } from '../lib/diff';
 import {
   CaretDownIcon,
@@ -17,7 +17,7 @@ interface TopbarProps {
   mode: ReviewMode;
   theme: ThemeChoice;
   analysisTargets: KotlinTarget[];
-  analysisStates: Record<string, RevisionAnalysisState>;
+  analysisStates: Record<string, AnalysisProgress>;
   autoWarm: boolean;
   analysisApiError: string;
   warmPending: boolean;
@@ -58,36 +58,31 @@ export function Topbar({
     }
     const items = analysisTargets.map(target => ({
       ...target,
-      ...(analysisStates[target.revision] ?? { status: 'idle' as const, detail: '', step: 0, totalSteps: 4, stage: '' }),
+      ...(analysisStates[target.revision] ?? { status: 'idle' as const }),
     }));
     const active = items.filter(i => i.status === 'preparing' || i.status === 'queued');
     const ready = items.filter(i => i.status === 'ready');
     const errored = items.filter(i => i.status === 'error');
 
-    const tooltipLines = items.map(item => {
-      const total = item.totalSteps ?? 4;
-      const preparingText = item.step
-        ? `${item.step}/${total} ${item.stage || ''}${item.detail ? ` (${item.detail})` : ''}`.trim()
-        : (item.detail || '解析中…');
-      const text = {
-        idle: '未解析',
-        queued: '待機中（前のリビジョンの Gradle 取り込み完了待ち）',
-        preparing: preparingText,
-        ready: '準備完了',
-        error: item.detail || '解析エラー',
-      }[item.status];
-      return `${item.label} (${shortSha(item.revision)}): ${text}`;
-    });
+    const progressText = (progress: AnalysisProgress) => {
+      switch (progress.status) {
+        case 'idle': return '未解析';
+        case 'queued': return '待機中（前のリビジョンの Gradle 取り込み完了待ち）';
+        case 'preparing': return `${progress.step}/${progress.totalSteps} ${progress.stage} (${progress.detail})`;
+        case 'ready': return '準備完了';
+        case 'error': return progress.failure.message;
+      }
+    };
+    const tooltipLines = items.map(item => `${item.label} (${shortSha(item.revision)}): ${progressText(item)}`);
 
     if (active.length) {
       return {
         dotClass: 'analysis-dot spinning',
         label: '',
         steps: items.map(item => {
-          const total = item.totalSteps ?? 4;
           let text: string;
           if (item.status === 'preparing') {
-            text = `${item.step ?? 1}/${total} ${item.stage || '準備中'}`;
+            text = `${item.step}/${item.totalSteps} ${item.stage}`;
           } else if (item.status === 'queued') {
             text = '待機中';
           } else if (item.status === 'ready') {

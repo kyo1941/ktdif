@@ -1503,14 +1503,14 @@ export function App() {
     }, isWarm ? 180 : 120);
 
     if (!isWarm) {
-      analysis.markRevisionStatus(source.revision, 'preparing', 'Kotlin の定義・参照を解決中…');
+      analysis.markRevisionPreparing(source.revision, 'Kotlin の定義・参照を解決中…');
     }
     analysis.refreshStatusSoon(400);
 
     try {
       const result = await api.navigate(repo.id, source, position, navMode, abortController.signal);
       if (navigateAbortRef.current === abortController) navigateAbortRef.current = null;
-      analysis.markRevisionStatus(source.revision, 'ready', '');
+      analysis.markRevisionReady(source.revision);
       analysis.refreshStatusSoon(0);
       if (req !== inspectorReqRef.current) return;
       if (!result.targets.length) {

@@ -201,7 +201,7 @@ test('failed warm reports error status and recovers on retry', async () => {
 
     const failed = defs.status('/repo', [revA]);
     assert.equal(failed[0].status, 'error');
-    assert.match(failed[0].detail ?? '', /Gradle daemon failed/);
+    assert.match(failed[0].failure.message, /Gradle daemon failed/);
 
     // Retry via warm().
     defs.warm('/repo', [revA]);

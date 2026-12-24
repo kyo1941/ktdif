@@ -179,14 +179,16 @@ export interface FileContent {
   text: string | null;
 }
 
-export interface AnalysisState {
-  revision: string;
-  status: 'idle' | 'queued' | 'preparing' | 'ready' | 'error';
-  detail?: string;
-  step?: number;
-  totalSteps?: number;
-  stage?: string;
-}
+export type AnalysisFailure = { message: string };
+
+export type AnalysisProgress =
+  | { status: 'idle' }
+  | { status: 'queued'; detail: string; step: number; totalSteps: number }
+  | { status: 'preparing'; detail: string; step: number; totalSteps: number; stage: string }
+  | { status: 'ready'; step: number; totalSteps: number }
+  | { status: 'error'; failure: AnalysisFailure };
+
+export type AnalysisState = { revision: string } & AnalysisProgress;
 
 export type MemberVisibility = 'public' | 'internal' | 'protected' | 'private';
 

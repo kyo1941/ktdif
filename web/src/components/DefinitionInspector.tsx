@@ -30,7 +30,7 @@ interface DefinitionInspectorProps {
   pending: InspectorPending | null;
   entries: InspectorEntry[];
   index: number;
-  analysisStates: Record<string, { status: AnalysisState['status']; detail: string }>;
+  analysisStates: Record<string, { status: AnalysisState['status'] }>;
   onBack: () => void;
   onForward: () => void;
   onClose: () => void;
