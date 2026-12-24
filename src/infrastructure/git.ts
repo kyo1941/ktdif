@@ -680,7 +680,7 @@ export async function compareRefs(root: string, base: string, head: string): Pro
   try {
     mergeBase = requireRevision((await gitText(root, 'merge-base', '--', baseRevision, headRevision)).trim());
   } catch {
-    throw new ReviewError('比較元と比較先に共通の祖先が見つかりません。', 422, 'warning');
+    throw new ReviewError('比較元と比較先に共通の履歴がないため、比較できません。', 422, 'warning');
   }
   const suggestedBasePromise = head.startsWith(PULL_REQUEST_REFS) ? null : inferParentBranch(root, head).catch(() => null);
   if (mergeBase === headRevision) {

@@ -1083,7 +1083,7 @@ export function App() {
         : f.after === target.source.path || f.before === target.source.path,
     );
     if (idx < 0) {
-      showStatus(`「${target.symbol}」は今回の diff に含まれないファイルです（左クリックでコード表示できます）。`, 'warning');
+      showStatus(`「${target.symbol}」のファイルは、この差分に含まれていません。左クリックするとコードを表示できます。`, 'warning');
       return;
     }
     const targetLine = target.position.line + 1;
@@ -1447,7 +1447,7 @@ export function App() {
         }
         const details: string[] = [];
         if (added.size > 0) details.push(`新規コミット ${added.size} 件`);
-        if (invalidated > 0) details.push(`差分変更により ${invalidated} 件の確認済みを解除`);
+        if (invalidated > 0) details.push(`差分が変わった ${invalidated} 件の確認済みを解除`);
         showStatus(details.length > 0
           ? `最新の状態に更新しました（${details.join(' · ')}）。`
           : '最新の状態に更新しました。');
@@ -1521,7 +1521,7 @@ export function App() {
     }, isWarm ? 180 : 120);
 
     if (!isWarm) {
-      analysis.markRevisionPreparing(source.revision, 'Kotlin の定義・参照を解決中…');
+      analysis.markRevisionPreparing(source.revision, '定義や参照元を探しています…');
     }
     analysis.refreshStatusSoon(400);
 
@@ -1534,15 +1534,15 @@ export function App() {
       if (!result.targets.length) {
         stopInspectorLoading();
         const messages: Record<typeof result.kind, string> = {
-          references: 'このリビジョン内で参照元は見つかりませんでした。',
+          references: 'このリビジョンに参照元はありません。',
           implementations: navMode === 'hierarchy'
-            ? 'このリビジョン内で対応する抽象・具体は見つかりませんでした。'
-            : 'このリビジョン内で実装（具体）は見つかりませんでした。',
+            ? 'このリビジョンに、対応する抽象・具体はありません。'
+            : 'このリビジョンに実装（具体）はありません。',
           supertypes: navMode === 'hierarchy'
-            ? 'このリビジョン内で対応する抽象・具体は見つかりませんでした。'
-            : 'このリビジョン内で親の型・抽象定義は見つかりませんでした。',
-          typeDefinition: 'このリビジョン内で型定義を解決できませんでした。',
-          definition: 'このリビジョン内で定義を解決できませんでした。',
+            ? 'このリビジョンに、対応する抽象・具体はありません。'
+            : 'このリビジョンに親の型（抽象）はありません。',
+          typeDefinition: 'このリビジョンでは型定義が見つかりませんでした。',
+          definition: 'このリビジョンでは定義が見つかりませんでした。',
         };
         showStatus(messages[result.kind], result.kind === 'definition' || result.kind === 'typeDefinition' ? 'warning' : 'info');
         return;
@@ -1564,7 +1564,7 @@ export function App() {
       if (!lines) {
         const file = await api.getFile(repo.id, first.revision, first.path);
         if (req !== inspectorReqRef.current) return;
-        if (file.text === null) throw new NoticeError('対象ファイルをテキストとして表示できません。', 'warning');
+        if (file.text === null) throw new NoticeError('このファイルはテキストではないため、表示できません。', 'warning');
         lines = file.text.split(/\r?\n/);
       }
       fileLinesCacheRef.current.delete(cacheKey);
@@ -1642,7 +1642,7 @@ export function App() {
       if (!lines) {
         const file = await api.getFile(repo.id, target.revision, target.path);
         if (req !== inspectorReqRef.current) return;
-        if (file.text === null) throw new NoticeError('定義ファイルをテキストとして表示できません。', 'warning');
+        if (file.text === null) throw new NoticeError('定義のあるファイルはテキストではないため、表示できません。', 'warning');
         lines = file.text.split(/\r?\n/);
       }
       fileLinesCacheRef.current.delete(cacheKey);
@@ -1850,7 +1850,7 @@ export function App() {
       if (!lines) {
         const file = await api.getFile(repo.id, target.source.revision, target.source.path);
         if (req !== inspectorReqRef.current) return;
-        if (file.text === null) throw new NoticeError('対象ファイルをテキストとして表示できません。', 'warning');
+        if (file.text === null) throw new NoticeError('このファイルはテキストではないため、表示できません。', 'warning');
         lines = file.text.split(/\r?\n/);
         fileLinesCacheRef.current.delete(cacheKey);
         fileLinesCacheRef.current.set(cacheKey, lines);
@@ -2193,7 +2193,7 @@ export function App() {
       // If this tab has no earlier browser history entry, try closing or keep the app usable.
       window.close();
       leavingRef.current = false;
-      showStatus('これ以上戻る履歴がありません。タブを閉じるには ⌘W を押してください。');
+      showStatus('これより前の履歴はありません。タブは ⌘W で閉じられます。');
     }, 300);
   }, [showStatus]);
 
@@ -2507,16 +2507,16 @@ export function App() {
         }}
       >
         <div className="leave-dialog-box">
-          <h2 id="leave-dialog-title">このページから離れますか？</h2>
+          <h2 id="leave-dialog-title">ktdif を離れますか？</h2>
           <p className="leave-dialog-desc">
-            ktdif 内の履歴の先頭に戻っています。さらに戻ると前のページへ移動するか、タブを離れます。
+            ktdif で最初に開いた画面まで戻りました。さらに戻ると、ktdif を開く前のページに移ります。
           </p>
           <div className="leave-dialog-actions">
             <button type="button" className="ghost-btn leave-dialog-leave" onClick={handleLeavePage}>
               離れる
             </button>
             <button type="button" className="primary" autoFocus onClick={handleStayOnPage}>
-              このまま留まる
+              このまま続ける
             </button>
           </div>
         </div>

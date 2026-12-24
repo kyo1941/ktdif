@@ -883,7 +883,7 @@ export class KotlinDefinitions implements DefinitionPort {
       role,
       retention: { kind: 'active' },
       controller: new AbortController(),
-      progress: { status: 'queued', detail: '解析の順番を待機中…', step: 0, totalSteps: TOTAL_PREPARE_STEPS },
+      progress: { status: 'queued', detail: '解析の順番を待っています…', step: 0, totalSteps: TOTAL_PREPARE_STEPS },
     };
     entry.session = this.prepare(entry, comparison);
     return entry;

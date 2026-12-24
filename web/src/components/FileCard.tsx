@@ -850,7 +850,7 @@ export const FileCard = memo(function FileCard({
 
       {!collapsed && (
         <div className={`file-card-body${initialScopes.length > 0 ? ' has-initial-scope' : ''}`}>
-          {!diffEntry && <div className="file-card-state">スクロールで差分を読み込みます…</div>}
+          {!diffEntry && <div className="file-card-state">スクロールすると差分を読み込みます…</div>}
           {diffEntry?.status === 'loading' && <div className="file-card-state">差分を読み込み中…</div>}
           {diffEntry?.status === 'error' && (
             <div className="file-card-state">
@@ -864,7 +864,7 @@ export const FileCard = memo(function FileCard({
             diffEntry.data.binary ? (
               <div className="file-card-state">バイナリファイルのため差分を表示できません。</div>
             ) : !diffEntry.data.hunks.length ? (
-              <div className="file-card-state">本文の差分はありません（リネームまたは権限のみの変更）。</div>
+              <div className="file-card-state">中身の変更はありません（名前か権限だけの変更です）。</div>
             ) : resolveFileDiffLayout(layout, diffEntry.data) === 'split' ? (
               <SplitDiff
                 data={diffEntry.data}

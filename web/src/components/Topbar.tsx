@@ -52,9 +52,9 @@ export function Topbar({
     if (!statusSynced) {
       return {
         dotClass: 'analysis-dot',
-        label: autoWarm ? 'Kotlin 解析を準備中…' : 'Kotlin 状態を確認中…',
+        label: autoWarm ? 'Kotlin 解析を準備中…' : 'Kotlin 解析の状態を確認中…',
         steps: null,
-        title: '解析ステータスを確認しています…',
+        title: '解析の状態を確認しています…',
         onClick: undefined,
       };
     }
@@ -142,7 +142,7 @@ export function Topbar({
         dotClass: 'analysis-dot ready',
         label: `${readyLabel} 準備完了${lspExpiry ? ` · ${lspExpiryLabel}` : errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
         steps: null,
-        title: tooltipLines.join('\n') + (lspExpiry ? '\nクリックして対処方法を表示' : '\nクリックして未解析側を解析'),
+        title: tooltipLines.join('\n') + (lspExpiry ? '\nクリックして対処方法を表示' : '\nクリックすると残りを解析します'),
         onClick: lspExpiry ? onShowLspUpdate : onWarmNow,
       };
     }
@@ -160,7 +160,7 @@ export function Topbar({
         dotClass: 'analysis-dot error',
         label: analysisApiError,
         steps: null,
-        title: 'サーバーを再起動（npm run dev）すると自動解析とステータス表示が有効になります',
+        title: 'ktdif を起動し直すと、自動解析と解析状態の表示が使えるようになります',
         onClick: onWarmNow,
       };
     }
@@ -177,7 +177,7 @@ export function Topbar({
       dotClass: 'analysis-dot',
       label: 'Kotlin 未解析 · 今すぐ解析',
       steps: null,
-      title: tooltipLines.join('\n') + '\nクリックしてバックグラウンド解析を開始',
+      title: tooltipLines.join('\n') + '\nクリックすると裏で解析を始めます',
       onClick: onWarmNow,
     };
   })();
@@ -254,7 +254,7 @@ export function Topbar({
               type="button"
               className="analysis-toggle"
               aria-pressed={autoWarm}
-              title="PR・コミット表示時に裏で Kotlin / Gradle を自動解析する"
+              title="PR やコミットを開いたとき、裏で Kotlin を自動で解析する"
               onClick={onToggleAutoWarm}
             >
               {autoWarm ? '自動: ON' : '自動: OFF'}

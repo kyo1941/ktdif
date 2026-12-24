@@ -548,7 +548,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>{side === 'before' ? '変更前' : '変更後'}に Kotlin ファイルがありません</h2>
-        <p>クラス図は、diff に含まれる Kotlin ファイルから生成されます。</p>
+        <p>クラス図は、差分に含まれる Kotlin ファイルから作ります。</p>
       </div>
     );
   }
@@ -559,7 +559,7 @@ export function DiagramView({
       <div className="diagram-empty-state">
         <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
         <h2>Kotlin LSP を準備中…</h2>
-        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの解析を準備しています。完了するとクラス図を自動で生成します。</p>
+        <p>{side === 'before' ? '変更前' : '変更後'}のコードの解析を準備しています。解析が終わると、クラス図を自動で表示します。</p>
       </div>
     );
   }
@@ -568,7 +568,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP の解析が必要です</h2>
-        <p>{side === 'before' ? '変更前' : '変更後'}リビジョンの Kotlin LSP 解析が完了すると、クラス図を自動で生成します。</p>
+        <p>{side === 'before' ? '変更前' : '変更後'}のコードの解析が終わると、クラス図を自動で表示します。</p>
         <button type="button" className="primary" onClick={onWarmNow}>
           Kotlin 解析を開始する
         </button>
@@ -591,7 +591,7 @@ export function DiagramView({
     const currentStep = progress.status === 'preparing' ? Math.max(1, Math.min(4, progress.step)) : 0;
     const heading = progress.status === 'preparing'
       ? `Kotlin LSP を解析中 (${currentStep}/${stepLabels.length} ${progress.stage})`
-      : 'Kotlin LSP の解析順番を待機中…';
+      : 'Kotlin LSP の解析の順番を待っています…';
     return (
       <div className="diagram-empty-state">
         <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
@@ -648,7 +648,7 @@ export function DiagramView({
       <div className="diagram-empty-state">
         <span className="analysis-dot spinning diagram-loading-spinner" aria-hidden="true" />
         <h2>クラス図を生成中…</h2>
-        <p>Kotlin LSP からシンボル・型階層・依存関係を取得しています。</p>
+        <p>型と、型どうしの関係を Kotlin LSP で調べています。</p>
       </div>
     );
   }
@@ -670,8 +670,8 @@ export function DiagramView({
   if (diagram.nodes.length === 0) {
     return (
       <div className="diagram-empty-state">
-        <h2>表示できるクラス・型が見つかりませんでした</h2>
-        <p>この diff 範囲に Kotlin の型定義が含まれていません。</p>
+        <h2>表示できるクラスや型がありません</h2>
+        <p>この差分に Kotlin の型定義は含まれていません。</p>
       </div>
     );
   }
@@ -694,7 +694,7 @@ export function DiagramView({
       ? `関係の少ない ${diagram.omittedTypes.length} 型を省略しました:\n${diagram.omittedTypes.join(', ')}`
       : '',
     diagram.unansweredLookups
-      ? `Kotlin LSP から ${diagram.unansweredLookups} 件の応答がなく、一部の関係を確認できませんでした。開き直すと再取得します。`
+      ? `Kotlin LSP が ${diagram.unansweredLookups} 件の問い合わせに応答せず、一部の関係を確認できませんでした。開き直すと、もう一度調べます。`
       : '',
   ].filter(Boolean);
 
@@ -745,7 +745,7 @@ export function DiagramView({
                 type="button"
                 className={`ghost-btn small-btn diagram-filter-chip${showAllRelations ? ' active' : ''}`}
                 aria-pressed={showAllRelations}
-                title="ほかの関係をたどれば分かる「引数・戻り値」「利用」の線も表示します。省いた線は、カードにカーソルを合わせると表示されます。"
+                title="ほかの関係をたどれば分かるため省いている、「引数・戻り値」「利用」の線も表示します。省いた線は、カードにカーソルを合わせても見られます。"
                 onClick={() => setShowAllRelations(prev => !prev)}
               >
                 {arranged.visible.impliedEdges.length ? `すべての関係 (+${arranged.visible.impliedEdges.length})` : 'すべての関係'}

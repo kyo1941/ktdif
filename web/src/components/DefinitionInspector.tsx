@@ -498,7 +498,7 @@ export function DefinitionInspector({
           </div>
         ) : (
           <div className="inspector-state">
-            <p className="inspector-empty-title">定義・参照インスペクタ</p>
+            <p className="inspector-empty-title">定義と参照元</p>
             <p>Kotlin のシンボルを<strong>左クリック</strong>で定義 / 参照元、<strong>右クリック</strong>で抽象 / 具体をここに表示します。</p>
           </div>
         )}
@@ -506,7 +506,7 @@ export function DefinitionInspector({
 
       <footer className="inspector-footer">
         {loading
-          ? (pendingStatus === 'ready' ? '' : 'Gradle の取り込み完了後に表示します')
+          ? (pendingStatus === 'ready' ? '' : 'Gradle の取り込みが終わると表示します')
           : activeTarget
             ? `commit ${activeTarget.revision} · クリック: 定義/参照 · 右クリック: 抽象/具体`
             : ''}

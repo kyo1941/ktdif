@@ -123,7 +123,7 @@ export function PullRequestMenu({ pullRequests, shown, onOpen, onSelect }: PullR
               aria-label={group.stack === null ? undefined : 'Stack'}
             >
               {group.stack !== null && (
-                <div className="pull-menu-stack-heading">Stack · {group.pullRequests[0].baseBranch} に向けた積み重ね</div>
+                <div className="pull-menu-stack-heading">Stack · {group.pullRequests[0].baseBranch} に重ねた PR</div>
               )}
               {group.pullRequests.map(pullRequest => (
                 <button

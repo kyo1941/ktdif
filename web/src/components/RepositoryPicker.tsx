@@ -212,7 +212,7 @@ export function RepositoryPicker({ open, recentPaths, onClose, onSelectRepositor
       return '表示できるサブフォルダはありません。';
     }
     if (parsedInput.prefix && filteredFolders.length === 0) {
-      return `「${parsedInput.prefix}」に前方一致するフォルダはありません。`;
+      return `「${parsedInput.prefix}」で始まるフォルダはありません。`;
     }
     return '';
   }, [directory, filteredFolders.length, message, parsedInput.prefix, parsedInput.targetDir]);
@@ -303,7 +303,7 @@ export function RepositoryPicker({ open, recentPaths, onClose, onSelectRepositor
             type="text"
             className="folder-path-input"
             value={pathInput}
-            placeholder="パスを入力して前方一致で検索（例: ~/work/）"
+            placeholder="パスを入力して絞り込む（例: ~/work/）"
             aria-label="フォルダパスで検索"
             spellCheck={false}
             autoComplete="off"
