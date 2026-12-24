@@ -121,6 +121,15 @@ Kotlin の定義ジャンプ・参照検索・型ホバーには [JetBrains の�
 2. リポジトリ内の `.local/kotlin-lsp/bin/intellij-server`
 3. `PATH` 上の `kotlin-lsp`
 
+次のコマンドで、2 の場所に最新版を入れられます（macOS / Linux）。
+
+```sh
+npm run update-lsp
+```
+
+Kotlin LSP には使用期限があり、切れると起動できなくなります。
+その場合は画面右上に「Kotlin LSP の期限切れ · 更新方法」と表示されるので、同じコマンドで更新してください。
+
 初回解析時には対象コミットの一時 worktree 上で Gradle プロジェクトを取り込みます。**自分で信頼できるリポジトリのみ**で使用してください。Android プロジェクトでは `ANDROID_HOME`（または標準の Android SDK パス）と対象プロジェクトが必要とする JDK が参照されます。解析が完了するまでのあいだも Git の差分・履歴閲覧やコメント作成はそのまま行えます。
 
 ### セッション保持と放置時の自動解放

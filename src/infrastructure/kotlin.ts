@@ -21,6 +21,7 @@ import { AnalysisWorktrees } from './analysis-worktrees.ts';
 import { git } from './git.ts';
 import { copyGeneratedInputs, KotlinIndexes, projectModelKey } from './kotlin-indexes.ts';
 import type { StoredIndex } from './kotlin-indexes.ts';
+import { installedServer, updateCommand } from './kotlin-lsp-install.ts';
 import { KotlinWorkspaceServer } from './kotlin-workspace-server.ts';
 import type { KotlinWorkspace } from './kotlin-workspace-server.ts';
 import { LspExpiredError, RpcClient } from './rpc.ts';
@@ -77,17 +78,21 @@ type LiveComparison = { compatible: Promise<boolean>; after?: Promise<Session> }
 const TOTAL_PREPARE_STEPS = 4;
 
 function analysisFailure(error: unknown): AnalysisFailure {
-  return {
-    kind: error instanceof LspExpiredError ? 'lsp-expired' : 'other',
-    message: error instanceof Error ? error.message : String(error),
-  };
+  if (error instanceof LspExpiredError) {
+    return {
+      kind: 'lsp-expired',
+      message: error.message,
+      server: error.server,
+      pinned: error.server === process.env.KTDIF_KOTLIN_LSP,
+      updateCommand,
+    };
+  }
+  return { kind: 'other', message: error instanceof Error ? error.message : String(error) };
 }
-
-const bundled = fileURLToPath(new URL('../../.local/kotlin-lsp/bin/intellij-server', import.meta.url));
 
 async function executable() {
   if (process.env.KTDIF_KOTLIN_LSP) return process.env.KTDIF_KOTLIN_LSP;
-  return await access(bundled).then(() => bundled, () => 'kotlin-lsp');
+  return await access(installedServer).then(() => installedServer, () => 'kotlin-lsp');
 }
 
 async function androidSdk() {

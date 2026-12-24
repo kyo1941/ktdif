@@ -28,11 +28,8 @@ test('an expired LSP build asks for an update, while other exits keep the LSP ou
 
   await assert.rejects(exit('License verification failed.\nThis build of kotlin-server has expired.\nThe IDE will now close.\n'), {
     status: 503,
-    message: [
-      'Kotlin LSP の使用期限が切れています。最新版に更新してください。',
-      '使用中: ' + process.execPath,
-      'https://github.com/Kotlin/kotlin-lsp/releases',
-    ].join('\n'),
+    message: 'Kotlin LSP の使用期限が切れています。最新版に更新してください。',
+    server: process.execPath,
   });
   await assert.rejects(exit('Could not start.\n'), {
     status: 503,

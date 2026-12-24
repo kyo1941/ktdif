@@ -196,7 +196,9 @@ test('an analysis stopped by an expired LSP is told apart from other failures', 
     const [state] = defs.status('/repo', [revA]);
     assert.equal(state.status, 'error');
     assert.equal(state.failure.kind, 'lsp-expired');
-    assert.match(state.failure.message, /\/opt\/kotlin-lsp/);
+    assert.equal(state.failure.server, '/opt/kotlin-lsp');
+    assert.equal(state.failure.pinned, false);
+    assert.match(state.failure.updateCommand, /update-kotlin-lsp/);
   } finally {
     await defs.close();
   }

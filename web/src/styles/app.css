@@ -3140,6 +3140,64 @@ dialog::backdrop {
   border-color: var(--del-text);
 }
 
+/* ─── Kotlin LSP Update Dialog ─── */
+.lsp-update-dialog {
+  width: min(600px, calc(100vw - 24px));
+  padding: 0;
+}
+
+.lsp-update-box {
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.lsp-update-box h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.lsp-update-box p { margin: 0; }
+
+.lsp-update-box ol {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text);
+}
+
+.lsp-update-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.lsp-update-command code {
+  flex: 1;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.lsp-update-command button { flex: none; }
+
+.lsp-update-box .lsp-update-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 /* ─── Review Comments & Submit Popover ─── */
 .comment-bulk-bar {
   display: inline-flex;

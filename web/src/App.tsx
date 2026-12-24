@@ -26,6 +26,7 @@ import { EmptyState } from './components/EmptyState';
 import type { DiffCacheEntry } from './components/FileCard';
 import { PrCommitsView } from './components/PrCommitsView';
 import { PrHeader } from './components/PrHeader';
+import { LspUpdateDialog } from './components/LspUpdateDialog';
 import { RepositoryPicker } from './components/RepositoryPicker';
 import { Sidebar } from './components/Sidebar';
 import { SymbolHoverProvider } from './components/SymbolHoverProvider';
@@ -103,6 +104,7 @@ export function App() {
   const [recentPaths, setRecentPaths] = useState<string[]>(() => recentRepositories());
   const [pickerOpen, setPickerOpen] = useState(false);
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [lspUpdateOpen, setLspUpdateOpen] = useState(false);
 
   const [mode, setMode] = useState<ReviewMode>('pr');
   const [prTab, setPrTab] = useState<PrTab>('files');
@@ -1738,6 +1740,9 @@ export function App() {
   const diagramRevision = diagramSide === 'before' ? activeSet.leftRevision : activeSet.rightRevision;
   const diagramOtherRevision = diagramSide === 'before' ? activeSet.rightRevision : activeSet.leftRevision;
   const diagramHasKotlinFiles = diagramSide === 'before' ? canSelectBeforeDiagram : canSelectAfterDiagram;
+  const lspExpiry = analysis.targets
+    .map(target => analysis.states[target.revision])
+    .flatMap(state => state?.status === 'error' && state.failure.kind === 'lsp-expired' ? [state.failure] : [])[0];
   const diagramAnalysisState = diagramRevision ? analysis.states[diagramRevision] : undefined;
   const diagramReady = analysis.statusSynced && diagramAnalysisState?.status === 'ready';
 
@@ -2194,6 +2199,7 @@ export function App() {
         onOpenRepoPicker={() => setPickerOpen(true)}
         onModeChange={nextMode => void handleModeChange(nextMode)}
         onWarmNow={() => void analysis.warmNow()}
+        onShowLspUpdate={() => setLspUpdateOpen(true)}
         onToggleAutoWarm={() => void analysis.toggleAutoWarm()}
         onThemeChange={setTheme}
       />
@@ -2351,6 +2357,7 @@ export function App() {
               focusedNodeId={focusedDiagramNodeId}
               onFocusNode={setFocusedDiagramNodeId}
               onWarmNow={() => void analysis.warmNow()}
+              onShowLspUpdate={() => setLspUpdateOpen(true)}
               onRetry={() => setDiagramReloadNonce(prev => prev + 1)}
               onInspect={target => void inspectFromDiagram(target)}
               onJumpToDiff={jumpToDiffFromDiagram}
@@ -2440,6 +2447,17 @@ export function App() {
         onClose={() => setPickerOpen(false)}
         onSelectRepository={path => openRepository(path)}
       />
+
+      {lspUpdateOpen && lspExpiry && (
+        <LspUpdateDialog
+          expiry={lspExpiry}
+          onClose={() => setLspUpdateOpen(false)}
+          onReanalyze={() => {
+            setLspUpdateOpen(false);
+            void analysis.warmNow();
+          }}
+        />
+      )}
 
       <dialog
         ref={leaveDialogRef}

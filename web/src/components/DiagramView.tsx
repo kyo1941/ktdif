@@ -36,6 +36,7 @@ interface DiagramViewProps {
   diagram: ClassDiagram | null;
   focusedNodeId: string | null;
   onWarmNow: () => void;
+  onShowLspUpdate: () => void;
   onRetry: () => void;
   onFocusNode: (nodeId: string) => void;
   onInspect: (target: DiagramInspectTarget) => void;
@@ -96,6 +97,7 @@ export function DiagramView({
   diagram,
   focusedNodeId,
   onWarmNow,
+  onShowLspUpdate,
   onRetry,
   onFocusNode,
   onInspect,
@@ -603,6 +605,18 @@ export function DiagramView({
           })}
         </ol>
         <p>{progress.detail}</p>
+      </div>
+    );
+  }
+
+  if (progress.status === 'error' && progress.failure.kind === 'lsp-expired') {
+    return (
+      <div className="diagram-empty-state">
+        <h2>Kotlin LSP の更新が必要です</h2>
+        <p>{progress.failure.message}</p>
+        <button type="button" className="primary" onClick={onShowLspUpdate}>
+          更新方法を見る
+        </button>
       </div>
     );
   }

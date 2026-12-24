@@ -15,12 +15,11 @@ type Endpoint = { command: string; args: string[]; cwd: string; env: NodeJS.Proc
 const EXPIRED_BUILD_NOTICE = 'This build of kotlin-server has expired';
 
 export class LspExpiredError extends ReviewError {
-  constructor(command: string) {
-    super([
-      'Kotlin LSP の使用期限が切れています。最新版に更新してください。',
-      '使用中: ' + command,
-      'https://github.com/Kotlin/kotlin-lsp/releases',
-    ].join('\n'), 503);
+  server: string;
+
+  constructor(server: string) {
+    super('Kotlin LSP の使用期限が切れています。最新版に更新してください。', 503);
+    this.server = server;
   }
 }
 

@@ -25,6 +25,7 @@ interface TopbarProps {
   onOpenRepoPicker: () => void;
   onModeChange: (mode: ReviewMode) => void;
   onWarmNow: () => void;
+  onShowLspUpdate: () => void;
   onToggleAutoWarm: () => void;
   onThemeChange: (theme: ThemeChoice) => void;
 }
@@ -42,6 +43,7 @@ export function Topbar({
   onOpenRepoPicker,
   onModeChange,
   onWarmNow,
+  onShowLspUpdate,
   onToggleAutoWarm,
   onThemeChange,
 }: TopbarProps) {
@@ -53,7 +55,7 @@ export function Topbar({
         label: autoWarm ? 'Kotlin 解析を準備中…' : 'Kotlin 状態を確認中…',
         steps: null,
         title: '解析ステータスを確認しています…',
-        clickable: false,
+        onClick: undefined,
       };
     }
     const items = analysisTargets.map(target => ({
@@ -101,7 +103,7 @@ export function Topbar({
           };
         }),
         title: tooltipLines.join('\n'),
-        clickable: false,
+        onClick: undefined,
       };
     }
     if (ready.length === items.length) {
@@ -110,7 +112,7 @@ export function Topbar({
         label: 'Kotlin 準備完了',
         steps: null,
         title: tooltipLines.join('\n') + '\nシンボルをクリックして定義へジャンプできます',
-        clickable: false,
+        onClick: undefined,
       };
     }
     if (ready.length > 0) {
@@ -121,24 +123,24 @@ export function Topbar({
           label: `${readyLabel} 準備完了 · もう一方を準備中…`,
           steps: null,
           title: tooltipLines.join('\n'),
-          clickable: false,
+          onClick: undefined,
         };
       }
       return {
         dotClass: 'analysis-dot ready',
         label: `${readyLabel} 準備完了${lspExpired ? ' · LSP の期限切れ' : errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
         steps: null,
-        title: tooltipLines.join('\n') + '\nクリックして未解析側を解析',
-        clickable: true,
+        title: tooltipLines.join('\n') + (lspExpired ? '\nクリックして更新方法を表示' : '\nクリックして未解析側を解析'),
+        onClick: lspExpired ? onShowLspUpdate : onWarmNow,
       };
     }
     if (errored.length) {
       return {
         dotClass: 'analysis-dot error',
-        label: lspExpired ? 'Kotlin LSP の期限切れ · 要更新' : 'Kotlin 解析エラー · 再試行',
+        label: lspExpired ? 'Kotlin LSP の期限切れ · 更新方法' : 'Kotlin 解析エラー · 再試行',
         steps: null,
-        title: tooltipLines.join('\n') + (lspExpired ? '\n更新後にクリックして再試行' : '\nクリックして再試行'),
-        clickable: true,
+        title: tooltipLines.join('\n') + (lspExpired ? '\nクリックして更新方法を表示' : '\nクリックして再試行'),
+        onClick: lspExpired ? onShowLspUpdate : onWarmNow,
       };
     }
     if (analysisApiError) {
@@ -147,7 +149,7 @@ export function Topbar({
         label: analysisApiError,
         steps: null,
         title: 'サーバーを再起動（npm run dev）すると自動解析とステータス表示が有効になります',
-        clickable: true,
+        onClick: onWarmNow,
       };
     }
     if (warmPending) {
@@ -156,7 +158,7 @@ export function Topbar({
         label: 'Kotlin 解析を準備中…',
         steps: null,
         title: tooltipLines.join('\n'),
-        clickable: false,
+        onClick: undefined,
       };
     }
     return {
@@ -164,7 +166,7 @@ export function Topbar({
       label: 'Kotlin 未解析 · 今すぐ解析',
       steps: null,
       title: tooltipLines.join('\n') + '\nクリックしてバックグラウンド解析を開始',
-      clickable: true,
+      onClick: onWarmNow,
     };
   })();
 
@@ -219,9 +221,7 @@ export function Topbar({
               type="button"
               className={`analysis-pill${analysisDisplay.steps ? ' has-steps' : ''}`}
               title={analysisDisplay.title}
-              onClick={() => {
-                if (analysisDisplay.clickable) onWarmNow();
-              }}
+              onClick={analysisDisplay.onClick}
             >
               <span className={analysisDisplay.dotClass} aria-hidden="true" />
               {analysisDisplay.steps ? (
