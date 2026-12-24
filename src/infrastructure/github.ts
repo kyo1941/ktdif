@@ -21,12 +21,18 @@ type GitHubPullRequest = {
   updatedAt: string;
 };
 
-export function explainGitHubFailure(error: { code?: unknown; stderr?: string }): string {
-  if (error.code === 'ENOENT') return 'PR の表示には GitHub CLI（gh）が必要です。インストールして gh auth login を実行してください。';
+export function gitHubFailure(error: { code?: unknown; stderr?: string }): ReviewError {
+  if (error.code === 'ENOENT') {
+    return new ReviewError('PR の表示には GitHub CLI（gh）が必要です。インストールして gh auth login を実行してください。', 502);
+  }
   const reason = error.stderr?.trim() ?? '';
-  if (/gh auth login|authentication|HTTP 401/i.test(reason)) return 'GitHub にログインしていません。ターミナルで gh auth login を実行してください。';
-  if (/no git remotes|none of the git remotes/i.test(reason)) return 'このリポジトリには GitHub のリモートがありません。';
-  return ['GitHub から PR を取得できませんでした。', reason.split('\n')[0]].filter(Boolean).join(' ');
+  if (/gh auth login|authentication|HTTP 401/i.test(reason)) {
+    return new ReviewError('GitHub にログインしていません。ターミナルで gh auth login を実行してください。', 502);
+  }
+  if (/no git remotes|none of the git remotes/i.test(reason)) {
+    return new ReviewError('このリポジトリには GitHub のリモートがありません。', 502, 'warning');
+  }
+  return new ReviewError(['GitHub から PR を取得できませんでした。', reason.split('\n')[0]].filter(Boolean).join(' '), 502);
 }
 
 async function gh(root: string, args: string[]): Promise<string> {
@@ -39,7 +45,7 @@ async function gh(root: string, args: string[]): Promise<string> {
     });
     return stdout;
   } catch (error) {
-    throw new ReviewError(explainGitHubFailure(error as { code?: unknown; stderr?: string }), 502);
+    throw gitHubFailure(error as { code?: unknown; stderr?: string });
   }
 }
 

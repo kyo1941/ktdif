@@ -95,7 +95,7 @@ export function useAnalysis(
 
   const handleApiError = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : '';
-    setApiError(/not found/i.test(message) ? '解析 API 未対応（サーバー再起動が必要）' : '解析ステータス取得エラー');
+    setApiError(/not found/i.test(message) ? 'ktdif の再起動が必要です' : '解析の状態を取得できません');
   }, []);
 
   const poll = useCallback(async (gen: number, activeRepoId: string, revisions: string[]) => {

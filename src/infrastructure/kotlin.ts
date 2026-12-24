@@ -218,7 +218,7 @@ async function openSession(
       phase = state?.phase ?? phase;
       if (Array.isArray(state?.folders)) {
         const failed = state.folders.find(folder => folder.status === 'FAILED' || folder.status === 'CANCELLED');
-        folderFailure = failed ? failed.message || 'Kotlin LSP could not import this commit.' : '';
+        folderFailure = failed ? failed.message || 'Kotlin LSP がこのコミットのプロジェクトを読み込めませんでした。' : '';
       }
     };
     let lastActivity = Date.now();
@@ -241,7 +241,7 @@ async function openSession(
       }
       if (method === 'intellij/importLog') {
         lastActivity = Date.now();
-        if (params?.failed) failure = params.message || 'Gradle project import failed.';
+        if (params?.failed) failure = params.message || 'Gradle プロジェクトを読み込めませんでした。';
         if (params?.succeeded) {
           failure = '';
         }
@@ -308,16 +308,16 @@ async function openSession(
       const deadline = Date.now() + 600_000;
       for (;;) {
         signal.throwIfAborted();
-        if (!connection.alive) throw new ReviewError('Kotlin LSP closed before the project was ready.', 503);
+        if (!connection.alive) throw new ReviewError('解析の準備中に Kotlin LSP が終了しました。', 503);
         if (phase === 'FAILED' || phase === 'CANCELLED') {
-          throw new ReviewError(failure || 'Kotlin LSP could not import this commit.', 422);
+          throw new ReviewError(failure || 'Kotlin LSP がこのコミットのプロジェクトを読み込めませんでした。', 422);
         }
         if (phase === 'FINISHED' && progress.size === 0) {
           if (folderFailure || failure) throw new ReviewError(folderFailure || failure, 422);
           return true;
         }
         if (Date.now() >= deadline || Date.now() - lastActivity >= 180_000) {
-          throw new ReviewError('Kotlin LSP did not finish preparing this commit.', 504);
+          throw new ReviewError('Kotlin の解析の準備が、時間内に終わりませんでした。', 504);
         }
         if (stateRequestSupported) {
           try {
@@ -782,8 +782,8 @@ export class KotlinDefinitions implements DefinitionPort {
     const result = gate.then(async () => {
       try {
         if (retirement) await retirement;
-        if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
-        if (entry.controller.signal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+        if (this.shutdown.signal.aborted) throw new ReviewError('ktdif を終了しているため、Kotlin の解析を中止しました。', 503, 'warning');
+        if (entry.controller.signal.aborted) throw new ReviewError('Kotlin の解析を中止しました。', 503, 'warning');
         const onProgress = (info: SessionProgress) => {
           const current = entry.progress;
           if (current.status !== 'preparing') return;
@@ -816,7 +816,7 @@ export class KotlinDefinitions implements DefinitionPort {
           });
         });
         try {
-          if (combinedSignal.aborted) throw new ReviewError('Kotlin analysis was cancelled.', 503);
+          if (combinedSignal.aborted) throw new ReviewError('Kotlin の解析を中止しました。', 503, 'warning');
           entry.root = session.root;
           entry.progress = { status: 'ready', step: TOTAL_PREPARE_STEPS, totalSteps: TOTAL_PREPARE_STEPS };
           this.scheduleIdleCheck();
@@ -883,7 +883,7 @@ export class KotlinDefinitions implements DefinitionPort {
       role,
       retention: { kind: 'active' },
       controller: new AbortController(),
-      progress: { status: 'queued', detail: '解析の順番を待機中…', step: 0, totalSteps: TOTAL_PREPARE_STEPS },
+      progress: { status: 'queued', detail: '解析の順番を待っています…', step: 0, totalSteps: TOTAL_PREPARE_STEPS },
     };
     entry.session = this.prepare(entry, comparison);
     return entry;
@@ -1047,7 +1047,7 @@ export class KotlinDefinitions implements DefinitionPort {
     signal: AbortSignal | undefined,
     run: (session: Session, textDocument: { uri: string }, effectiveSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    if (this.shutdown.signal.aborted) throw new ReviewError('Kotlin analysis is shutting down.', 503);
+    if (this.shutdown.signal.aborted) throw new ReviewError('ktdif を終了しているため、Kotlin の解析を中止しました。', 503, 'warning');
     if (signal?.aborted) throw new ReviewError('Kotlin LSP request was cancelled.', 499);
     const key = this.key(repo, source.revision);
     let entry = this.entries.get(key);
@@ -1057,7 +1057,7 @@ export class KotlinDefinitions implements DefinitionPort {
     }
     if (!entry) {
       if (this.entries.size >= this.maxSessions && !this.evictOne()) {
-        throw new ReviewError(`${this.maxSessions} revisions are already being analyzed. Try again shortly.`, 503);
+        throw new ReviewError(`Kotlin の解析が混み合っています（同時に ${this.maxSessions} 件まで）。少し待ってから、もう一度お試しください。`, 503, 'warning');
       }
       entry = this.createEntry(repo, source.revision, false, 'primary');
     } else {
@@ -1355,7 +1355,7 @@ export class KotlinDefinitions implements DefinitionPort {
 
   private async closeSessions() {
     this.clearIdleTimer();
-    this.shutdown.abort(new ReviewError('Kotlin analysis is shutting down.', 503));
+    this.shutdown.abort(new ReviewError('ktdif を終了しているため、Kotlin の解析を中止しました。', 503, 'warning'));
     for (const entry of this.entries.values()) {
       this.retire(entry);
     }

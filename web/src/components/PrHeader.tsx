@@ -210,7 +210,7 @@ export function PrHeader({
               <button
                 type="button"
                 className="parent-base-btn"
-                title={`推定された親ブランチ ${suggestedBaseRef.name} を base にセット`}
+                title={`親ブランチと思われる ${suggestedBaseRef.name} を base にする`}
                 onClick={() => onBaseChange(suggestedBaseRef.id)}
               >
                 <span className="parent-base-label">親に合わせる:</span>
@@ -281,7 +281,7 @@ export function PrHeader({
                   {commitRange.to.subject || '件名なし'}
                 </span>
                 <button type="button" className="link-btn" onClick={onResetCommitRange}>
-                  単一に戻す
+                  1 コミットの表示に戻す
                 </button>
               </>
             ) : commit && (
@@ -457,7 +457,7 @@ export function PrHeader({
                       />
                       <span>
                         <strong>Comment</strong>
-                        <small>一般的なフィードバック・確認事項として渡す</small>
+                        <small>感想や確認したいこととして AI に渡す</small>
                       </span>
                     </label>
                     <label className={`review-decision-item${decision === 'request_changes' ? ' selected' : ''}`}>
@@ -547,7 +547,7 @@ export function PrHeader({
                     className="ghost-btn comment-bulk-btn"
                     disabled={openCommentCount === 0}
                     aria-expanded={openMenuOpen}
-                    title="Open スレッド一覧を開いてジャンプ"
+                    title="Open スレッドの一覧を開く"
                     onClick={() => {
                       setReviewMenuOpen(false);
                       setOpenMenuOpen(prev => !prev);
@@ -707,7 +707,7 @@ export function PrHeader({
         <div className="repo-update-banner" role="status" aria-live="polite">
           <div className="repo-update-text">
             <span className="repo-update-dot" aria-hidden="true" />
-            <span>新しいコミットまたはブランチの更新があります</span>
+            <span>新しいコミットか、ブランチの更新があります</span>
           </div>
           <div className="repo-update-actions">
             <button

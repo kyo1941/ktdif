@@ -296,7 +296,7 @@ async function request<T>(
     }
   }
   const qs = params.toString();
-  const response = await fetch('/api/' + route + (qs ? '?' + qs : ''), body !== undefined
+  const response = await connect('/api/' + route + (qs ? '?' + qs : ''), body !== undefined
     ? {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -305,8 +305,26 @@ async function request<T>(
     }
     : (signal ? { signal } : undefined));
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Request failed');
+  if (!response.ok) throw new NoticeError(data.error || 'ktdif でエラーが起きました。', data.severity);
   return data as T;
+}
+
+async function connect(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (error) {
+    if (error instanceof TypeError) throw new NoticeError('ktdif に接続できません。起動しているか確かめてください。');
+    throw error;
+  }
+}
+
+export class NoticeError extends Error {
+  severity: 'warning' | 'error';
+
+  constructor(message: string, severity: 'warning' | 'error' = 'error') {
+    super(message);
+    this.severity = severity;
+  }
 }
 
 export const api = {

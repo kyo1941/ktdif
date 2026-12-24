@@ -33,6 +33,6 @@ test('an expired LSP build asks for an update, while other exits keep the LSP ou
   });
   await assert.rejects(exit('Could not start.\n'), {
     status: 503,
-    message: 'Kotlin LSP exited (7).\nCould not start.',
+    message: 'Kotlin LSP が終了しました（終了コード: 7）。\nCould not start.',
   });
 });

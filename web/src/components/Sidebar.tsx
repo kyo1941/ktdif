@@ -188,8 +188,8 @@ export function Sidebar({
             </div>
             <div className="history-range-hint">
               {selectedCommitRange
-                ? 'Shift+クリックで区間を変更 · 通常クリックで単一表示'
-                : 'Shift+クリックで複数コミットを区間比較'}
+                ? 'Shift+クリックで区間を変更 · クリックで 1 コミット表示'
+                : 'Shift+クリックで複数コミットの区間を比較'}
             </div>
             <div className="scroll-list">
               {historyTab === 'list' ? (

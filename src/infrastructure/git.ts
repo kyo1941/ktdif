@@ -27,12 +27,12 @@ async function gitText(cwd: string, ...args: string[]): Promise<string> {
 
 export async function openRepository(path: string): Promise<string> {
   if (!path || !(await stat(resolve(path)).catch(() => null))?.isDirectory()) {
-    throw new ReviewError('Choose a directory in a local Git repository.');
+    throw new ReviewError('Git リポジトリのフォルダを選んでください。', 400, 'warning');
   }
   try {
     return (await gitText(resolve(path), 'rev-parse', '--show-toplevel')).replace(/\n$/, '');
   } catch {
-    throw new ReviewError('This directory is outside a Git working tree.');
+    throw new ReviewError('このフォルダは Git リポジトリではありません。', 400, 'warning');
   }
 }
 
@@ -482,7 +482,7 @@ export async function repoFingerprint(root: string): Promise<string> {
 
 export async function listCommits(root: string, offset: number, ref?: string) {
   if (ref && !(await listRefs(root)).some(branch => branch.id === ref)) {
-    throw new ReviewError('ブランチまたはタグが見つかりません。', 404);
+    throw new ReviewError('ブランチまたはタグが見つかりません。', 404, 'warning');
   }
   const revisionArgs = ref ? [ref] : [`--exclude=${PULL_REQUEST_REFS}*`, '--all'];
   const text = await gitText(root, 'log', '--date-order', '--decorate=full', '-z', '--format=' + logFormat,
@@ -492,12 +492,12 @@ export async function listCommits(root: string, offset: number, ref?: string) {
 }
 
 async function resolveCommit(root: string, ref: string): Promise<string> {
-  if (!ref || ref.length > 250 || ref.includes('\0')) throw new ReviewError('Enter a commit, branch, or tag.');
+  if (!ref || ref.length > 250 || ref.includes('\0')) throw new ReviewError('コミット、ブランチ、タグのどれかを指定してください。', 400, 'warning');
   let revision: string;
   try {
     revision = (await gitText(root, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}')).trim();
   } catch {
-    throw new ReviewError('Commit or ref not found.', 404);
+    throw new ReviewError('指定されたコミットやブランチが見つかりません。', 404, 'warning');
   }
   return requireRevision(revision);
 }
@@ -680,7 +680,7 @@ export async function compareRefs(root: string, base: string, head: string): Pro
   try {
     mergeBase = requireRevision((await gitText(root, 'merge-base', '--', baseRevision, headRevision)).trim());
   } catch {
-    throw new ReviewError('比較元と比較先に共通の祖先が見つかりません。', 422);
+    throw new ReviewError('比較元と比較先に共通の履歴がないため、比較できません。', 422, 'warning');
   }
   const suggestedBasePromise = head.startsWith(PULL_REQUEST_REFS) ? null : inferParentBranch(root, head).catch(() => null);
   if (mergeBase === headRevision) {
@@ -716,7 +716,7 @@ export async function readBlob(root: string, revision: string, path: string): Pr
   try {
     return await git(root, ['cat-file', 'blob', object]);
   } catch {
-    throw new ReviewError('This path is unavailable as a file in the selected commit.', 404);
+    throw new ReviewError('このコミットに、指定されたファイルはありません。', 404, 'warning');
   }
 }
 

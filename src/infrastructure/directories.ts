@@ -137,7 +137,7 @@ async function openNativeFolderDialog(initialDir: string): Promise<string | null
       throw error;
     }
   }
-  throw new ReviewError('この環境ではネイティブのフォルダ選択ダイアログを開けません（zenity または kdialog が必要です）。', 501);
+  throw new ReviewError('フォルダの選択画面を開けません。zenity か kdialog をインストールしてください。', 501);
 }
 
 export async function pickDirectory(initialPath?: string): Promise<PickDirectoryResult> {

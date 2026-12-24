@@ -74,14 +74,14 @@ export class RpcClient {
     }
     connection.on('error', (error: Error) => {
       const message = (error as NodeJS.ErrnoException).code === 'ENOENT'
-        ? 'Kotlin LSP not found. Set KTDIF_KOTLIN_LSP to its executable.'
+        ? 'Kotlin LSP が見つかりません。ktdif のフォルダで npm run update-lsp を実行すると入ります。環境変数 KTDIF_KOTLIN_LSP を設定している場合は、パスを確かめてください。'
         : error.message;
       this.fail(this.exitError(message));
     });
-    if ('socket' in endpoint) connection.on('close', () => this.fail(this.exitError('Kotlin LSP connection closed.')));
+    if ('socket' in endpoint) connection.on('close', () => this.fail(this.exitError('Kotlin LSP との接続が切れました。')));
     else connection.on('close', (code: number | null) => this.fail(this.stderr.includes(EXPIRED_BUILD_NOTICE)
       ? new LspExpiredError(endpoint.command)
-      : this.exitError('Kotlin LSP exited (' + code + ').')));
+      : this.exitError('Kotlin LSP が終了しました（終了コード: ' + (code ?? 'なし') + '）。')));
   }
 
   get alive() {
@@ -124,7 +124,7 @@ export class RpcClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         cleanup();
-        reject(new ReviewError('Kotlin LSP timed out during ' + method + '.', 504));
+        reject(new ReviewError('Kotlin LSP から時間内に応答がありませんでした（' + method + '）。', 504, 'warning'));
         if (this.alive) this.notify('$/cancelRequest', { id });
       }, timeout);
       if (signal) {
@@ -161,7 +161,7 @@ export class RpcClient {
       const header = this.buffer.subarray(0, separator).toString('ascii');
       const length = Number(/^Content-Length: (\d+)$/im.exec(header)?.[1]);
       if (!Number.isSafeInteger(length) || length > 32 * 1024 * 1024) {
-        throw new ReviewError('Invalid Kotlin LSP response framing.', 502);
+        throw new ReviewError('Kotlin LSP の応答を読み取れませんでした。', 502);
       }
       const end = separator + 4 + length;
       if (this.buffer.length < end) return;
@@ -183,7 +183,7 @@ export class RpcClient {
     clearTimeout(pending.timer);
     pending.cleanup?.();
     this.pending.delete(id);
-    if (message.error) pending.reject(new ReviewError('Kotlin LSP: ' + message.error.message, 502));
+    if (message.error) pending.reject(new ReviewError('Kotlin LSP でエラーが起きました: ' + message.error.message, 502));
     else pending.resolve(message.result);
   }
 
