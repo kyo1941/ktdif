@@ -179,7 +179,7 @@ export interface FileContent {
   text: string | null;
 }
 
-export type AnalysisFailure = { message: string };
+export type AnalysisFailure = { kind: 'lsp-expired' | 'other'; message: string };
 
 export type AnalysisProgress =
   | { status: 'idle' }

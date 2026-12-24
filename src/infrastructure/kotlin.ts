@@ -23,7 +23,7 @@ import { copyGeneratedInputs, KotlinIndexes, projectModelKey } from './kotlin-in
 import type { StoredIndex } from './kotlin-indexes.ts';
 import { KotlinWorkspaceServer } from './kotlin-workspace-server.ts';
 import type { KotlinWorkspace } from './kotlin-workspace-server.ts';
-import { RpcClient } from './rpc.ts';
+import { LspExpiredError, RpcClient } from './rpc.ts';
 
 export type Session = {
   root: string;
@@ -77,7 +77,10 @@ type LiveComparison = { compatible: Promise<boolean>; after?: Promise<Session> }
 const TOTAL_PREPARE_STEPS = 4;
 
 function analysisFailure(error: unknown): AnalysisFailure {
-  return { message: error instanceof Error ? error.message : String(error) };
+  return {
+    kind: error instanceof LspExpiredError ? 'lsp-expired' : 'other',
+    message: error instanceof Error ? error.message : String(error),
+  };
 }
 
 const bundled = fileURLToPath(new URL('../../.local/kotlin-lsp/bin/intellij-server', import.meta.url));

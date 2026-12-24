@@ -103,7 +103,7 @@ export interface PullRequestPort {
   description(root: string, number: number): Promise<{ html: string }>;
 }
 
-export type AnalysisFailure = { message: string };
+export type AnalysisFailure = { kind: 'lsp-expired' | 'other'; message: string };
 
 export type AnalysisProgress =
   | { status: 'idle' }

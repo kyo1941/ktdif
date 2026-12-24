@@ -9,6 +9,7 @@ import type {
 } from '../api';
 import { ClassDiagramSvg, RELATION_LABELS } from './ClassDiagramSvg';
 import type { DiagramLocation } from './ClassDiagramSvg';
+import { LinkedText } from './LinkedText';
 import { useDiagramArrangement } from '../hooks/useDiagramArrangement';
 import { boundsOf, boxesOf, connectDirectly, groupOf, moveBoxes } from '../lib/diagramLayout';
 import type { CardGrouping, Offset, ClassDiagramLayout } from '../lib/diagramLayout';
@@ -610,7 +611,7 @@ export function DiagramView({
     return (
       <div className="diagram-empty-state">
         <h2>Kotlin LSP の解析に失敗しました</h2>
-        <p>{progress.failure.message}</p>
+        <p><LinkedText text={progress.failure.message} /></p>
         <button type="button" className="primary" onClick={onWarmNow}>
           解析を再試行
         </button>

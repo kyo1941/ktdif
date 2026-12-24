@@ -14,12 +14,14 @@ type Endpoint = { command: string; args: string[]; cwd: string; env: NodeJS.Proc
 
 const EXPIRED_BUILD_NOTICE = 'This build of kotlin-server has expired';
 
-function expiredBuildError(command: string) {
-  return new ReviewError([
-    'Kotlin LSP の使用期限が切れています。最新版に更新してください。',
-    '使用中: ' + command,
-    'https://github.com/Kotlin/kotlin-lsp/releases',
-  ].join('\n'), 503);
+export class LspExpiredError extends ReviewError {
+  constructor(command: string) {
+    super([
+      'Kotlin LSP の使用期限が切れています。最新版に更新してください。',
+      '使用中: ' + command,
+      'https://github.com/Kotlin/kotlin-lsp/releases',
+    ].join('\n'), 503);
+  }
 }
 
 export class RpcClient {
@@ -70,7 +72,7 @@ export class RpcClient {
     });
     if ('socket' in endpoint) connection.on('close', () => this.fail(this.exitError('Kotlin LSP connection closed.')));
     else connection.on('close', (code: number | null) => this.fail(this.stderr.includes(EXPIRED_BUILD_NOTICE)
-      ? expiredBuildError(endpoint.command)
+      ? new LspExpiredError(endpoint.command)
       : this.exitError('Kotlin LSP exited (' + code + ').')));
   }
 

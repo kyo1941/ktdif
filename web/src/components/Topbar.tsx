@@ -63,6 +63,7 @@ export function Topbar({
     const active = items.filter(i => i.status === 'preparing' || i.status === 'queued');
     const ready = items.filter(i => i.status === 'ready');
     const errored = items.filter(i => i.status === 'error');
+    const lspExpired = errored.some(i => i.failure.kind === 'lsp-expired');
 
     const progressText = (progress: AnalysisProgress) => {
       switch (progress.status) {
@@ -125,7 +126,7 @@ export function Topbar({
       }
       return {
         dotClass: 'analysis-dot ready',
-        label: `${readyLabel} 準備完了${errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
+        label: `${readyLabel} 準備完了${lspExpired ? ' · LSP の期限切れ' : errored.length ? ' · 一部エラー' : ' · もう一方を解析'}`,
         steps: null,
         title: tooltipLines.join('\n') + '\nクリックして未解析側を解析',
         clickable: true,
@@ -134,9 +135,9 @@ export function Topbar({
     if (errored.length) {
       return {
         dotClass: 'analysis-dot error',
-        label: 'Kotlin 解析エラー · 再試行',
+        label: lspExpired ? 'Kotlin LSP の期限切れ · 要更新' : 'Kotlin 解析エラー · 再試行',
         steps: null,
-        title: tooltipLines.join('\n') + '\nクリックして再試行',
+        title: tooltipLines.join('\n') + (lspExpired ? '\n更新後にクリックして再試行' : '\nクリックして再試行'),
         clickable: true,
       };
     }

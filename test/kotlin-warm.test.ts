@@ -13,6 +13,7 @@ import {
   parseWarmMode,
 } from '../src/infrastructure/kotlin.ts';
 import type { Session, SessionFactory } from '../src/infrastructure/kotlin.ts';
+import { LspExpiredError } from '../src/infrastructure/rpc.ts';
 
 const revA = 'a'.repeat(40);
 const revB = 'b'.repeat(40);
@@ -185,6 +186,22 @@ test('switching PR cancels stale background warms and cancelWarm respects active
   }
 });
 
+test('an analysis stopped by an expired LSP is told apart from other failures', async () => {
+  const defs = new KotlinDefinitions(async () => { throw new LspExpiredError('/opt/kotlin-lsp'); });
+  try {
+    defs.warm('/repo', [revA]);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const [state] = defs.status('/repo', [revA]);
+    assert.equal(state.status, 'error');
+    assert.equal(state.failure.kind, 'lsp-expired');
+    assert.match(state.failure.message, /\/opt\/kotlin-lsp/);
+  } finally {
+    await defs.close();
+  }
+});
+
 test('failed warm reports error status and recovers on retry', async () => {
   let attempt = 0;
   const factory: SessionFactory = async (_repo, commit, signal) => {
@@ -201,7 +218,7 @@ test('failed warm reports error status and recovers on retry', async () => {
 
     const failed = defs.status('/repo', [revA]);
     assert.equal(failed[0].status, 'error');
-    assert.match(failed[0].failure.message, /Gradle daemon failed/);
+    assert.deepEqual(failed[0].failure, { kind: 'other', message: 'Gradle daemon failed' });
 
     // Retry via warm().
     defs.warm('/repo', [revA]);
