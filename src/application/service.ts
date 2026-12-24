@@ -683,13 +683,13 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
 
   async function validateKotlinSource(root: string, source: Revision, input: unknown) {
     if (!source.path.endsWith('.kt') && !source.path.endsWith('.kts')) {
-      throw new ReviewError('Definition navigation is available for Kotlin files.', 400, 'warning');
+      throw new ReviewError('定義ジャンプは Kotlin ファイルでのみ使えます。', 400, 'warning');
     }
     const position = requirePosition(input);
     const { text, lines } = await readRevisionFile(root, source.revision, source.path);
     const resolvedLines = lines ?? [];
     if (resolvedLines[position.line] === undefined || position.character >= resolvedLines[position.line].length) {
-      throw new ReviewError('The selected position is outside the Kotlin file.', 400, 'warning');
+      throw new ReviewError('クリックした位置がファイルの範囲を超えています。', 400, 'warning');
     }
     return { position, text: text!, lines: resolvedLines };
   }
@@ -1426,7 +1426,7 @@ export function review(repository: RepositoryPort, definitions: DefinitionPort, 
     async diff(root: string, commitId: string, index: number) {
       const commit = await repository.commit(root, requireRevision(commitId));
       const change = commit.files[index];
-      if (!change) throw new ReviewError('Changed file not found.', 404);
+      if (!change) throw new ReviewError('この差分に、指定されたファイルはありません。', 404);
 
       const oldSource = commit.parent && change.before ? { revision: commit.parent, path: change.before } : null;
       const newSource = change.after ? { revision: commit.revision, path: change.after } : null;

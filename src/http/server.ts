@@ -197,7 +197,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         return;
       }
       const root = repositories.get(query.get('repo') ?? '');
-      if (!root) throw new ReviewError('Open a local Git repository first.', 404);
+      if (!root) throw new ReviewError('先に Git リポジトリを開いてください。', 404);
       // Background polls (analysis status, passive state checks) must not keep idle LSP sessions alive.
       const background = url.pathname === '/api/analysis'
         || url.pathname === '/api/warm/cancel'
@@ -428,7 +428,7 @@ export function createReviewServer(service: ReturnType<typeof review>, options: 
         json(response, error.status, { error: error.message, severity: error.severity });
       } else {
         console.error(error);
-        json(response, 500, { error: 'The local operation failed. Check the server output for details.' });
+        json(response, 500, { error: 'ktdif でエラーが起きました。詳しい内容は、ktdif を起動したターミナルに出ています。' });
       }
     }
   });
