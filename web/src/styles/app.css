@@ -4409,6 +4409,8 @@ dialog::backdrop {
   max-width: 460px;
   font-size: 12.5px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .diagram-loading-spinner {
