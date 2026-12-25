@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Change, CommitDetail, CommitRange, Comparison, DiffLayout, GitRef, PrTab, PullRequest, ReviewMode } from '../api';
-import { collectPendingReviewGroups, formatLineRange } from '../lib/comments';
+import { collectPendingReviewGroups, formatLineRange, isPendingThread } from '../lib/comments';
 import type { ReviewDecision, ReviewThread } from '../lib/comments';
 import { baseName, computeTotals, shortSha } from '../lib/diff';
 import { Diffstat } from './Diffstat';
@@ -38,6 +38,8 @@ interface PrHeaderProps {
   allCollapsed: boolean;
   openCommentCount: number;
   pendingCommentCount: number;
+  bulkClosableCount: number;
+  bulkDeletableCount: number;
   threads: ReviewThread[];
   currentScopeKey: string;
   outdatedThreadIds: ReadonlySet<string>;
@@ -86,6 +88,8 @@ export function PrHeader({
   allCollapsed,
   openCommentCount,
   pendingCommentCount,
+  bulkClosableCount,
+  bulkDeletableCount,
   threads,
   currentScopeKey,
   outdatedThreadIds,
@@ -566,7 +570,7 @@ export function PrHeader({
                       </div>
                       <div className="review-pending-list open-threads-list">
                         {openThreads.map(thread => {
-                          const hasPending = thread.messages.some(m => m.pending);
+                          const hasPending = isPendingThread(thread);
                           const isOutdated = outdatedThreadIds.has(thread.id);
                           const isOtherScope = Boolean(
                             thread.origin?.scopeKey && currentScopeKey && thread.origin.scopeKey !== currentScopeKey,
@@ -617,8 +621,8 @@ export function PrHeader({
                 <button
                   type="button"
                   className="ghost-btn comment-bulk-btn"
-                  disabled={openCommentCount === 0}
-                  title={`Open スレッド ${openCommentCount} 件をすべて Close にする`}
+                  disabled={bulkClosableCount === 0}
+                  title={`Pending を除く Open スレッド ${bulkClosableCount} 件を Close にする`}
                   onClick={onCloseAllComments}
                 >
                   すべてClose
@@ -626,7 +630,8 @@ export function PrHeader({
                 <button
                   type="button"
                   className="ghost-btn comment-bulk-btn danger"
-                  title="このリポジトリのコメントをすべて削除する"
+                  disabled={bulkDeletableCount === 0}
+                  title={`このリポジトリのスレッドのうち、Pending を除く ${bulkDeletableCount} 件を削除する`}
                   onClick={onDeleteAllComments}
                 >
                   <TrashIcon />

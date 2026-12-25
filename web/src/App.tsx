@@ -41,8 +41,11 @@ import { useTheme } from './hooks/useTheme';
 import {
   addThreadComment,
   appendReplyToThread,
-  closeAllThreads,
+  closeAllExceptPending,
+  countBulkClosableThreads,
+  countBulkDeletableThreads,
   countPendingMessages,
+  deleteAllExceptPending,
   deleteMessageFromThread,
   deleteThread,
   editMessageInThread,
@@ -394,6 +397,9 @@ export function App() {
       outdatedThreadIds: outdated,
     };
   }, [currentDiffView, lineLookupsByPath, threads]);
+
+  const bulkClosableCount = useMemo(() => countBulkClosableThreads(threads), [threads]);
+  const bulkDeletableCount = useMemo(() => countBulkDeletableThreads(threads), [threads]);
 
   const analysis = useAnalysis(repo?.id ?? null, activeSet.leftRevision, activeSet.rightRevision, activeSet.files);
   const watcher = useRepoWatcher(repo?.id ?? null);
@@ -1379,17 +1385,17 @@ export function App() {
   }, [activeSet.scopeLabel, outdatedThreadIds, showStatus, threads, updateThreads]);
 
   const handleCloseAllComments = useCallback(() => {
-    if (openCommentCount === 0) return;
-    updateThreads(prev => closeAllThreads(prev));
-    showStatus(`${openCommentCount} 件のコメントをすべて Close にしました。`);
-  }, [openCommentCount, showStatus, updateThreads]);
+    if (bulkClosableCount === 0) return;
+    updateThreads(prev => closeAllExceptPending(prev));
+    showStatus(`Pending を除くスレッド ${bulkClosableCount} 件を Close にしました。`);
+  }, [bulkClosableCount, showStatus, updateThreads]);
 
   const handleDeleteAllComments = useCallback(() => {
-    if (!threads.length) return;
-    if (!window.confirm(`このリポジトリのコメント ${threads.length} 件をすべて削除しますか？`)) return;
-    updateThreads(() => []);
-    showStatus('コメントをすべて削除しました。');
-  }, [showStatus, threads.length, updateThreads]);
+    if (bulkDeletableCount === 0) return;
+    if (!window.confirm(`このリポジトリのスレッドのうち、Pending を除く ${bulkDeletableCount} 件を削除しますか？`)) return;
+    updateThreads(prev => deleteAllExceptPending(prev));
+    showStatus(`Pending を除くスレッド ${bulkDeletableCount} 件を削除しました。`);
+  }, [bulkDeletableCount, showStatus, updateThreads]);
 
   const handleResetPrCommit = useCallback(() => {
     if (!repo || !comparison) return;
@@ -2265,6 +2271,8 @@ export function App() {
           allCollapsed={allCollapsed}
           openCommentCount={openCommentCount}
           pendingCommentCount={pendingCommentCount}
+          bulkClosableCount={bulkClosableCount}
+          bulkDeletableCount={bulkDeletableCount}
           threads={threads}
           currentScopeKey={activeSet.viewedScopeKey}
           outdatedThreadIds={outdatedThreadIds}

@@ -3,8 +3,11 @@ import test from 'node:test';
 import {
   addThreadComment,
   appendReplyToThread,
-  closeAllThreads,
+  closeAllExceptPending,
+  countBulkClosableThreads,
+  countBulkDeletableThreads,
   countPendingMessages,
+  deleteAllExceptPending,
   deleteMessageFromThread,
   deleteThread,
   editMessageInThread,
@@ -142,10 +145,39 @@ test('close, reopen, closeAll, delete, storage roundtrip, and AI Markdown export
   assert.deepEqual(loaded[0].codeLineKinds, ['context', 'addition', 'addition']);
 
   // Close all and delete
-  threads = closeAllThreads(threads);
+  threads = closeAllExceptPending(submitPendingComments(threads));
   assert.ok(threads.every(t => t.status === 'closed'));
   threads = deleteThread(threads, threads[0].id);
   assert.equal(threads.length, 1);
+});
+
+test('bulk close and delete leave pending threads untouched', () => {
+  const add = (threads: ReturnType<typeof addThreadComment>, path: string) => addThreadComment(threads, {
+    path,
+    side: 'after',
+    startLine: 1,
+    endLine: 1,
+    codeLines: ['val a = 1'],
+    body: path,
+  });
+  let threads = submitPendingComments(add(add([], 'submitted.kt'), 'replied.kt'));
+  threads = appendReplyToThread(threads, threads[1].id, '未送信の返信');
+  threads = add(add(threads, 'draft.kt'), 'dismissed.kt');
+  threads = setThreadStatus(threads, threads[3].id, 'closed');
+  const [, replied, draft] = threads;
+
+  assert.equal(countBulkClosableThreads(threads), 1);
+  const closed = closeAllExceptPending(threads);
+  assert.deepEqual(closed.map(t => t.status), ['closed', 'open', 'open', 'closed']);
+  assert.equal(closed[1], replied);
+  assert.equal(closed[2], draft);
+  assert.equal(countPendingMessages(closed), 2);
+  assert.equal(countBulkClosableThreads(closed), 0);
+
+  assert.equal(countBulkDeletableThreads(threads), 2);
+  const remaining = deleteAllExceptPending(threads);
+  assert.deepEqual(remaining, [replied, draft]);
+  assert.equal(countBulkDeletableThreads(remaining), 0);
 });
 
 test('repo-wide comments unify multiple commits, migrate legacy keys, and detect outdated lines', () => {

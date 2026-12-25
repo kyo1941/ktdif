@@ -456,14 +456,34 @@ export function deleteMessageFromThread(
   });
 }
 
-export function closeAllThreads(threads: ReviewThread[], now = new Date().toISOString()): ReviewThread[] {
+export function isPendingThread(thread: ReviewThread): boolean {
+  return thread.status === 'open' && thread.messages.some(message => message.pending);
+}
+
+function isBulkClosable(thread: ReviewThread): boolean {
+  return thread.status === 'open' && !isPendingThread(thread);
+}
+
+export function countBulkClosableThreads(threads: ReviewThread[]): number {
+  return threads.filter(isBulkClosable).length;
+}
+
+export function countBulkDeletableThreads(threads: ReviewThread[]): number {
+  return threads.filter(thread => !isPendingThread(thread)).length;
+}
+
+export function closeAllExceptPending(threads: ReviewThread[], now = new Date().toISOString()): ReviewThread[] {
   return threads.map(thread =>
-    thread.status === 'open' ? { ...thread, status: 'closed', updatedAt: now } : thread);
+    isBulkClosable(thread) ? { ...thread, status: 'closed', updatedAt: now } : thread);
+}
+
+export function deleteAllExceptPending(threads: ReviewThread[]): ReviewThread[] {
+  return threads.filter(isPendingThread);
 }
 
 export function submitPendingComments(threads: ReviewThread[], now = new Date().toISOString()): ReviewThread[] {
   return threads.map(thread => {
-    if (thread.status !== 'open' || !thread.messages.some(m => m.pending)) return thread;
+    if (!isPendingThread(thread)) return thread;
     return {
       ...thread,
       messages: thread.messages.map(m => (m.pending ? { ...m, pending: false } : m)),
@@ -513,12 +533,11 @@ export interface PendingReviewGroup {
 
 export function collectPendingReviewGroups(threads: ReviewThread[]): PendingReviewGroup[] {
   return threads
-    .filter(thread => thread.status === 'open')
+    .filter(isPendingThread)
     .map(thread => ({
       thread,
       messages: thread.messages.filter(message => message.pending),
     }))
-    .filter(item => item.messages.length > 0)
     .sort((a, b) =>
       a.thread.path.localeCompare(b.thread.path) ||
       a.thread.startLine - b.thread.startLine ||
